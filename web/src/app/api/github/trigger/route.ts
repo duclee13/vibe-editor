@@ -1,0 +1,265 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { ProjectConfig } from '../../../../../../shared/schema';
+
+export const dynamic = 'force-dynamic';
+
+interface TriggerRequestBody {
+  action?: 'create-release' | 'dispatch' | 'one-click';
+  jobTag?: string;
+  project?: ProjectConfig;
+  video01Url?: string;
+  video02Url?: string;
+  bgmUrl?: string;
+  resolution?: 'project' | '4k' | '1440p' | '1080p';
+  fps?: 'project' | '60' | '120' | '30';
+}
+
+function getGitHubEnv() {
+  const token = process.env.GITHUB_TOKEN || '';
+  const owner = process.env.GITHUB_OWNER || 'duclee13';
+  const repo = process.env.GITHUB_REPO || 'vibe-editor';
+  const workflowId = process.env.GITHUB_WORKFLOW_ID || 'render-4k.yml';
+  const ref = process.env.GITHUB_REF || 'main';
+  return { token, owner, repo, workflowId, ref };
+}
+
+function ghHeaders(token: string, contentType = 'application/json') {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'Content-Type': contentType,
+  };
+}
+
+async function createJobReleaseWithProjectJson(
+  env: ReturnType<typeof getGitHubEnv>,
+  jobTag: string,
+  project: ProjectConfig
+) {
+  const createRes = await fetch(
+    `https://api.github.com/repos/${env.owner}/${env.repo}/releases`,
+    {
+      method: 'POST',
+      headers: ghHeaders(env.token),
+      body: JSON.stringify({
+        tag_name: jobTag,
+        target_commitish: env.ref,
+        name: `Vibe 4K Render Job (${jobTag}) — ${project.projectName || 'Untitled'}`,
+        body: [
+          `### Vibe Editor 4K Render Job \`${jobTag}\``,
+          `- **Dự án:** ${project.projectName}`,
+          `- **Độ phân giải:** ${project.render.resolution.toUpperCase()} @ ${project.render.fps}fps (${project.render.aspectRatioPreset})`,
+          '',
+          '**Hướng dẫn gửi file gốc nặng (tối đa 2GB/file):**',
+          '1. Bấm **Edit release** ở góc phải trang GitHub Release này.',
+          `2. Kéo-thả 3 file gốc vào ô *Attach binaries*: \`${project.video01.fileName || 'video01.mp4'}\`, \`${project.video02.fileName || 'video02.mp4'}\`, \`${project.bgm.fileName || 'bgm.mp3'}\`.`,
+          '3. Bấm **Update release**, sau đó quay lại Vibe Editor bấm **Kích hoạt Render 4K**.',
+        ].join('\n'),
+        draft: false,
+        prerelease: true,
+      }),
+    }
+  );
+
+  if (!createRes.ok) {
+    const errText = await createRes.text();
+    throw new Error(`Không tạo được GitHub Prerelease (${createRes.status}): ${errText}`);
+  }
+
+  const releaseData = (await createRes.json()) as {
+    id: number;
+    html_url: string;
+    upload_url: string;
+    tag_name: string;
+  };
+
+  // Upload project.json directly as release asset
+  const cleanUploadBase = releaseData.upload_url.replace(/\{\?name,label\}$/, '');
+  const projectJsonBytes = Buffer.from(JSON.stringify(project, null, 2), 'utf8');
+
+  const uploadRes = await fetch(
+    `${cleanUploadBase}?name=${encodeURIComponent('project.json')}`,
+    {
+      method: 'POST',
+      headers: {
+        ...ghHeaders(env.token, 'application/json'),
+        'Content-Length': String(projectJsonBytes.byteLength),
+      },
+      body: projectJsonBytes,
+    }
+  );
+
+  if (!uploadRes.ok) {
+    const errText = await uploadRes.text();
+    throw new Error(`Không upload được project.json lên Release (${uploadRes.status}): ${errText}`);
+  }
+
+  // Construct direct edit URL so user lands right on the drag-and-drop binary box if desired
+  const editReleaseUrl = `https://github.com/${env.owner}/${env.repo}/releases/edit/${encodeURIComponent(
+    jobTag
+  )}`;
+
+  return {
+    releaseId: releaseData.id,
+    releaseHtmlUrl: releaseData.html_url,
+    editReleaseUrl,
+    jobTag: releaseData.tag_name,
+  };
+}
+
+async function dispatchRenderWorkflow(
+  env: ReturnType<typeof getGitHubEnv>,
+  params: {
+    jobTag: string;
+    video01Url?: string;
+    video02Url?: string;
+    bgmUrl?: string;
+    resolution?: string;
+    fps?: string;
+  }
+) {
+  const dispatchRes = await fetch(
+    `https://api.github.com/repos/${env.owner}/${env.repo}/actions/workflows/${env.workflowId}/dispatches`,
+    {
+      method: 'POST',
+      headers: ghHeaders(env.token),
+      body: JSON.stringify({
+        ref: env.ref,
+        inputs: {
+          job_tag: params.jobTag,
+          video01_url: params.video01Url?.trim() || '',
+          video02_url: params.video02Url?.trim() || '',
+          bgm_url: params.bgmUrl?.trim() || '',
+          resolution: params.resolution || 'project',
+          fps: params.fps || 'project',
+        },
+      }),
+    }
+  );
+
+  if (!dispatchRes.ok) {
+    const errText = await dispatchRes.text();
+    throw new Error(
+      `Không kích hoạt được workflow_dispatch (${dispatchRes.status}): ${errText}`
+    );
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const env = getGitHubEnv();
+    if (!env.token) {
+      return NextResponse.json(
+        {
+          ok: false,
+          missingToken: true,
+          error:
+            'Chưa cấu hình biến môi trường GITHUB_TOKEN trên server/Vercel. Vui lòng thêm GITHUB_TOKEN (quyền repo + workflow), GITHUB_OWNER và GITHUB_REPO trong phần Settings → Environment Variables.',
+        },
+        { status: 503 }
+      );
+    }
+
+    const body = (await req.json()) as TriggerRequestBody;
+    const action = body.action ?? 'create-release';
+
+    if (action === 'create-release') {
+      if (!body.project) {
+        return NextResponse.json(
+          { ok: false, error: 'Thiếu dữ liệu project.json trong request.' },
+          { status: 400 }
+        );
+      }
+      const shortId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const jobTag = body.jobTag || `job-${shortId}`;
+      const releaseInfo = await createJobReleaseWithProjectJson(env, jobTag, body.project);
+
+      return NextResponse.json({
+        ok: true,
+        mode: 'release-created',
+        owner: env.owner,
+        repo: env.repo,
+        ...releaseInfo,
+      });
+    }
+
+    if (action === 'dispatch') {
+      if (!body.jobTag) {
+        return NextResponse.json(
+          { ok: false, error: 'Thiếu jobTag để kích hoạt workflow render-4k.yml.' },
+          { status: 400 }
+        );
+      }
+
+      await dispatchRenderWorkflow(env, {
+        jobTag: body.jobTag,
+        video01Url: body.video01Url,
+        video02Url: body.video02Url,
+        bgmUrl: body.bgmUrl,
+        resolution: body.resolution,
+        fps: body.fps,
+      });
+
+      return NextResponse.json({
+        ok: true,
+        mode: 'dispatched',
+        jobTag: body.jobTag,
+        actionsUrl: `https://github.com/${env.owner}/${env.repo}/actions/workflows/${env.workflowId}`,
+      });
+    }
+
+    if (action === 'one-click') {
+      if (!body.project) {
+        return NextResponse.json(
+          { ok: false, error: 'Thiếu dữ liệu project.json trong request.' },
+          { status: 400 }
+        );
+      }
+      if (!body.video01Url || !body.video02Url || !body.bgmUrl) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Chế độ 1-Chạm yêu cầu đủ 3 Direct URL (Video 01, Video 02 và BGM).',
+          },
+          { status: 400 }
+        );
+      }
+
+      const shortId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const jobTag = body.jobTag || `job-${shortId}`;
+      const releaseInfo = await createJobReleaseWithProjectJson(env, jobTag, body.project);
+
+      await dispatchRenderWorkflow(env, {
+        jobTag,
+        video01Url: body.video01Url,
+        video02Url: body.video02Url,
+        bgmUrl: body.bgmUrl,
+        resolution: body.resolution,
+        fps: body.fps,
+      });
+
+      return NextResponse.json({
+        ok: true,
+        mode: 'one-click-dispatched',
+        owner: env.owner,
+        repo: env.repo,
+        ...releaseInfo,
+        actionsUrl: `https://github.com/${env.owner}/${env.repo}/actions/workflows/${env.workflowId}`,
+      });
+    }
+
+    return NextResponse.json(
+      { ok: false, error: `Action không hợp lệ: ${String(action)}` },
+      { status: 400 }
+    );
+  } catch (err) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Lỗi không xác định khi gọi GitHub API.',
+      },
+      { status: 500 }
+    );
+  }
+}

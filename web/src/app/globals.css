@@ -1,0 +1,94 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --studio-bg: #0f1014;
+  --studio-panel: #17181f;
+  --studio-surface: #1f212b;
+  --studio-elevated: #262936;
+  --studio-border: #2c2f3c;
+  --studio-cyan: #00d2d3;
+  --studio-spotify: #1db954;
+  --studio-crimson: #d93838;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background-color: var(--studio-bg);
+  color: #eef0f6;
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+input,
+textarea,
+select {
+  user-select: text;
+}
+
+/* Custom ultra-clean CapCut dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #121319;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2c2f3c;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3d4254;
+}
+
+/* Precision range sliders */
+input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: #2c2f3c;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #00d2d3;
+  border: 2px solid #0f1014;
+  box-shadow: 0 0 0 1px rgba(0, 210, 211, 0.45);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+  background: #3bf0f0;
+}
+
+input[type='range'].studio-slider::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #00d2d3;
+  border: 2px solid #0f1014;
+  cursor: pointer;
+}

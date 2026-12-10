@@ -1,0 +1,186 @@
+name: Render 4K Video (FFmpeg + Skia)
+run-name: "Render 4K [${{ inputs.job_tag }}]"
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_tag:
+        description: "GitHub Release tag containing project.json (e.g. job-1733820000)"
+        required: true
+        type: string
+      video01_url:
+        description: "Optional direct URL for Video 01 (leave blank if uploaded to Release)"
+        required: false
+        default: ""
+        type: string
+      video02_url:
+        description: "Optional direct URL for Video 02 (leave blank if uploaded to Release)"
+        required: false
+        default: ""
+        type: string
+      bgm_url:
+        description: "Optional direct URL for BGM audio (leave blank if uploaded to Release)"
+        required: false
+        default: ""
+        type: string
+      resolution:
+        description: "Resolution override (or 'project' to use project.json)"
+        required: false
+        default: "project"
+        type: choice
+        options:
+          - project
+          - 4k
+          - 1440p
+          - 1080p
+      fps:
+        description: "FPS override (or 'project' to use project.json)"
+        required: false
+        default: "project"
+        type: choice
+        options:
+          - project
+          - "60"
+          - "120"
+          - "30"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  render-4k:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install FFmpeg & CLI utilities
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg curl jq
+          ffmpeg -version | head -n 2
+
+      - name: Install renderer dependencies, typecheck & build
+        run: |
+          npm --prefix renderer install
+          npm --prefix renderer run typecheck
+          npm --prefix renderer run build
+
+      - name: Fetch official Montserrat TTF fonts
+        run: |
+          mkdir -p renderer/fonts
+          BASE_URL="https://raw.githubusercontent.com/JulietaUla/Montserrat/master/fonts/ttf"
+          for FONT in Montserrat-ExtraBold.ttf Montserrat-Bold.ttf Montserrat-SemiBold.ttf; do
+            curl -fsSL "${BASE_URL}/${FONT}" -o "renderer/fonts/${FONT}"
+          done
+          ls -lh renderer/fonts
+
+      - name: Download project.json & media inputs
+        env:
+          JOB_TAG: ${{ inputs.job_tag }}
+          V1_URL: ${{ inputs.video01_url }}
+          V2_URL: ${{ inputs.video02_url }}
+          BGM_URL: ${{ inputs.bgm_url }}
+        run: |
+          mkdir -p workspace output
+          echo "Downloading assets from GitHub Release: ${JOB_TAG}"
+          gh release download "${JOB_TAG}" --dir ./workspace --clobber
+
+          if [ -n "${V1_URL}" ]; then
+            echo "Downloading Video 01 from direct URL..."
+            curl -fL "${V1_URL}" -o ./workspace/video01.mp4
+          fi
+          if [ -n "${V2_URL}" ]; then
+            echo "Downloading Video 02 from direct URL..."
+            curl -fL "${V2_URL}" -o ./workspace/video02.mp4
+          fi
+          if [ -n "${BGM_URL}" ]; then
+            echo "Downloading BGM from direct URL..."
+            curl -fL "${BGM_URL}" -o ./workspace/bgm.mp3
+          fi
+
+          ls -lh ./workspace
+
+      - name: Resolve input filenames & execute 4K Hybrid Renderer
+        env:
+          JOB_TAG: ${{ inputs.job_tag }}
+          RES_OVERRIDE: ${{ inputs.resolution }}
+          FPS_OVERRIDE: ${{ inputs.fps }}
+        run: |
+          PROJECT_JSON="./workspace/project.json"
+          if [ ! -f "${PROJECT_JSON}" ]; then
+            echo "Error: project.json not found in release ${JOB_TAG}"
+            exit 1
+          fi
+
+          CFG_V1=$(jq -r '.video01.fileName // "video01.mp4"' "${PROJECT_JSON}")
+          CFG_V2=$(jq -r '.video02.fileName // "video02.mp4"' "${PROJECT_JSON}")
+          CFG_BGM=$(jq -r '.bgm.fileName // "bgm.mp3"' "${PROJECT_JSON}")
+
+          find_file() {
+            local exact="./workspace/$1"
+            local fallback_prefix="$2"
+            if [ -f "${exact}" ]; then
+              echo "${exact}"
+              return 0
+            fi
+            local matched
+            matched=$(find ./workspace -maxdepth 1 -type f -iname "${fallback_prefix}*" | head -n 1)
+            if [ -n "${matched}" ]; then
+              echo "${matched}"
+              return 0
+            fi
+            return 1
+          }
+
+          V1_PATH=$(find_file "${CFG_V1}" "video01" || find_file "video_01.mp4" "video*1" || true)
+          V2_PATH=$(find_file "${CFG_V2}" "video02" || find_file "video_02.mp4" "video*2" || true)
+          BGM_PATH=$(find_file "${CFG_BGM}" "bgm" || find ./workspace -maxdepth 1 -type f \( -iname "*.mp3" -o -iname "*.wav" -o -iname "*.m4a" \) | head -n 1 || true)
+
+          if [ -z "${V1_PATH}" ] || [ -z "${V2_PATH}" ] || [ -z "${BGM_PATH}" ]; then
+            echo "Missing media files! Found: V1='${V1_PATH}', V2='${V2_PATH}', BGM='${BGM_PATH}'"
+            exit 1
+          fi
+
+          EXTRA_ARGS=()
+          if [ "${RES_OVERRIDE}" != "project" ] && [ -n "${RES_OVERRIDE}" ]; then
+            EXTRA_ARGS+=(--resolution "${RES_OVERRIDE}")
+          fi
+          if [ "${FPS_OVERRIDE}" != "project" ] && [ -n "${FPS_OVERRIDE}" ]; then
+            EXTRA_ARGS+=(--fps "${FPS_OVERRIDE}")
+          fi
+
+          OUT_FILE="./output/vibe-${JOB_TAG}.mp4"
+          node renderer/dist/renderer/src/index.js \
+            --project "${PROJECT_JSON}" \
+            --video01 "${V1_PATH}" \
+            --video02 "${V2_PATH}" \
+            --bgm "${BGM_PATH}" \
+            --output "${OUT_FILE}" \
+            --fonts-dir ./renderer/fonts \
+            "${EXTRA_ARGS[@]}"
+
+          echo "OUT_FILE=${OUT_FILE}" >> "$GITHUB_ENV"
+
+      - name: Upload 4K Video Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vibe-4k-${{ inputs.job_tag }}
+          path: ${{ env.OUT_FILE }}
+          retention-days: 7
+
+      - name: Attach rendered 4K MP4 to GitHub Release
+        env:
+          JOB_TAG: ${{ inputs.job_tag }}
+        run: |
+          gh release upload "${JOB_TAG}" "${OUT_FILE}" --clobber

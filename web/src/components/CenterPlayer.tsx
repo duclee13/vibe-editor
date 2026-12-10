@@ -1,0 +1,789 @@
+'use client';
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  CheckCircle2,
+  Crop,
+  Crosshair,
+  Eye,
+  EyeOff,
+  Pause,
+  Play,
+  RotateCcw,
+  SkipBack,
+  StepBack,
+  StepForward,
+} from 'lucide-react';
+import {
+  ASPECT_RATIO_OPTIONS,
+  AspectRatioPreset,
+  ProjectConfig,
+  computeCenteredCropForRatio,
+  getAspectRatioValue,
+  getOutputDimensions,
+} from '../../../shared/schema';
+import { clamp } from '../../../shared/easing';
+import { computeActiveBarRect } from '../../../shared/overlay-engine';
+import {
+  PreviewMediaSources,
+  computePreviewCanvasSize,
+  renderLiveCompositePreview,
+  renderStep2LocatorPreview,
+  renderStep3ComparisonFrame,
+} from '@/lib/canvas-preview';
+import { formatTimecode } from '@/lib/audio-utils';
+import { WorkflowStep } from '@/lib/studio-types';
+
+interface CenterPlayerProps {
+  config: ProjectConfig;
+  activeStep: WorkflowStep;
+  currentTime: number;
+  totalDuration: number;
+  isPlaying: boolean;
+  directCropMode: boolean;
+  onToggleDirectCropMode: () => void;
+  mediaSources: PreviewMediaSources;
+  onTogglePlay: () => void;
+  onSeek: (time: number) => void;
+  onStepFrame: (deltaFrames: number) => void;
+  onStepChange: (step: WorkflowStep) => void;
+  onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
+}
+
+export default function CenterPlayer({
+  config,
+  activeStep,
+  currentTime,
+  totalDuration,
+  isPlaying,
+  directCropMode,
+  onToggleDirectCropMode,
+  mediaSources,
+  onTogglePlay,
+  onSeek,
+  onStepFrame,
+  onStepChange,
+  onUpdateConfig,
+}: CenterPlayerProps) {
+  const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const compareLeftRef = useRef<HTMLCanvasElement | null>(null);
+  const compareRightRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [showSeamGuide, setShowSeamGuide] = useState(true);
+  const [isDraggingBar, setIsDraggingBar] = useState(false);
+  const [cropDragState, setCropDragState] = useState<{
+    mode: 'move' | 'resize';
+    startClientX: number;
+    startClientY: number;
+    initialCrop: ProjectConfig['video01']['crop'];
+  } | null>(null);
+  const cropStageRef = useRef<HTMLDivElement | null>(null);
+
+  const previewSize = computePreviewCanvasSize(config, 880);
+  const outputDims = getOutputDimensions(config.render);
+
+  // Redraw active canvas whenever currentTime, config, step, or media changes
+  useEffect(() => {
+    if (activeStep === 3) {
+      const leftCanvas = compareLeftRef.current;
+      const rightCanvas = compareRightRef.current;
+      const compareSize = computePreviewCanvasSize(config, 640);
+
+      if (leftCanvas) {
+        if (
+          leftCanvas.width !== compareSize.width ||
+          leftCanvas.height !== compareSize.height
+        ) {
+          leftCanvas.width = compareSize.width;
+          leftCanvas.height = compareSize.height;
+        }
+        const lCtx = leftCanvas.getContext('2d');
+        if (lCtx) {
+          renderStep3ComparisonFrame(
+            lCtx,
+            compareSize.width,
+            compareSize.height,
+            config.activeBar.video2StartTime,
+            config,
+            mediaSources,
+            'original',
+            showSeamGuide
+          );
+        }
+      }
+
+      if (rightCanvas) {
+        if (
+          rightCanvas.width !== compareSize.width ||
+          rightCanvas.height !== compareSize.height
+        ) {
+          rightCanvas.width = compareSize.width;
+          rightCanvas.height = compareSize.height;
+        }
+        const rCtx = rightCanvas.getContext('2d');
+        if (rCtx) {
+          renderStep3ComparisonFrame(
+            rCtx,
+            compareSize.width,
+            compareSize.height,
+            isPlaying ? currentTime : config.activeBar.video2StartTime,
+            config,
+            mediaSources,
+            'spliced',
+            showSeamGuide
+          );
+        }
+      }
+      return;
+    }
+
+    const canvas = mainCanvasRef.current;
+    if (!canvas) return;
+
+    if (activeStep === 1 && directCropMode) {
+      // Draw uncropped full Video 01 source frame so interactive crop overlay sits accurately on top
+      const sw = config.video01.sourceWidth || 1080;
+      const sh = config.video01.sourceHeight || 1920;
+      const ratio = sw / sh;
+      const cw = ratio >= 1 ? 720 : Math.round(720 * ratio);
+      const ch = ratio >= 1 ? Math.round(720 / ratio) : 720;
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, cw, ch);
+      if (mediaSources.hasVideo01 && mediaSources.video01El && mediaSources.video01El.readyState >= 2) {
+        ctx.drawImage(mediaSources.video01El, 0, 0, cw, ch);
+      } else {
+        // Draw full uncropped synthetic Spotify screen
+        renderLiveCompositePreview(
+          ctx,
+          cw,
+          ch,
+          currentTime,
+          {
+            ...config,
+            video01: {
+              ...config.video01,
+              crop: { x: 0, y: 0, width: sw, height: sh },
+            },
+          },
+          mediaSources
+        );
+      }
+      return;
+    }
+
+    if (
+      canvas.width !== previewSize.width ||
+      canvas.height !== previewSize.height
+    ) {
+      canvas.width = previewSize.width;
+      canvas.height = previewSize.height;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (activeStep === 2) {
+      renderStep2LocatorPreview(
+        ctx,
+        previewSize.width,
+        previewSize.height,
+        currentTime,
+        config,
+        mediaSources
+      );
+    } else {
+      renderLiveCompositePreview(
+        ctx,
+        previewSize.width,
+        previewSize.height,
+        currentTime,
+        config,
+        mediaSources
+      );
+    }
+  }, [
+    activeStep,
+    config,
+    currentTime,
+    directCropMode,
+    isPlaying,
+    mediaSources,
+    previewSize.height,
+    previewSize.width,
+    showSeamGuide,
+  ]);
+
+  // Step 2: Vertical drag handler for the 6.58:1 window
+  const updateBarYFromPointer = useCallback(
+    (clientY: number) => {
+      const canvas = mainCanvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.height <= 0) return;
+
+      const barRect = computeActiveBarRect(
+        previewSize.width,
+        previewSize.height,
+        config.activeBar
+      );
+      const barNormH = barRect.height / previewSize.height;
+      const pointerNorm = (clientY - rect.top) / rect.height;
+      const newTopNorm = clamp(pointerNorm - barNormH / 2, 0, Math.max(0, 1 - barNormH));
+
+      onUpdateConfig((prev) => ({
+        ...prev,
+        activeBar: {
+          ...prev.activeBar,
+          yNormalized: Number(newTopNorm.toFixed(4)),
+          alignmentConfirmed: false,
+        },
+      }));
+    },
+    [config.activeBar, onUpdateConfig, previewSize.height, previewSize.width]
+  );
+
+  useEffect(() => {
+    if (!isDraggingBar) return;
+    const onMove = (e: PointerEvent) => updateBarYFromPointer(e.clientY);
+    const onUp = () => setIsDraggingBar(false);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [isDraggingBar, updateBarYFromPointer]);
+
+  // Step 1: Direct Crop box drag/resize pointer tracking
+  useEffect(() => {
+    if (!cropDragState) return;
+    const onMove = (e: PointerEvent) => {
+      const stage = cropStageRef.current;
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const sw = config.video01.sourceWidth || 1080;
+      const sh = config.video01.sourceHeight || 1920;
+      const dxSrc = ((e.clientX - cropDragState.startClientX) / rect.width) * sw;
+      const dySrc = ((e.clientY - cropDragState.startClientY) / rect.height) * sh;
+
+      onUpdateConfig((prev) => {
+        const init = cropDragState.initialCrop;
+        let nextCrop = { ...init };
+
+        if (cropDragState.mode === 'move') {
+          nextCrop.x = Math.round(clamp(init.x + dxSrc, 0, Math.max(0, sw - init.width)));
+          nextCrop.y = Math.round(clamp(init.y + dySrc, 0, Math.max(0, sh - init.height)));
+        } else {
+          const lockedRatio =
+            prev.render.aspectRatioPreset === 'custom'
+              ? null
+              : getAspectRatioValue(prev.render);
+          let newW = clamp(init.width + dxSrc, 64, sw - init.x);
+          let newH = lockedRatio
+            ? newW / lockedRatio
+            : clamp(init.height + dySrc, 64, sh - init.y);
+          if (init.y + newH > sh) {
+            newH = sh - init.y;
+            if (lockedRatio) newW = newH * lockedRatio;
+          }
+          nextCrop.width = Math.round(clamp(newW, 64, sw));
+          nextCrop.height = Math.round(clamp(newH, 64, sh));
+        }
+
+        // Keep Video 02 crop automatically synced proportionally
+        const v2Sw = prev.video02.sourceWidth || sw;
+        const v2Sh = prev.video02.sourceHeight || sh;
+        const rx = v2Sw / sw;
+        const ry = v2Sh / sh;
+
+        return {
+          ...prev,
+          video01: { ...prev.video01, crop: nextCrop },
+          video02: {
+            ...prev.video02,
+            crop: {
+              x: Math.round(nextCrop.x * rx),
+              y: Math.round(nextCrop.y * ry),
+              width: Math.round(nextCrop.width * rx),
+              height: Math.round(nextCrop.height * ry),
+            },
+          },
+          activeBar: { ...prev.activeBar, alignmentConfirmed: false },
+        };
+      });
+    };
+
+    const onUp = () => setCropDragState(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [
+    config.video01.sourceHeight,
+    config.video01.sourceWidth,
+    cropDragState,
+    onUpdateConfig,
+  ]);
+
+  const handleAspectPresetChange = (preset: AspectRatioPreset) => {
+    onUpdateConfig((prev) => {
+      const nextRender = { ...prev.render, aspectRatioPreset: preset };
+      const ratio = getAspectRatioValue(nextRender);
+      const v1Crop = computeCenteredCropForRatio(
+        prev.video01.sourceWidth,
+        prev.video01.sourceHeight,
+        ratio
+      );
+      const v2Crop = computeCenteredCropForRatio(
+        prev.video02.sourceWidth,
+        prev.video02.sourceHeight,
+        ratio
+      );
+      return {
+        ...prev,
+        render: nextRender,
+        video01: { ...prev.video01, crop: v1Crop },
+        video02: { ...prev.video02, crop: v2Crop },
+      };
+    });
+  };
+
+  const nudgeVideo2Offset = (dx: number, dy: number) => {
+    onUpdateConfig((prev) => ({
+      ...prev,
+      activeBar: {
+        ...prev.activeBar,
+        video2OffsetX: Number((prev.activeBar.video2OffsetX + dx).toFixed(1)),
+        video2OffsetY: Number((prev.activeBar.video2OffsetY + dy).toFixed(1)),
+        alignmentConfirmed: false,
+      },
+    }));
+  };
+
+  const sw = config.video01.sourceWidth || 1080;
+  const sh = config.video01.sourceHeight || 1920;
+  const cropPctLeft = (config.video01.crop.x / sw) * 100;
+  const cropPctTop = (config.video01.crop.y / sh) * 100;
+  const cropPctWidth = (config.video01.crop.width / sw) * 100;
+  const cropPctHeight = (config.video01.crop.height / sh) * 100;
+
+  return (
+    <section
+      id="studio-center-player"
+      className="flex-1 min-w-0 bg-studio-bg flex flex-col justify-between overflow-hidden"
+    >
+      {/* Context Banner at Top of Player */}
+      <div className="h-9 px-3 border-b border-studio-border bg-studio-panel/60 flex items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 truncate">
+          {activeStep === 1 && (
+            <>
+              <span className="px-1.5 py-0.5 rounded bg-studio-cyan/15 text-studio-cyan font-semibold text-[11px]">
+                Bước 1
+              </span>
+              <span className="text-slate-300 truncate">
+                Chỉnh BGM chốt thời lượng → Crop & chỉnh tốc độ Video 01
+              </span>
+            </>
+          )}
+          {activeStep === 2 && (
+            <>
+              <span className="px-1.5 py-0.5 rounded bg-studio-cyan/15 text-studio-cyan font-semibold text-[11px]">
+                Bước 2
+              </span>
+              <span className="text-slate-200 truncate">
+                Kéo dọc ô cửa sổ sáng <strong>6.58:1</strong> khớp vào đúng thanh bài hát sẽ phát
+              </span>
+            </>
+          )}
+          {activeStep === 3 && (
+            <>
+              <span className="px-1.5 py-0.5 rounded bg-studio-spotify/20 text-studio-spotify font-semibold text-[11px]">
+                Bước 3
+              </span>
+              <span className="text-slate-200 truncate">
+                Đối chiếu song song Video 01 & Video 02 — tinh chỉnh ±1px đến khi không còn vết lệch
+              </span>
+            </>
+          )}
+          {activeStep === 4 && (
+            <>
+              <span className="px-1.5 py-0.5 rounded bg-studio-crimson/20 text-rose-300 font-semibold text-[11px]">
+                Bước 4
+              </span>
+              <span className="text-slate-200 truncate">
+                Preview thời gian thực 5 lớp: Blur + Thanh 6.58:1 + Header ★ + Lyrics Fixed-Slot + Giọt mưa
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {activeStep === 1 && (
+            <button
+              id="toggle-direct-crop-btn"
+              type="button"
+              onClick={onToggleDirectCropMode}
+              className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 border transition-colors ${
+                directCropMode
+                  ? 'bg-studio-cyan text-slate-950 border-studio-cyan font-semibold'
+                  : 'bg-studio-surface text-slate-200 border-studio-border hover:border-slate-500'
+              }`}
+            >
+              <Crop className="w-3 h-3" />
+              <span>{directCropMode ? 'Đang kéo khung Crop' : 'Kéo Crop trực tiếp'}</span>
+            </button>
+          )}
+
+          {activeStep === 2 && (
+            <button
+              id="snap-activate-at-btn"
+              type="button"
+              onClick={() =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  activeBar: {
+                    ...prev.activeBar,
+                    activateAt: Number(currentTime.toFixed(2)),
+                  },
+                }))
+              }
+              className="h-6 px-2.5 rounded bg-studio-cyan text-slate-950 font-semibold text-[11px] flex items-center gap-1 hover:bg-[#2be4e5]"
+            >
+              <Crosshair className="w-3 h-3" />
+              <span>Lấy mốc hiện tại ({currentTime.toFixed(2)}s)</span>
+            </button>
+          )}
+
+          {activeStep === 3 && (
+            <button
+              type="button"
+              onClick={() => setShowSeamGuide((v) => !v)}
+              className="h-6 px-2 rounded bg-studio-surface border border-studio-border text-[11px] text-slate-200 flex items-center gap-1 hover:bg-studio-elevated"
+            >
+              {showSeamGuide ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+              <span>{showSeamGuide ? 'Ẩn viền 6.58:1' : 'Hiện viền 6.58:1'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Canvas Stage */}
+      <div className="flex-1 min-h-0 flex items-center justify-center p-3 overflow-hidden relative">
+        {activeStep === 3 ? (
+          /* STEP 3: Dual Side-by-Side Comparison + ±1px Nudge Console */
+          <div className="w-full h-full flex flex-col items-center justify-center gap-2.5 max-w-5xl">
+            <div className="flex-1 min-h-0 w-full grid grid-cols-1 md:grid-cols-2 gap-3 items-center justify-items-center">
+              {/* Image 1: Original Video 01 */}
+              <div className="w-full h-full min-h-0 flex flex-col items-center justify-center bg-studio-panel/70 border border-studio-border rounded-lg p-2">
+                <div className="w-full flex items-center justify-between gap-2 text-[11px] text-slate-300 mb-1.5 px-1">
+                  <span className="font-semibold text-white truncate">
+                    Ảnh 1 · Video 01 gốc (Dừng cuộn)
+                  </span>
+                  <span className="font-mono text-studio-cyan whitespace-nowrap shrink-0">
+                    t = {config.activeBar.activateAt.toFixed(2)}s
+                  </span>
+                </div>
+                <div className="flex-1 min-h-0 flex items-center justify-center w-full">
+                  <canvas
+                    ref={compareLeftRef}
+                    className="max-w-full max-h-full rounded border border-studio-border shadow-lg object-contain bg-black"
+                  />
+                </div>
+              </div>
+
+              {/* Image 2: Video 01 with 6.58:1 window spliced from Video 02 */}
+              <div className="w-full h-full min-h-0 flex flex-col items-center justify-center bg-studio-panel/70 border border-studio-spotify/40 rounded-lg p-2">
+                <div className="w-full flex items-center justify-between gap-2 text-[11px] text-slate-300 mb-1.5 px-1">
+                  <span className="font-semibold text-studio-spotify truncate">
+                    Ảnh 2 · Ghép khung 6.58:1 Video 02
+                  </span>
+                  <span className="font-mono text-emerald-300 whitespace-nowrap shrink-0">
+                    ΔX={config.activeBar.video2OffsetX}px · ΔY={config.activeBar.video2OffsetY}px
+                  </span>
+                </div>
+                <div className="flex-1 min-h-0 flex items-center justify-center w-full">
+                  <canvas
+                    ref={compareRightRef}
+                    className="max-w-full max-h-full rounded border border-studio-border shadow-lg object-contain bg-black"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Micro-offset ±1px Controls & Confirm CTA */}
+            <div className="w-full bg-studio-panel border border-studio-border rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[11px] text-slate-400 mr-1">Vi chỉnh ±1px:</span>
+                <button
+                  id="nudge-left-btn"
+                  type="button"
+                  onClick={() => nudgeVideo2Offset(-1, 0)}
+                  className="h-7 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-mono text-white flex items-center gap-1"
+                >
+                  <ArrowLeft className="w-3 h-3" /> -X
+                </button>
+                <button
+                  id="nudge-right-btn"
+                  type="button"
+                  onClick={() => nudgeVideo2Offset(1, 0)}
+                  className="h-7 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-mono text-white flex items-center gap-1"
+                >
+                  +X <ArrowRight className="w-3 h-3" />
+                </button>
+                <button
+                  id="nudge-up-btn"
+                  type="button"
+                  onClick={() => nudgeVideo2Offset(0, -1)}
+                  className="h-7 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-mono text-white flex items-center gap-1"
+                >
+                  <ArrowUp className="w-3 h-3" /> -Y
+                </button>
+                <button
+                  id="nudge-down-btn"
+                  type="button"
+                  onClick={() => nudgeVideo2Offset(0, 1)}
+                  className="h-7 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-mono text-white flex items-center gap-1"
+                >
+                  +Y <ArrowDown className="w-3 h-3" />
+                </button>
+                <button
+                  id="nudge-reset-btn"
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      activeBar: {
+                        ...prev.activeBar,
+                        video2OffsetX: 0,
+                        video2OffsetY: 0,
+                      },
+                    }))
+                  }
+                  className="h-7 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-300 flex items-center gap-1"
+                >
+                  <RotateCcw className="w-3 h-3" /> Reset
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label className="text-[11px] text-slate-400">
+                  Mốc Video 02:
+                </label>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(1, config.video02.duration)}
+                  step={0.05}
+                  value={config.activeBar.video2StartTime}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      activeBar: {
+                        ...prev.activeBar,
+                        video2StartTime: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-24 studio-slider"
+                />
+                <span className="text-xs font-mono text-studio-cyan w-11">
+                  {config.activeBar.video2StartTime.toFixed(2)}s
+                </span>
+              </div>
+
+              <button
+                id="confirm-step3-alignment-btn"
+                type="button"
+                onClick={() => {
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    activeBar: {
+                      ...prev.activeBar,
+                      alignmentConfirmed: true,
+                    },
+                  }));
+                  onStepChange(4);
+                }}
+                className="h-8 px-3.5 rounded-md bg-studio-spotify hover:bg-[#22d462] text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm transition-colors"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Xác nhận 2 thanh nhạc đã khớp</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* STEPS 1, 2, 4: Single High-Precision Canvas Stage */
+          <div
+            ref={cropStageRef}
+            className="relative inline-flex items-center justify-center max-w-full max-h-full"
+          >
+            <canvas
+              id="studio-preview-canvas"
+              ref={mainCanvasRef}
+              onPointerDown={(e) => {
+                if (activeStep === 2) {
+                  setIsDraggingBar(true);
+                  updateBarYFromPointer(e.clientY);
+                }
+              }}
+              className={`max-w-full max-h-[calc(100vh-370px)] rounded-lg border border-studio-border shadow-2xl bg-black object-contain ${
+                activeStep === 2 ? 'cursor-ns-resize' : ''
+              }`}
+            />
+
+            {/* Step 2 Floating Readout Badge */}
+            {activeStep === 2 && (
+              <div className="pointer-events-none absolute top-2.5 left-2.5 px-2.5 py-1 rounded bg-slate-950/85 border border-studio-cyan/50 text-[11px] font-mono text-studio-cyan shadow">
+                Cửa sổ 6.58:1 · Y = {(config.activeBar.yNormalized * 100).toFixed(1)}% (Kéo chuột lên/xuống)
+              </div>
+            )}
+
+            {/* Step 1 Interactive Direct Crop Box */}
+            {activeStep === 1 && directCropMode && (
+              <div
+                style={{
+                  left: `${cropPctLeft}%`,
+                  top: `${cropPctTop}%`,
+                  width: `${cropPctWidth}%`,
+                  height: `${cropPctHeight}%`,
+                }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setCropDragState({
+                    mode: 'move',
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    initialCrop: { ...config.video01.crop },
+                  });
+                }}
+                className="absolute border-2 border-studio-cyan shadow-[0_0_0_9999px_rgba(0,0,0,0.58)] cursor-move"
+              >
+                <div className="absolute -top-6 left-0 px-1.5 py-0.5 rounded bg-studio-cyan text-slate-950 font-mono text-[10px] font-bold whitespace-nowrap">
+                  {config.video01.crop.width}×{config.video01.crop.height}px ({config.render.aspectRatioPreset})
+                </div>
+                {/* Bottom-right resize handle */}
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setCropDragState({
+                      mode: 'resize',
+                      startClientX: e.clientX,
+                      startClientY: e.clientY,
+                      initialCrop: { ...config.video01.crop },
+                    });
+                  }}
+                  className="absolute -right-2 -bottom-2 w-4 h-4 rounded-sm bg-studio-cyan border-2 border-slate-950 cursor-nwse-resize"
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Transport Controls Bar */}
+      <div className="h-11 px-3 bg-studio-panel border-t border-studio-border flex items-center justify-between gap-2">
+        {/* Left: Timecode */}
+        <div className="flex items-center gap-2">
+          <div className="font-mono text-xs bg-studio-bg border border-studio-border rounded px-2.5 py-1 flex items-center gap-1.5">
+            <span className="text-studio-cyan font-semibold">
+              {formatTimecode(currentTime)}
+            </span>
+            <span className="text-slate-500">/</span>
+            <span className="text-slate-400">{formatTimecode(totalDuration)}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSeek(config.activeBar.activateAt)}
+            title="Nhảy tới mốc bung Blur & Video 02"
+            className="h-7 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 hidden md:flex items-center gap-1"
+          >
+            <span>Mốc Blur:</span>
+            <span className="font-mono text-studio-spotify">
+              {config.activeBar.activateAt.toFixed(2)}s
+            </span>
+          </button>
+        </div>
+
+        {/* Center: Play / Pause / Frame Step */}
+        <div className="flex items-center gap-1.5">
+          <button
+            id="transport-jump-start"
+            type="button"
+            onClick={() => onSeek(0)}
+            title="Về đầu video"
+            className="w-7 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border flex items-center justify-center text-slate-200"
+          >
+            <SkipBack className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            id="transport-prev-frame"
+            type="button"
+            onClick={() => onStepFrame(-1)}
+            title="Lùi 1 frame (←)"
+            className="w-7 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border flex items-center justify-center text-slate-200"
+          >
+            <StepBack className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            id="transport-play-pause"
+            type="button"
+            onClick={onTogglePlay}
+            title="Phát / Tạm dừng (Space)"
+            className="w-9 h-8 rounded-md bg-studio-cyan hover:bg-[#2be4e5] text-slate-950 flex items-center justify-center shadow-sm transition-colors"
+          >
+            {isPlaying ? (
+              <Pause className="w-4 h-4 fill-current" />
+            ) : (
+              <Play className="w-4 h-4 fill-current ml-0.5" />
+            )}
+          </button>
+
+          <button
+            id="transport-next-frame"
+            type="button"
+            onClick={() => onStepFrame(1)}
+            title="Tiến 1 frame (→)"
+            className="w-7 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border flex items-center justify-center text-slate-200"
+          >
+            <StepForward className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Right: Aspect Ratio Selector & 4K Output Badge */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <select
+            id="aspect-ratio-select"
+            aria-label="Tỉ lệ khung hình"
+            value={config.render.aspectRatioPreset}
+            onChange={(e) => handleAspectPresetChange(e.target.value as AspectRatioPreset)}
+            className="h-7 max-w-[140px] rounded bg-studio-surface border border-studio-border px-2 text-xs text-slate-200 focus:outline-none focus:border-studio-cyan"
+          >
+            {ASPECT_RATIO_OPTIONS.map((opt) => (
+              <option key={opt.preset} value={opt.preset}>
+                Tỉ lệ {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <span className="hidden 2xl:inline-flex items-center px-2 py-1 rounded bg-studio-bg border border-studio-border text-[11px] font-mono text-slate-300 whitespace-nowrap">
+            {outputDims.width}×{outputDims.height} · {config.render.fps}fps
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+}

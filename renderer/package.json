@@ -1,0 +1,21 @@
+{
+  "name": "@vibe-editor/renderer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hybrid FFmpeg + @napi-rs/canvas (Skia C++) 4K 60fps-120fps video renderer for Vibe Editor",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "render": "tsc && node dist/renderer/src/index.js",
+    "fetch-fonts": "tsc && node dist/renderer/src/fetch-fonts.js",
+    "smoke-test": "tsc && node dist/renderer/src/smoke-test.js"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.65"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}
