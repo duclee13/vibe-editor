@@ -4,31 +4,31 @@ web/node_modules/
 renderer/node_modules/
 
 # Next.js build output
+.next/
 web/.next/
 web/out/
 web/build/
 
-# Renderer build & test artifacts
+# Renderer build & temporary test files / renders
 renderer/dist/
 renderer/fonts/*.ttf
 renderer/tmp/
 tmp/
 output/
+workspace/
 *.mp4
 *.mov
 *.mkv
 *.wav
 *.mp3
+verify-frame-*.png
 !web/public/**/*.mp3
 !web/public/**/*.mp4
 
-# Environment variables
-.env
-.env.*
+# Environment variables (keep .env.example)
+.env*
 !.env.example
-web/.env
-web/.env.*
-!web/.env.example
+!**/.env.example
 
 # TypeScript & OS
 *.tsbuildinfo
