@@ -113,7 +113,10 @@ jobs:
             curl -fL "${BGM_URL}" -o ./workspace/bgm.mp3
           fi
 
-          ls -lh ./workspace
+          # Copy any project-uploaded custom TTF/OTF fonts into renderer/fonts as well
+          find ./workspace -maxdepth 1 -type f \( -iname "*.ttf" -o -iname "*.otf" \) -exec cp -f {} ./renderer/fonts/ \; || true
+
+          ls -lh ./workspace ./renderer/fonts
 
       - name: Resolve input filenames & execute 4K Hybrid Renderer
         env:

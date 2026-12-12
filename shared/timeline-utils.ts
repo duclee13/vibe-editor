@@ -6,7 +6,7 @@ import {
 } from './schema';
 import { clamp } from './easing';
 
-const OVERLAP_EPSILON = 0.008;
+const OVERLAP_EPSILON = 0.001;
 
 export function intervalsOverlap(
   aStart: number,
@@ -32,6 +32,45 @@ export function hasLaneCollision(
       intervalsOverlap(startTime, endTime, seg.startTime, seg.endTime)
     );
   });
+}
+
+/**
+ * Computes hard non-overlapping [minStart, maxEnd] bounds for resizing an object
+ * on its current lane so left/right edge handles NEVER overlap neighbors on the same lane.
+ */
+export function getSameLaneResizeBounds(
+  segments: LyricSegment[],
+  segmentId: string,
+  laneIndex: number,
+  timelineLimit: number
+): { minStart: number; maxEnd: number } {
+  const target = segments.find((s) => s.id === segmentId);
+  if (!target) {
+    return { minStart: 0, maxEnd: timelineLimit };
+  }
+
+  let minStart = 0;
+  let maxEnd = timelineLimit;
+
+  for (const other of segments) {
+    if (other.id === segmentId) continue;
+    if ((other.laneIndex ?? 0) !== laneIndex) continue;
+
+    if (other.endTime <= target.startTime + 0.005) {
+      minStart = Math.max(minStart, other.endTime);
+    } else if (other.startTime >= target.endTime - 0.005) {
+      maxEnd = Math.min(maxEnd, other.startTime);
+    } else if (other.startTime < target.startTime) {
+      minStart = Math.max(minStart, other.endTime);
+    } else {
+      maxEnd = Math.min(maxEnd, other.startTime);
+    }
+  }
+
+  return {
+    minStart: Number(Math.max(0, minStart).toFixed(3)),
+    maxEnd: Number(Math.max(minStart + 0.3, maxEnd).toFixed(3)),
+  };
 }
 
 /**
@@ -103,6 +142,39 @@ export function resolveNonOverlappingLane(params: {
 }
 
 /**
+ * Inserts a brand-new empty layer directly BELOW `occupiedLaneIndex` (at `occupiedLaneIndex + 1`),
+ * shifting all stationary segments on `>= occupiedLaneIndex + 1` down by +1.
+ * Triggered after 0.75s hover over an occupied slot during drag.
+ */
+export function insertEmptyLyricLaneBelow(
+  lyrics: LyricSegment[],
+  currentLaneCount: number,
+  occupiedLaneIndex: number,
+  excludeIds?: Set<string>
+): { lyrics: LyricSegment[]; laneCount: number; insertedLaneIndex: number } {
+  const insertedLaneIndex = Math.max(0, Math.floor(occupiedLaneIndex)) + 1;
+  const updated = lyrics.map((seg) => {
+    if (excludeIds?.has(seg.id)) {
+      return seg;
+    }
+    const lane = seg.laneIndex ?? 0;
+    if (lane >= insertedLaneIndex) {
+      return { ...seg, laneIndex: lane + 1 };
+    }
+    return seg;
+  });
+
+  const maxSegLane = updated.reduce((m, s) => Math.max(m, s.laneIndex ?? 0), 0);
+  const laneCount = Math.max(currentLaneCount + 1, insertedLaneIndex + 1, maxSegLane + 1, 1);
+
+  return {
+    lyrics: updated,
+    laneCount,
+    insertedLaneIndex,
+  };
+}
+
+/**
  * Auto-Delete Empty Layers:
  * Removes any completely empty lyric lane and densely re-indexes remaining occupied lanes
  * into 0, 1, 2, ... (L1, L2, L3, ...), always keeping at least 1 base Lyrics L1 layer.
@@ -136,6 +208,85 @@ export function compactLyricLanes(lyrics: LyricSegment[]): {
 }
 
 /**
+ * Strictly enforces ZERO same-lane overlaps across all segments (used after any edit,
+ * numeric start/end change, Q/W trim, import, paste, duplicate, or drop).
+ * Optionally prioritizes `priorityIds` so user-edited clip(s) stay on their chosen lane
+ * or cleanly resolve without ever overlapping another clip on the same lane.
+ */
+export function sanitizeAllLyricLaneCollisions(
+  lyrics: LyricSegment[],
+  options?: {
+    priorityIds?: Set<string>;
+    compactEmptyLanes?: boolean;
+    minLaneCount?: number;
+  }
+): { lyrics: LyricSegment[]; laneCount: number } {
+  if (!lyrics || lyrics.length === 0) {
+    return { lyrics: [], laneCount: Math.max(1, options?.minLaneCount ?? 1) };
+  }
+
+  const priority = options?.priorityIds;
+  // Place stationary segments first, then priority/edited segments (or keep stable order so collisions resolve deterministically)
+  const ordered = priority
+    ? [
+        ...lyrics.filter((s) => !priority.has(s.id)),
+        ...lyrics.filter((s) => priority.has(s.id)),
+      ]
+    : [...lyrics];
+
+  const placedById = new Map<string, LyricSegment>();
+  const placedList: LyricSegment[] = [];
+  let runningLaneCount = Math.max(
+    1,
+    options?.minLaneCount ?? 1,
+    lyrics.reduce((m, s) => Math.max(m, (s.laneIndex ?? 0) + 1), 1)
+  );
+
+  for (const rawSeg of ordered) {
+    const safeStart = Number(Math.max(0, rawSeg.startTime).toFixed(3));
+    const safeEnd = Number(Math.max(safeStart + 0.2, rawSeg.endTime).toFixed(3));
+    const prefLane = Math.max(0, Math.floor(rawSeg.laneIndex ?? 0));
+
+    const resolved = resolveNonOverlappingLane({
+      segments: placedList,
+      startTime: safeStart,
+      endTime: safeEnd,
+      preferredLane: prefLane,
+      currentLaneCount: runningLaneCount,
+    });
+    runningLaneCount = resolved.nextLaneCount;
+
+    const cleanSeg: LyricSegment =
+      resolved.laneIndex === rawSeg.laneIndex &&
+      safeStart === rawSeg.startTime &&
+      safeEnd === rawSeg.endTime
+        ? rawSeg
+        : {
+            ...rawSeg,
+            startTime: safeStart,
+            endTime: safeEnd,
+            laneIndex: resolved.laneIndex,
+          };
+
+    placedList.push(cleanSeg);
+    placedById.set(cleanSeg.id, cleanSeg);
+  }
+
+  // Preserve original array ordering while updating resolved laneIndex/times
+  const restoredOrder = lyrics.map((s) => placedById.get(s.id) ?? s);
+
+  if (options?.compactEmptyLanes !== false) {
+    return compactLyricLanes(restoredOrder);
+  }
+
+  const maxLane = restoredOrder.reduce((m, s) => Math.max(m, s.laneIndex ?? 0), 0);
+  return {
+    lyrics: restoredOrder,
+    laneCount: Math.max(runningLaneCount, maxLane + 1, 1),
+  };
+}
+
+/**
  * Reorders a lyric layer from `fromLane` to `toLane`, shifting intermediate lanes cleanly.
  * Lower laneIndex (0 = L1) renders ON TOP in both Browser Canvas preview and 4K Skia.
  */
@@ -156,7 +307,6 @@ export function reorderLyricLayer(
     return { lyrics, laneCount: safeCount };
   }
 
-  // Build ordered list of original lane indices [0, 1, 2, ...], move src -> dst
   const order = Array.from({ length: safeCount }, (_, i) => i);
   const [moved] = order.splice(src, 1);
   order.splice(dst, 0, moved);
@@ -236,9 +386,6 @@ export function collectTimelineSnapTargets(
   return Array.from(targets).sort((a, b) => a - b);
 }
 
-/**
- * Computes magnetic snap for a single timestamp (e.g. playhead or single trim edge).
- */
 export function snapSingleTimestamp(params: {
   rawTime: number;
   targets: number[];
@@ -286,10 +433,6 @@ export function snapSingleTimestamp(params: {
   return { time: clampedRaw, snapGuideTime: null };
 }
 
-/**
- * Computes magnetic snap for a moving interval [rawStart, rawStart + duration],
- * checking both start and end edges against all snap targets.
- */
 export function snapIntervalEdges(params: {
   rawStart: number;
   duration: number;
@@ -320,7 +463,8 @@ export function snapIntervalEdges(params: {
 
   const thresholdSec = thresholdPx / pxPerSec;
   let bestShift = 0;
-  let bestGuide: number | null = null;
+  let bestGuide: number | null;
+  bestGuide = null;
   let bestDist = thresholdSec;
 
   const rawEnd = safeStart + duration;
@@ -356,9 +500,6 @@ export function snapIntervalEdges(params: {
   };
 }
 
-/**
- * Clones a LyricSegment and shifts all internal manual/tapped timestamps to a new startTime.
- */
 export function cloneSegmentAtTime(
   source: LyricSegment,
   newId: string,
@@ -374,9 +515,17 @@ export function cloneSegmentAtTime(
     laneIndex: newLaneIndex,
     startTime: Number(newStartTime.toFixed(3)),
     endTime: Number((newStartTime + duration).toFixed(3)),
+    style: source.style
+      ? {
+          ...source.style,
+          animIn: { ...source.style.animIn },
+          animOut: { ...source.style.animOut },
+        }
+      : undefined,
     lines: source.lines.map((ln, idx) => ({
       ...ln,
       id: `${newId}-l${idx + 1}`,
+      spans: ln.spans ? ln.spans.map((sp) => ({ ...sp })) : undefined,
       manualStartTime: Number(Math.max(0, ln.manualStartTime + shift).toFixed(3)),
       words: ln.words.map((w) => ({
         ...w,
@@ -389,11 +538,6 @@ export function cloneSegmentAtTime(
   };
 }
 
-/**
- * Trims the left edge of a LyricSegment to `newStartTime` while shifting/clamping
- * each child line's manualStartTime and tapped word timestamps relative to the new start
- * so incoming slide/word animations still play smoothly.
- */
 export function trimLyricSegmentLeft(
   segment: LyricSegment,
   newStartTime: number

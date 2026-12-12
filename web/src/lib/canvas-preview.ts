@@ -3,6 +3,7 @@ import {
   ProjectConfig,
   computeVideo02SourceTime,
   getOutputDimensions,
+  getUsableSourceWidth,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import {
@@ -21,6 +22,7 @@ export interface PreviewMediaSources {
 
 let resolvedMontserrat: string | null = null;
 let resolvedInter: string | null = null;
+let resolvedJetBrains: string | null = null;
 
 export function getCanvasMontserratFamily(): string {
   if (resolvedMontserrat) return resolvedMontserrat;
@@ -36,7 +38,7 @@ export function getCanvasMontserratFamily(): string {
   return '"Montserrat", sans-serif';
 }
 
-function getCanvasInterFamily(): string {
+export function getCanvasInterFamily(): string {
   if (resolvedInter) return resolvedInter;
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const val = getComputedStyle(document.documentElement)
@@ -48,6 +50,40 @@ function getCanvasInterFamily(): string {
     }
   }
   return 'system-ui, sans-serif';
+}
+
+function getCanvasJetBrainsFamily(): string {
+  if (resolvedJetBrains) return resolvedJetBrains;
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const val = getComputedStyle(document.documentElement)
+      .getPropertyValue('--font-jetbrains')
+      .trim();
+    if (val) {
+      resolvedJetBrains = `${val}, monospace`;
+      return resolvedJetBrains;
+    }
+  }
+  return 'monospace';
+}
+
+export function buildBrowserCanvasFontMap(config: ProjectConfig): Record<string, string> {
+  const mont = getCanvasMontserratFamily();
+  const map: Record<string, string> = {
+    Montserrat: mont,
+    Inter: getCanvasInterFamily(),
+    'JetBrains Mono': getCanvasJetBrainsFamily(),
+    Georgia: 'Georgia, serif',
+    Arial: 'Arial, sans-serif',
+  };
+  for (const cf of config.customFonts || []) {
+    if (cf && cf.family) {
+      map[cf.family] = `"${cf.family}", ${mont}`;
+      if (cf.displayName) {
+        map[cf.displayName] = `"${cf.family}", ${mont}`;
+      }
+    }
+  }
+  return map;
 }
 
 const DEMO_SPOTIFY_TRACKS = [
@@ -87,7 +123,8 @@ function drawSyntheticSpotifyFrame(
     }
   }
 
-  const targetRowIndex = 2;
+  // Row 2 of 5 (index 1 in 0..4) is the locked active music bar (top: 20%, height: 20%)
+  const targetRowIndex = 1;
   const row2Top = barRect.y + offsetYPx;
   const listOriginY = row2Top - targetRowIndex * rowHeight + scrollShift;
   const interFamily = getCanvasInterFamily();
@@ -167,6 +204,10 @@ function drawSyntheticSpotifyFrame(
   ctx.restore();
 }
 
+/**
+ * Maps crop coordinates strictly inside the usable pre-cropped source width
+ * (`usableActualW = floor(actualW * (1 - 0.0158))`), matching 4K FFmpeg 100%.
+ */
 function resolveBrowserCrop(
   crop: CropRect,
   cfgW: number,
@@ -174,15 +215,16 @@ function resolveBrowserCrop(
   actualW: number,
   actualH: number
 ): { sx: number; sy: number; sw: number; sh: number } {
-  const refW = cfgW > 0 ? cfgW : actualW;
+  const usableActualW = getUsableSourceWidth(actualW);
+  const usableRefW = getUsableSourceWidth(cfgW > 0 ? cfgW : actualW);
   const refH = cfgH > 0 ? cfgH : actualH;
-  const rx = actualW / refW;
+  const rx = usableActualW / usableRefW;
   const ry = actualH / refH;
 
   const normalized = crop.width > 0 && crop.width <= 1 && crop.height > 0 && crop.height <= 1;
-  const sw = clamp(normalized ? crop.width * actualW : crop.width * rx, 4, actualW);
+  const sw = clamp(normalized ? crop.width * usableActualW : crop.width * rx, 4, usableActualW);
   const sh = clamp(normalized ? crop.height * actualH : crop.height * ry, 4, actualH);
-  const sx = clamp(normalized ? crop.x * actualW : crop.x * rx, 0, Math.max(0, actualW - sw));
+  const sx = clamp(normalized ? crop.x * usableActualW : crop.x * rx, 0, Math.max(0, usableActualW - sw));
   const sy = clamp(normalized ? crop.y * actualH : crop.y * ry, 0, Math.max(0, actualH - sh));
   return { sx, sy, sw, sh };
 }
@@ -247,7 +289,7 @@ export function drawVideo02Cropped(
 }
 
 /**
- * Draws the FULL uncropped vertical source video frame (e.g. 1080x1920)
+ * Draws the pre-cropped vertical source video frame (rightmost 1.58% scrollbar already stripped!)
  * for the Dedicated Crop / Viewport Workspace.
  */
 export function drawFullVerticalSourceFrame(
@@ -261,11 +303,19 @@ export function drawFullVerticalSourceFrame(
 ): void {
   ctx.clearRect(0, 0, width, height);
   if (which === 'video01' && media.hasVideo01 && media.video01El && media.video01El.readyState >= 2) {
-    ctx.drawImage(media.video01El, 0, 0, width, height);
+    const v1 = media.video01El;
+    const vw = v1.videoWidth || config.video01.sourceWidth || 1080;
+    const vh = v1.videoHeight || config.video01.sourceHeight || 1920;
+    const usableW = getUsableSourceWidth(vw);
+    ctx.drawImage(v1, 0, 0, usableW, vh, 0, 0, width, height);
     return;
   }
   if (which === 'video02' && media.hasVideo02 && media.video02El && media.video02El.readyState >= 2) {
-    ctx.drawImage(media.video02El, 0, 0, width, height);
+    const v2 = media.video02El;
+    const vw = v2.videoWidth || config.video02.sourceWidth || 1080;
+    const vh = v2.videoHeight || config.video02.sourceHeight || 1920;
+    const usableW = getUsableSourceWidth(vw);
+    ctx.drawImage(v2, 0, 0, usableW, vh, 0, 0, width, height);
     return;
   }
 
@@ -554,8 +604,15 @@ export function renderLiveCompositePreview(
     ctx.restore();
   }
 
+  const mont = getCanvasMontserratFamily();
   renderOverlayFrame(ctx as unknown as OverlayCanvasContext, width, height, timeSec, config, {
-    fontFamily: getCanvasMontserratFamily(),
+    fontFamily: mont,
+    fontFamilies: {
+      semiBold: mont,
+      bold: mont,
+      extraBold: mont,
+      familyMap: buildBrowserCanvasFontMap(config),
+    },
     clearCanvas: false,
     applyBlackFadeInCanvas: true,
   });

@@ -1,7 +1,16 @@
 import {
+  EasingPreset,
+  EntryDirection,
   LyricLine,
   LyricSegment,
+  LyricStyleConfig,
+  MUSIC_BAR_ROW_HEIGHT_NORM,
+  MUSIC_BAR_ROW_TOP_NORM,
   ProjectConfig,
+  TextAnimationParams,
+  TextCaseMode,
+  createDefaultLyricStyle,
+  ensureLineSpans,
   getProgramDuration,
   tokenizeWords,
 } from './schema';
@@ -44,6 +53,7 @@ export interface OverlayCanvasContext {
   rotate(angle: number): void;
   scale(x: number, y: number): void;
   fillText(text: string, x: number, y: number): void;
+  strokeText(text: string, x: number, y: number): void;
   measureText(text: string): { width: number };
   createLinearGradient(x0: number, y0: number, x1: number, y1: number): CanvasGradient;
   createRadialGradient(
@@ -58,6 +68,7 @@ export interface OverlayCanvasContext {
   strokeStyle: string | CanvasGradient | CanvasPattern;
   lineWidth: number;
   lineCap: CanvasLineCap;
+  lineJoin: CanvasLineJoin;
   globalAlpha: number;
   font: string;
   textAlign: CanvasTextAlign;
@@ -117,7 +128,6 @@ export function computeTimelineEnvelope(
         blackFadeAlpha = clamp((timeSec - blackFadeStart) / blackFadeDuration, 0, 1);
       }
     } else {
-      // Direct fade-to-black
       blackFadeStart = outroStart;
       blackFadeDuration = outroDur;
       if (timeSec >= blackFadeStart) {
@@ -138,16 +148,19 @@ export function computeTimelineEnvelope(
   };
 }
 
+/**
+ * Strictly locks the Music Bar (Video 02 strip) to Row 2 of 5 (top: 20%, height: 20%, left: 0%, width: 100%)
+ * across Crop View, Browser Canvas Preview, and 4K FFmpeg Renderer.
+ */
 export function computeActiveBarRect(
   canvasWidth: number,
   canvasHeight: number,
-  activeBar: ProjectConfig['activeBar']
+  _activeBar?: ProjectConfig['activeBar']
 ): { x: number; y: number; width: number; height: number } {
-  const ratio = activeBar.aspectRatio && activeBar.aspectRatio > 0.5 ? activeBar.aspectRatio : 6.58;
+  void _activeBar;
   const width = canvasWidth;
-  const height = Math.max(2, Math.round(canvasWidth / ratio));
-  const maxY = Math.max(0, canvasHeight - height);
-  const y = clamp(Math.round(activeBar.yNormalized * canvasHeight), 0, maxY);
+  const y = Math.round(canvasHeight * MUSIC_BAR_ROW_TOP_NORM);
+  const height = Math.max(2, Math.round(canvasHeight * MUSIC_BAR_ROW_HEIGHT_NORM));
   return { x: 0, y, width, height };
 }
 
@@ -195,8 +208,7 @@ function rgbString(c: RgbColor, alpha = 1): string {
 
 /**
  * Automatically derives harmonious, high-luminance inner & outer glow colors
- * from the active glyph color and segment accent color so text radiates a soft
- * cinematic halo on dark backgrounds without washing out core legibility.
+ * from each character's own glyph color (or manual glow color when autoGlow is OFF).
  */
 export function deriveAutoGlowPalette(
   glyphColor: RgbColor,
@@ -215,7 +227,6 @@ export function deriveAutoGlowPalette(
     glyphColor.r > 235 && glyphColor.g > 235 && glyphColor.b > 235;
 
   if (isNearWhite) {
-    // Warm pearl-ivory corona + subtle harmonic accent tint in outer halo
     const warmPearl: RgbColor = { r: 255, g: 249, b: 240 };
     const harmonicOuter = lerpRgb(warmPearl, accent, 0.14);
     return {
@@ -224,7 +235,6 @@ export function deriveAutoGlowPalette(
     };
   }
 
-  // Colored/accent text: lift luminance toward warm white so dark reds/violets/blues glow vividly
   const liftedOuter = lerpRgb(glyphColor, { r: 255, g: 225, b: 220 }, 0.24);
   const brightCorona = lerpRgb(glyphColor, { r: 255, g: 245, b: 240 }, 0.44);
   return {
@@ -233,10 +243,6 @@ export function deriveAutoGlowPalette(
   };
 }
 
-/**
- * Measure and draw uppercase text with explicit character tracking (letter-spacing),
- * ensuring 100% parity between Browser Canvas and @napi-rs/canvas.
- */
 function measureTrackedText(
   ctx: OverlayCanvasContext,
   text: string,
@@ -301,12 +307,10 @@ function drawFivePointStar(
   ctx.restore();
 }
 
-/**
- * Resolve start timestamp for every word in a line:
- * - If word.startTime !== null, uses the tapped timestamp.
- * - Otherwise distributes manualDuration evenly across words starting from manualStartTime.
- */
-export function resolveLineWordTimestamps(line: LyricLine): Array<{ text: string; startTime: number }> {
+export function resolveLineWordTimestamps(
+  line: LyricLine,
+  wordStaggerMs = 0
+): Array<{ text: string; startTime: number }> {
   const rawWords =
     line.words && line.words.length > 0
       ? line.words
@@ -317,7 +321,7 @@ export function resolveLineWordTimestamps(line: LyricLine): Array<{ text: string
 
   const baseStart = Number.isFinite(line.manualStartTime) ? line.manualStartTime : 0;
   const duration = Math.max(0.1, Number.isFinite(line.manualDuration) ? line.manualDuration : 1.5);
-  const step = duration / Math.max(1, count);
+  const step = wordStaggerMs > 0 ? wordStaggerMs / 1000 : duration / Math.max(1, count);
 
   return rawWords.map((w, idx) => ({
     text: w.text,
@@ -353,7 +357,6 @@ function drawLightSlash(
   const eased = solveCubicBezier(local, config.render.entryBezier);
   const envelope = Math.sin(Math.PI * clamp(local, 0, 1));
 
-  // Diagonal sweep from top-right to bottom-left
   const cx = width * (1.12 - 1.24 * eased);
   const cy = height * (-0.08 + 1.16 * eased);
   const length = Math.hypot(width, height) * 0.72;
@@ -393,6 +396,8 @@ export interface OverlayFontFamilies {
   semiBold?: string;
   bold?: string;
   extraBold?: string;
+  /** Optional map from logical font name (e.g. 'Inter' or custom uploaded family) to CSS/Skia font-family string */
+  familyMap?: Record<string, string>;
 }
 
 function drawHeaderAndStar(
@@ -403,7 +408,7 @@ function drawHeaderAndStar(
   timeSec: number,
   headerAlpha: number,
   config: ProjectConfig,
-  fonts: Required<OverlayFontFamilies>
+  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>
 ): void {
   if (!config.header.enabled || headerAlpha <= 0.002) return;
 
@@ -484,26 +489,104 @@ function drawHeaderAndStar(
   ctx.restore();
 }
 
-function computeEntryOffset(
-  direction: LyricLine['entryDirection'],
+function evaluateParameterizedEasing(
+  t: number,
+  easing: EasingPreset,
+  intensityPct: number,
+  defaultBezier: [number, number, number, number]
+): number {
+  const x = clamp(t, 0, 1);
+  let curved = x;
+  switch (easing) {
+    case 'expo-out':
+      curved = solveCubicBezier(x, defaultBezier);
+      break;
+    case 'cubic-out':
+      curved = 1 - Math.pow(1 - x, 3);
+      break;
+    case 'back-out': {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      curved = 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+      break;
+    }
+    case 'smooth':
+      curved = x * x * (3 - 2 * x);
+      break;
+    case 'linear':
+    default:
+      curved = x;
+      break;
+  }
+  const mix = clamp((Number.isFinite(intensityPct) ? intensityPct : 80) / 100, 0, 1);
+  return x + (curved - x) * mix;
+}
+
+function computeDirectionOffset(
+  direction: EntryDirection,
   distance1080: number,
   scale1080: number,
-  easedProgress: number
+  amountRemaining: number
 ): { dx: number; dy: number } {
-  const remaining = (1 - easedProgress) * distance1080 * scale1080;
+  const dist = amountRemaining * distance1080 * scale1080;
   switch (direction) {
     case 'left':
-      return { dx: -remaining, dy: 0 };
+      return { dx: -dist, dy: 0 };
     case 'right':
-      return { dx: remaining, dy: 0 };
+      return { dx: dist, dy: 0 };
     case 'top':
-      return { dx: 0, dy: -remaining };
+      return { dx: 0, dy: -dist };
     case 'bottom':
-      return { dx: 0, dy: remaining };
+      return { dx: 0, dy: dist };
     case 'none':
     default:
       return { dx: 0, dy: 0 };
   }
+}
+
+function computeAnimTransform(
+  progress01: number,
+  anim: TextAnimationParams,
+  isExit: boolean,
+  scale1080: number,
+  defaultBezier: [number, number, number, number]
+): { alpha: number; dx: number; dy: number; scale: number } {
+  if (anim.preset === 'none') {
+    return { alpha: 1, dx: 0, dy: 0, scale: 1 };
+  }
+
+  const p = clamp(progress01, 0, 1);
+  const eased = evaluateParameterizedEasing(p, anim.easing, anim.easingIntensity, defaultBezier);
+  const alpha = isExit ? clamp(1 - eased, 0, 1) : clamp(eased, 0, 1);
+
+  const s0 = Number.isFinite(anim.startScale) ? anim.startScale : anim.preset === 'pop' ? 0.72 : 1;
+  const s1 = Number.isFinite(anim.endScale) ? anim.endScale : 1;
+  const scale = s0 + (s1 - s0) * eased;
+
+  if (anim.preset === 'fade') {
+    return { alpha, dx: 0, dy: 0, scale };
+  }
+  if (anim.preset === 'pop') {
+    const popStart = Number.isFinite(anim.startScale) && anim.startScale !== 1 ? anim.startScale : isExit ? 1 : 0.72;
+    const popEnd = Number.isFinite(anim.endScale) && anim.endScale !== 1 ? anim.endScale : isExit ? 0.82 : 1;
+    const popEased = evaluateParameterizedEasing(
+      p,
+      anim.easing === 'linear' ? 'back-out' : anim.easing,
+      anim.easingIntensity,
+      defaultBezier
+    );
+    return {
+      alpha,
+      dx: 0,
+      dy: 0,
+      scale: Math.max(0.05, popStart + (popEnd - popStart) * popEased),
+    };
+  }
+
+  // 'kinetic-word' or 'slide'
+  const remaining = isExit ? eased : 1 - eased;
+  const { dx, dy } = computeDirectionOffset(anim.direction, anim.distance, scale1080, remaining);
+  return { alpha, dx, dy, scale: Math.max(0.05, scale) };
 }
 
 function computeSegmentLineColor(
@@ -516,10 +599,10 @@ function computeSegmentLineColor(
 
   switch (segment.colorMode) {
     case 'white-all':
-      return { color: white, glowBoost: 0.92 };
+      return { color: white, glowBoost: 0.95 };
     case 'white-accent':
       return lineIndex === 0
-        ? { color: white, glowBoost: 0.88 }
+        ? { color: white, glowBoost: 0.92 }
         : { color: accent, glowBoost: 1.0 };
     case 'accent-all':
       return { color: accent, glowBoost: 1.0 };
@@ -531,83 +614,235 @@ function computeSegmentLineColor(
       const mix = clamp((timeSec - triggerTime) / transDur, 0, 1);
       return {
         color: lerpRgb(white, accent, mix),
-        glowBoost: 0.78 + 0.22 * mix,
+        glowBoost: 0.85 + 0.15 * mix,
       };
     }
     default:
-      return { color: white, glowBoost: 0.9 };
+      return { color: white, glowBoost: 0.95 };
   }
 }
 
+function applyTextCase(ch: string, mode: TextCaseMode): string {
+  if (mode === 'uppercase') return ch.toLocaleUpperCase('vi-VN');
+  if (mode === 'lowercase') return ch.toLocaleLowerCase('vi-VN');
+  return ch;
+}
+
+interface ResolvedGlyph {
+  ch: string;
+  isSpace: boolean;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  colorHex?: string;
+  fontFamily: string;
+  fontPx: number;
+  fontCss: string;
+  width: number;
+  glowAuto: boolean;
+  glowColor?: string;
+  glowIntensity: number; // 0..100
+  glowSpread: number;    // 0..100
+}
+
+interface ResolvedStyledWord {
+  wordIndex: number;
+  startTime: number;
+  glyphs: Array<{ glyph: ResolvedGlyph; relX: number }>;
+  startX: number;
+  width: number;
+}
+
+function resolveCanvasFontStack(
+  requestedFamily: string,
+  bold: boolean,
+  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>,
+  familyMap?: Record<string, string>
+): string {
+  const clean = (requestedFamily || 'Montserrat').trim().replace(/^['"]|['"]$/g, '');
+  if (familyMap && familyMap[clean]) {
+    return familyMap[clean];
+  }
+  if (clean.toLowerCase() === 'montserrat') {
+    return bold ? fonts.extraBold : fonts.semiBold;
+  }
+  return `"${clean}", ${fonts.extraBold}`;
+}
+
+function buildGlyphFontCss(
+  italic: boolean,
+  bold: boolean,
+  fontPx: number,
+  fontStack: string
+): string {
+  const stylePart = italic ? 'italic ' : '';
+  const weightPart = bold ? '800' : '500';
+  return `${stylePart}${weightPart} ${Math.max(8, Math.round(fontPx))}px ${fontStack}`;
+}
+
 /**
- * Multi-Pass Cinematic Luminous Auto-Glow Text Renderer (Browser Canvas & 4K Skia Parity):
- * - Pass 1: Deep contrast dark anchor shadow to separate text cleanly off any blurred background
- * - Pass 2: Wide atmospheric outer halo (scaled by width / 1080)
- * - Pass 3: Bright tight optical corona bloom around bold uppercase glyphs
- * - Pass 4: Razor-sharp unblurred core glyph fill so Vietnamese & English text stays 100% legible
+ * Character-level 4-Pass Luminous Glow + Optional Stroke + Drop Shadow + Underline renderer.
  */
-function drawLuminousAutoGlowText(
+function drawRichStyledGlyph(
   ctx: OverlayCanvasContext,
-  text: string,
+  glyph: ResolvedGlyph,
   x: number,
   y: number,
   alpha: number,
-  color: RgbColor,
-  glowIntensity: number,
-  outerHalo: RgbColor,
-  innerCorona: RgbColor,
+  defaultLineColor: RgbColor,
+  glowBoost: number,
+  segmentAccentHex: string,
+  style: LyricStyleConfig,
+  trackingPx: number,
   scale1080: number
 ): void {
-  if (alpha <= 0.002 || !text) return;
+  if (alpha <= 0.002 || !glyph.ch || glyph.isSpace) return;
 
   const clampedAlpha = clamp(alpha, 0, 1);
-  const g = clamp(glowIntensity, 0, 1);
+  const coreColor = glyph.colorHex ? hexToRgb(glyph.colorHex) : defaultLineColor;
+  const intensity01 = clamp((glyph.glowIntensity / 100) * glowBoost, 0, 1);
+  const spread01 = clamp(glyph.glowSpread / 100, 0, 1);
 
-  // Pass 1: Soft dark separation shadow
-  ctx.save();
-  ctx.globalAlpha = clampedAlpha * 0.92;
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.92)';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
-  ctx.shadowBlur = Math.max(1, 18 * scale1080);
-  ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 3.8 * scale1080;
-  ctx.fillText(text, x, y);
-  ctx.restore();
+  const { outerHalo, innerCorona } = deriveAutoGlowPalette(
+    coreColor,
+    segmentAccentHex,
+    glyph.glowAuto ? 'auto' : 'custom',
+    glyph.glowAuto ? undefined : glyph.glowColor || style.glowColor || '#FFFFFF'
+  );
 
-  if (g > 0.01) {
-    // Pass 2: Wide atmospheric outer halo
+  ctx.font = glyph.fontCss;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  // Pass 1: Configurable Drop Shadow
+  if (style.shadowEnabled && style.shadowOpacity > 0.5) {
+    const shAlpha = clamp(style.shadowOpacity / 100, 0, 1);
     ctx.save();
-    ctx.globalAlpha = clamp(clampedAlpha * (0.42 + 0.52 * g), 0, 1);
-    ctx.fillStyle = rgbString(outerHalo, 0.85);
-    ctx.shadowColor = rgbString(outerHalo, 0.95);
-    ctx.shadowBlur = Math.max(1, (26 + 38 * g) * scale1080);
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.fillText(text, x, y);
-    ctx.restore();
-
-    // Pass 3: Warm luminous inner corona bloom
-    ctx.save();
-    ctx.globalAlpha = clamp(clampedAlpha * (0.5 + 0.5 * g), 0, 1);
-    ctx.fillStyle = rgbString(innerCorona, 0.95);
-    ctx.shadowColor = rgbString(innerCorona, 1);
-    ctx.shadowBlur = Math.max(1, (10 + 18 * g) * scale1080);
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 0;
-    ctx.fillText(text, x, y);
+    ctx.globalAlpha = clampedAlpha * shAlpha;
+    ctx.fillStyle = `rgba(0, 0, 0, ${shAlpha.toFixed(3)})`;
+    ctx.shadowColor = `rgba(0, 0, 0, ${shAlpha.toFixed(3)})`;
+    ctx.shadowBlur = Math.max(0.5, style.shadowBlur * scale1080);
+    ctx.shadowOffsetX = style.shadowOffsetX * scale1080;
+    ctx.shadowOffsetY = style.shadowOffsetY * scale1080;
+    ctx.fillText(glyph.ch, x, y);
     ctx.restore();
   }
 
-  // Pass 4: Razor-sharp unblurred core glyph
+  // Pass 2 & 3: Per-character Luminous Outer Halo & Inner Corona
+  if (intensity01 > 0.005) {
+    ctx.save();
+    ctx.globalAlpha = clamp(clampedAlpha * (0.2 + 0.78 * intensity01), 0, 1);
+    ctx.fillStyle = rgbString(outerHalo, 0.85);
+    ctx.shadowColor = rgbString(outerHalo, 0.96);
+    ctx.shadowBlur = Math.max(1, (8 + 62 * spread01) * scale1080);
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.fillText(glyph.ch, x, y);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = clamp(clampedAlpha * (0.26 + 0.74 * intensity01), 0, 1);
+    ctx.fillStyle = rgbString(innerCorona, 0.95);
+    ctx.shadowColor = rgbString(innerCorona, 1);
+    ctx.shadowBlur = Math.max(1, (3 + 25 * spread01) * scale1080);
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.fillText(glyph.ch, x, y);
+    ctx.restore();
+  }
+
+  // Optional Stroke / Outline Pass
+  if (style.strokeEnabled && style.strokeWidth > 0.05) {
+    ctx.save();
+    ctx.globalAlpha = clampedAlpha;
+    ctx.strokeStyle = style.strokeColor || '#000000';
+    ctx.lineWidth = Math.max(0.5, style.strokeWidth * scale1080 * 2);
+    ctx.lineJoin = 'round';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0)';
+    ctx.shadowBlur = 0;
+    ctx.strokeText(glyph.ch, x, y);
+    ctx.restore();
+  }
+
+  // Pass 4: Razor-sharp unblurred core glyph fill
   ctx.save();
   ctx.globalAlpha = clampedAlpha;
-  ctx.fillStyle = rgbString(color, 1);
+  ctx.fillStyle = rgbString(coreColor, 1);
   ctx.shadowColor = 'rgba(0, 0, 0, 0)';
   ctx.shadowBlur = 0;
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
-  ctx.fillText(text, x, y);
+  ctx.fillText(glyph.ch, x, y);
+
+  if (glyph.underline) {
+    const underlineY = y + glyph.fontPx * 0.44;
+    const underlineH = Math.max(1.2, glyph.fontPx * 0.075);
+    ctx.fillRect(x, underlineY, glyph.width + Math.max(0, trackingPx), underlineH);
+  }
   ctx.restore();
+}
+
+function buildLineGlyphsAndWidth(
+  ctx: OverlayCanvasContext,
+  line: LyricLine,
+  style: LyricStyleConfig,
+  fitScale: number,
+  scale1080: number,
+  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>,
+  familyMap?: Record<string, string>
+): { glyphs: ResolvedGlyph[]; totalWidth: number; trackingPx: number; maxFontPx: number } {
+  const spans = ensureLineSpans(line);
+  const trackingPx = style.letterSpacing * scale1080 * fitScale;
+  const glyphs: ResolvedGlyph[] = [];
+  let maxFontPx = Math.max(12, Math.round(style.fontSize * scale1080 * fitScale));
+
+  for (const span of spans) {
+    if (!span.text) continue;
+    const bold = span.bold ?? style.bold;
+    const italic = span.italic ?? style.italic;
+    const underline = span.underline ?? style.underline;
+    const family = span.fontFamily || style.fontFamily || 'Montserrat';
+    const rawSize = span.fontSize && span.fontSize > 0 ? span.fontSize : style.fontSize;
+    const fontPx = Math.max(10, Math.round(rawSize * scale1080 * fitScale));
+    if (fontPx > maxFontPx) maxFontPx = fontPx;
+
+    const stack = resolveCanvasFontStack(family, bold, fonts, familyMap);
+    const fontCss = buildGlyphFontCss(italic, bold, fontPx, stack);
+    ctx.font = fontCss;
+
+    const glowAuto = span.glowAuto ?? style.autoGlow;
+    const glowColor = span.glowColor || style.glowColor;
+    const glowIntensity = span.glowIntensity ?? style.glowIntensity;
+    const glowSpread = span.glowSpread ?? style.glowSpread;
+
+    for (const rawCh of Array.from(span.text)) {
+      const ch = applyTextCase(rawCh, style.textCase);
+      const isSpace = /\s/.test(ch);
+      const measured = isSpace ? ctx.measureText(' ').width * 1.06 : ctx.measureText(ch).width;
+      glyphs.push({
+        ch,
+        isSpace,
+        bold,
+        italic,
+        underline,
+        colorHex: span.color,
+        fontFamily: family,
+        fontPx,
+        fontCss,
+        width: measured,
+        glowAuto,
+        glowColor,
+        glowIntensity,
+        glowSpread,
+      });
+    }
+  }
+
+  const totalWidth =
+    glyphs.reduce((acc, g) => acc + g.width, 0) +
+    Math.max(0, glyphs.length - 1) * trackingPx;
+
+  return { glyphs, totalWidth, trackingPx, maxFontPx };
 }
 
 function drawKineticLyrics(
@@ -618,13 +853,12 @@ function drawKineticLyrics(
   timeSec: number,
   outroFactor: number,
   config: ProjectConfig,
-  fonts: Required<OverlayFontFamilies>
+  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>,
+  familyMap?: Record<string, string>
 ): void {
   if (outroFactor <= 0.002 || !config.lyrics || config.lyrics.length === 0) return;
 
-  // MANDATORY Visual Depth Rule:
-  // Smaller laneIndex = higher lane on timeline = higher z-order (drawn LAST / ON TOP).
-  // Sort active segments by descending laneIndex so lower lanes render behind higher lanes.
+  // Smaller laneIndex (0 = L1) renders LAST / ON TOP
   const orderedSegments = [...config.lyrics].sort((a, b) => {
     const laneDiff = (b.laneIndex ?? 0) - (a.laneIndex ?? 0);
     if (laneDiff !== 0) return laneDiff;
@@ -639,137 +873,221 @@ function drawKineticLyrics(
     const lines = segment.lines || [];
     if (lines.length === 0) continue;
 
-    const baseFontPx = Math.max(
-      14,
-      Math.round(37 * scale1080 * (segment.fontScale && segment.fontScale > 0 ? segment.fontScale : 1))
-    );
+    const style = createDefaultLyricStyle(segment.style, segment);
+    const objectOpacity = clamp(style.opacity / 100, 0, 1);
+    if (objectOpacity <= 0.002) continue;
 
-    ctx.save();
-    ctx.font = `800 ${baseFontPx}px ${fonts.extraBold}`;
-    let maxMeasuredWidth = 0;
-    for (const line of lines) {
-      const upper = (line.text || '').toLocaleUpperCase('vi-VN').trim();
-      if (upper) {
-        const w = ctx.measureText(upper).width;
-        if (w > maxMeasuredWidth) maxMeasuredWidth = w;
-      }
+    // Auto-fit check so wide lines stay cleanly inside 90% safe width
+    let maxRawWidth = 0;
+    for (const ln of lines) {
+      const probe = buildLineGlyphsAndWidth(ctx, ln, style, 1, scale1080, fonts, familyMap);
+      if (probe.totalWidth > maxRawWidth) maxRawWidth = probe.totalWidth;
     }
     const maxAllowedWidth = width * 0.9;
-    const fitRatio = maxMeasuredWidth > maxAllowedWidth ? maxAllowedWidth / maxMeasuredWidth : 1;
-    const finalFontPx = Math.max(12, Math.round(baseFontPx * fitRatio));
-    ctx.font = `800 ${finalFontPx}px ${fonts.extraBold}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
+    const fitScale = maxRawWidth > maxAllowedWidth ? maxAllowedWidth / maxRawWidth : 1;
 
-    const lineGap = finalFontPx * 1.48;
-    const yNorm =
-      segment.yNormalized !== null &&
-      segment.yNormalized !== undefined &&
-      Number.isFinite(segment.yNormalized)
-        ? clamp(segment.yNormalized, 0.1, 0.94)
-        : 0.78;
+    const builtLines = lines.map((ln) =>
+      buildLineGlyphsAndWidth(ctx, ln, style, fitScale, scale1080, fonts, familyMap)
+    );
+
+    const refFontPx = Math.max(
+      12,
+      builtLines.reduce((m, b) => Math.max(m, b.maxFontPx), Math.round(style.fontSize * scale1080 * fitScale))
+    );
+    const lineGap = refFontPx * clamp(style.lineHeight || 1.48, 0.8, 3);
+    const xNorm = clamp(style.xNormalized ?? 0.5, 0.04, 0.96);
+    const yNorm = clamp(style.yNormalized ?? segment.yNormalized ?? 0.78, 0.06, 0.95);
+    const anchorX = width * xNorm;
     const blockCenterY = height * yNorm;
     const totalBlockSpan = (lines.length - 1) * lineGap;
     const firstLineY = blockCenterY - totalBlockSpan / 2;
 
+    ctx.save();
+    if (Math.abs(style.rotationDeg) > 0.05) {
+      ctx.translate(anchorX, blockCenterY);
+      ctx.rotate((style.rotationDeg * Math.PI) / 180);
+      ctx.translate(-anchorX, -blockCenterY);
+    }
+
+    // Exit animation transform for the segment/lines
+    const exitDur = Math.max(0.02, style.animOut.duration || 0.3);
+    if (timeSec >= segment.endTime) {
+      ctx.restore();
+      continue;
+    }
+    const inExitWindow = timeSec > segment.endTime - exitDur;
+    const exitProgress = inExitWindow
+      ? clamp((timeSec - (segment.endTime - exitDur)) / exitDur, 0, 1)
+      : 0;
+    const exitTf = inExitWindow
+      ? computeAnimTransform(exitProgress, style.animOut, true, scale1080, config.render.entryBezier)
+      : { alpha: 1, dx: 0, dy: 0, scale: 1 };
+
+    if (exitTf.alpha <= 0.002) {
+      ctx.restore();
+      continue;
+    }
+
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
       const line = lines[lineIdx];
+      const built = builtLines[lineIdx];
+      if (built.glyphs.length === 0) continue;
+
       const baseLineY = firstLineY + lineIdx * lineGap;
-
-      const exitDur = Math.max(0.02, line.exitDuration ?? 0.3);
-      const exitAlpha =
-        timeSec >= segment.endTime
-          ? 0
-          : timeSec > segment.endTime - exitDur
-            ? clamp((segment.endTime - timeSec) / exitDur, 0, 1)
-            : 1;
-
-      if (exitAlpha <= 0.002) continue;
-
-      const { color, glowBoost } = computeSegmentLineColor(segment, lineIdx, timeSec);
-      const rawGlowIntensity =
-        typeof segment.glowIntensity === 'number' && Number.isFinite(segment.glowIntensity)
-          ? segment.glowIntensity
-          : 0.78;
-      const effectiveGlow = clamp(rawGlowIntensity * glowBoost, 0, 1);
-
-      const { outerHalo, innerCorona } = deriveAutoGlowPalette(
-        color,
-        segment.accentColor || '#D93838',
-        segment.glowMode ?? 'auto',
-        segment.customGlowColor
+      const { color: defaultLineColor, glowBoost } = computeSegmentLineColor(
+        segment,
+        lineIdx,
+        timeSec
       );
 
-      const resolvedWords = resolveLineWordTimestamps(line).map((w) => ({
-        text: w.text.toLocaleUpperCase('vi-VN'),
-        startTime: w.startTime,
-      }));
-
-      if (resolvedWords.length === 0) continue;
-
-      // MANDATORY Fixed-Slot Word Layout:
-      const spaceWidth = ctx.measureText(' ').width * 1.06;
-      const wordWidths = resolvedWords.map((w) => ctx.measureText(w.text).width);
-      const fullLineWidth =
-        wordWidths.reduce((acc, w) => acc + w, 0) +
-        Math.max(0, resolvedWords.length - 1) * spaceWidth;
-
-      const lineStartX = (width - fullLineWidth) / 2;
-      const slotX: number[] = [];
-      let cursor = lineStartX;
-      for (let i = 0; i < resolvedWords.length; i++) {
-        slotX.push(cursor);
-        cursor += wordWidths[i] + spaceWidth;
+      // Compute aligned horizontal start position (Center default!)
+      let lineStartX: number;
+      if (style.align === 'left') {
+        lineStartX = width * 0.08 + (xNorm - 0.5) * width;
+      } else if (style.align === 'right') {
+        lineStartX = width * 0.92 + (xNorm - 0.5) * width - built.totalWidth;
+      } else {
+        lineStartX = anchorX - built.totalWidth / 2;
       }
 
-      const entryDur = Math.max(0.02, line.entryDuration ?? 0.35);
-      const entryDist = Number.isFinite(line.entryDistance) ? line.entryDistance : 24;
+      const wordStamps = resolveLineWordTimestamps(line, style.animIn.wordStaggerMs);
 
-      if (line.revealMode === 'line-by-line') {
-        const lineStart = resolveLineStartTime(line);
-        if (timeSec < lineStart) continue;
+      // Partition line glyphs into fixed-slot words with exact character X coordinates
+      const styledWords: ResolvedStyledWord[] = [];
+      let cursorX = lineStartX;
+      let currentWordGlyphs: Array<{ glyph: ResolvedGlyph; anchorX: number }> = [];
 
-        const rawProgress = clamp((timeSec - lineStart) / entryDur, 0, 1);
-        const eased = solveCubicBezier(rawProgress, config.render.entryBezier);
-        const alpha = eased * exitAlpha * outroFactor;
-        const { dx, dy } = computeEntryOffset(line.entryDirection, entryDist, scale1080, eased);
+      const flushWord = () => {
+        if (currentWordGlyphs.length === 0) return;
+        const wIdx = styledWords.length;
+        const wStartX = currentWordGlyphs[0].anchorX;
+        const lastG = currentWordGlyphs[currentWordGlyphs.length - 1];
+        const wWidth = Math.max(1, lastG.anchorX + lastG.glyph.width - wStartX);
+        const startTime =
+          wordStamps[wIdx]?.startTime ??
+          (wordStamps.length > 0
+            ? wordStamps[wordStamps.length - 1].startTime
+            : resolveLineStartTime(line));
 
-        for (let i = 0; i < resolvedWords.length; i++) {
-          drawLuminousAutoGlowText(
-            ctx,
-            resolvedWords[i].text,
-            slotX[i] + dx,
-            baseLineY + dy,
-            alpha,
-            color,
-            effectiveGlow,
-            outerHalo,
-            innerCorona,
-            scale1080
-          );
+        styledWords.push({
+          wordIndex: wIdx,
+          startTime,
+          startX: wStartX,
+          width: wWidth,
+          glyphs: currentWordGlyphs.map((item) => ({
+            glyph: item.glyph,
+            relX: item.anchorX - wStartX,
+          })),
+        });
+        currentWordGlyphs = [];
+      };
+
+      for (let gIdx = 0; gIdx < built.glyphs.length; gIdx++) {
+        const g = built.glyphs[gIdx];
+        if (g.isSpace) {
+          flushWord();
+        } else {
+          currentWordGlyphs.push({ glyph: g, anchorX: cursorX });
         }
+        cursorX += g.width + (gIdx < built.glyphs.length - 1 ? built.trackingPx : 0);
+      }
+      flushWord();
+
+      if (styledWords.length === 0) continue;
+
+      const entryDur = Math.max(0.02, style.animIn.duration || line.entryDuration || 0.35);
+      const useWordByWord =
+        style.animIn.preset === 'kinetic-word' && line.revealMode !== 'line-by-line';
+
+      if (!useWordByWord) {
+        const lineStart = resolveLineStartTime(line);
+        if (timeSec < lineStart && style.animIn.preset !== 'none') continue;
+
+        const inProgress =
+          style.animIn.preset === 'none'
+            ? 1
+            : clamp((timeSec - lineStart) / entryDur, 0, 1);
+        const inTf = computeAnimTransform(
+          inProgress,
+          style.animIn,
+          false,
+          scale1080,
+          config.render.entryBezier
+        );
+
+        const combinedAlpha = inTf.alpha * exitTf.alpha * outroFactor * objectOpacity;
+        if (combinedAlpha <= 0.002) continue;
+
+        const combinedScale = inTf.scale * exitTf.scale;
+        const lineCenterX = lineStartX + built.totalWidth / 2;
+
+        ctx.save();
+        ctx.translate(lineCenterX + inTf.dx + exitTf.dx, baseLineY + inTf.dy + exitTf.dy);
+        if (Math.abs(combinedScale - 1) > 0.002) {
+          ctx.scale(combinedScale, combinedScale);
+        }
+        ctx.translate(-lineCenterX, -baseLineY);
+
+        for (const sw of styledWords) {
+          for (const item of sw.glyphs) {
+            drawRichStyledGlyph(
+              ctx,
+              item.glyph,
+              sw.startX + item.relX,
+              baseLineY,
+              combinedAlpha,
+              defaultLineColor,
+              glowBoost,
+              segment.accentColor || '#D93838',
+              style,
+              built.trackingPx,
+              scale1080
+            );
+          }
+        }
+        ctx.restore();
       } else {
-        for (let i = 0; i < resolvedWords.length; i++) {
-          const word = resolvedWords[i];
-          if (timeSec < word.startTime) continue;
+        for (const sw of styledWords) {
+          if (timeSec < sw.startTime) continue;
 
-          const rawProgress = clamp((timeSec - word.startTime) / entryDur, 0, 1);
-          const eased = solveCubicBezier(rawProgress, config.render.entryBezier);
-          const alpha = eased * exitAlpha * outroFactor;
-          const { dx, dy } = computeEntryOffset(line.entryDirection, entryDist, scale1080, eased);
-
-          drawLuminousAutoGlowText(
-            ctx,
-            word.text,
-            slotX[i] + dx,
-            baseLineY + dy,
-            alpha,
-            color,
-            effectiveGlow,
-            outerHalo,
-            innerCorona,
-            scale1080
+          const inProgress = clamp((timeSec - sw.startTime) / entryDur, 0, 1);
+          const inTf = computeAnimTransform(
+            inProgress,
+            style.animIn,
+            false,
+            scale1080,
+            config.render.entryBezier
           );
+
+          const combinedAlpha = inTf.alpha * exitTf.alpha * outroFactor * objectOpacity;
+          if (combinedAlpha <= 0.002) continue;
+
+          const combinedScale = inTf.scale * exitTf.scale;
+          const wordCenterX = sw.startX + sw.width / 2;
+
+          ctx.save();
+          ctx.translate(wordCenterX + inTf.dx + exitTf.dx, baseLineY + inTf.dy + exitTf.dy);
+          if (Math.abs(combinedScale - 1) > 0.002) {
+            ctx.scale(combinedScale, combinedScale);
+          }
+          ctx.translate(-wordCenterX, -baseLineY);
+
+          for (const item of sw.glyphs) {
+            drawRichStyledGlyph(
+              ctx,
+              item.glyph,
+              sw.startX + item.relX,
+              baseLineY,
+              combinedAlpha,
+              defaultLineColor,
+              glowBoost,
+              segment.accentColor || '#D93838',
+              style,
+              built.trackingPx,
+              scale1080
+            );
+          }
+          ctx.restore();
         }
       }
     }
@@ -778,11 +1096,6 @@ function drawKineticLyrics(
   }
 }
 
-/**
- * Renders Intro Light Slash, Static Header + Rotating Star, and Multi-Lane Fixed-Slot
- * 2-Line Kinetic Lyrics with Luminous Auto-Glow onto a transparent RGBA canvas.
- * (Raindrop effect completely removed.)
- */
 export function renderOverlayFrame(
   ctx: OverlayCanvasContext,
   width: number,
@@ -797,7 +1110,7 @@ export function renderOverlayFrame(
   }
 ): TimelineEnvelope {
   const fontFamily = options?.fontFamily ?? '"Montserrat", sans-serif';
-  const fonts: Required<OverlayFontFamilies> = {
+  const fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>> = {
     semiBold: options?.fontFamilies?.semiBold ?? fontFamily,
     bold: options?.fontFamilies?.bold ?? fontFamily,
     extraBold: options?.fontFamilies?.extraBold ?? fontFamily,
@@ -825,7 +1138,7 @@ export function renderOverlayFrame(
     fonts
   );
 
-  // Multi-Lane Fixed-Slot Kinetic Lyrics (Lane 0 drawn ON TOP of lower lanes) + Luminous Auto-Glow
+  // Multi-Lane Rich Character Kinetic Lyrics (Lane 0 drawn ON TOP of lower lanes) + Luminous Auto-Glow
   drawKineticLyrics(
     ctx,
     width,
@@ -834,7 +1147,8 @@ export function renderOverlayFrame(
     timeSec,
     envelope.overlayOutroFactor,
     config,
-    fonts
+    fonts,
+    options?.fontFamilies?.familyMap
   );
 
   if (options?.applyBlackFadeInCanvas && envelope.blackFadeAlpha > 0.001) {

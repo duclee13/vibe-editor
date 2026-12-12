@@ -1,3 +1,5 @@
+import { CustomFontAsset } from '../../../shared/schema';
+
 export type MediaSlot = 'bgm' | 'video01' | 'video02';
 
 interface StoredMediaRecord {
@@ -10,11 +12,26 @@ interface StoredMediaRecord {
   blob: Blob;
 }
 
-const DB_NAME = 'vibe_editor_media_v1';
-const DB_VERSION = 1;
-const STORE_NAME = 'project_media';
+interface StoredFontRecord {
+  key: string;
+  projectId: string;
+  fontId: string;
+  family: string;
+  displayName: string;
+  fileName: string;
+  format: 'ttf' | 'otf';
+  updatedAt: number;
+  blob: Blob;
+}
 
-function makeKey(projectId: string, slot: MediaSlot): string {
+const DB_NAME = 'vibe_editor_media_v1';
+const DB_VERSION = 2;
+const STORE_NAME = 'project_media';
+const FONT_STORE_NAME = 'project_fonts';
+
+const loadedBrowserFontFamilies = new Set<string>();
+
+function makeKey(projectId: string, slot: string): string {
   return `${projectId}:${slot}`;
 }
 
@@ -31,6 +48,10 @@ function openMediaDb(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           const store = db.createObjectStore(STORE_NAME, { keyPath: 'key' });
           store.createIndex('projectId', 'projectId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains(FONT_STORE_NAME)) {
+          const fontStore = db.createObjectStore(FONT_STORE_NAME, { keyPath: 'key' });
+          fontStore.createIndex('projectId', 'projectId', { unique: false });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -52,6 +73,127 @@ function toFile(blob: Blob, fileName: string, mimeType: string): File {
     });
   } catch {
     return blob as File;
+  }
+}
+
+export async function registerFontFaceInBrowser(
+  family: string,
+  blob: Blob
+): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof FontFace === 'undefined' || !document.fonts) {
+    return false;
+  }
+  if (loadedBrowserFontFamilies.has(family)) {
+    return true;
+  }
+  try {
+    const buf = await blob.arrayBuffer();
+    const face = new FontFace(family, buf);
+    const loaded = await face.load();
+    document.fonts.add(loaded);
+    loadedBrowserFontFamilies.add(family);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function saveProjectCustomFont(
+  projectId: string,
+  asset: CustomFontAsset,
+  file: Blob
+): Promise<void> {
+  await registerFontFaceInBrowser(asset.family, file);
+
+  try {
+    const db = await openMediaDb();
+    if (!db || !projectId) return;
+
+    const record: StoredFontRecord = {
+      key: makeKey(projectId, asset.id),
+      projectId,
+      fontId: asset.id,
+      family: asset.family,
+      displayName: asset.displayName,
+      fileName: asset.fileName,
+      format: asset.format,
+      updatedAt: Date.now(),
+      blob: file,
+    };
+
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(FONT_STORE_NAME, 'readwrite');
+        tx.objectStore(FONT_STORE_NAME).put(record);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          resolve();
+        };
+      } catch {
+        db.close();
+        resolve();
+      }
+    });
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export async function loadProjectCustomFonts(
+  projectId: string
+): Promise<Array<{ asset: CustomFontAsset; file: File }>> {
+  try {
+    const db = await openMediaDb();
+    if (!db || !projectId || !db.objectStoreNames.contains(FONT_STORE_NAME)) {
+      db?.close();
+      return [];
+    }
+
+    const rows = await new Promise<StoredFontRecord[]>((resolve) => {
+      try {
+        const tx = db.transaction(FONT_STORE_NAME, 'readonly');
+        const idx = tx.objectStore(FONT_STORE_NAME).index('projectId');
+        const req = idx.getAll(IDBKeyRange.only(projectId));
+        req.onsuccess = () => {
+          db.close();
+          resolve((req.result || []) as StoredFontRecord[]);
+        };
+        req.onerror = () => {
+          db.close();
+          resolve([]);
+        };
+      } catch {
+        db.close();
+        resolve([]);
+      }
+    });
+
+    const loaded: Array<{ asset: CustomFontAsset; file: File }> = [];
+    for (const row of rows) {
+      if (!row || !row.blob || !row.family) continue;
+      await registerFontFaceInBrowser(row.family, row.blob);
+      loaded.push({
+        asset: {
+          id: row.fontId,
+          family: row.family,
+          displayName: row.displayName,
+          fileName: row.fileName,
+          format: row.format,
+        },
+        file: toFile(
+          row.blob,
+          row.fileName,
+          row.format === 'otf' ? 'font/otf' : 'font/ttf'
+        ),
+      });
+    }
+    return loaded;
+  } catch {
+    return [];
   }
 }
 
@@ -95,7 +237,7 @@ export async function saveProjectMedia(
       }
     });
   } catch {
-    // ignore storage failures (e.g., private browsing quota)
+    // ignore storage failures
   }
 }
 
@@ -174,16 +316,22 @@ export async function deleteAllProjectMedia(projectId: string): Promise<void> {
 
     await new Promise<void>((resolve) => {
       try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        const idx = store.index('projectId');
-        const req = idx.getAllKeys(IDBKeyRange.only(projectId));
-        req.onsuccess = () => {
-          const keys = (req.result || []) as IDBValidKey[];
-          for (const k of keys) {
-            store.delete(k);
-          }
-        };
+        const storeNames = [STORE_NAME];
+        if (db.objectStoreNames.contains(FONT_STORE_NAME)) {
+          storeNames.push(FONT_STORE_NAME);
+        }
+        const tx = db.transaction(storeNames, 'readwrite');
+        for (const sName of storeNames) {
+          const store = tx.objectStore(sName);
+          const idx = store.index('projectId');
+          const req = idx.getAllKeys(IDBKeyRange.only(projectId));
+          req.onsuccess = () => {
+            const keys = (req.result || []) as IDBValidKey[];
+            for (const k of keys) {
+              store.delete(k);
+            }
+          };
+        }
         tx.oncomplete = () => {
           db.close();
           resolve();
@@ -208,13 +356,19 @@ export async function copyProjectMedia(
 ): Promise<void> {
   try {
     if (!fromProjectId || !toProjectId || fromProjectId === toProjectId) return;
-    const loaded = await loadProjectMedia(fromProjectId);
-    const entries = Object.entries(loaded) as Array<[MediaSlot, File | undefined]>;
-    await Promise.all(
-      entries.map(([slot, file]) =>
+    const [loadedMedia, loadedFonts] = await Promise.all([
+      loadProjectMedia(fromProjectId),
+      loadProjectCustomFonts(fromProjectId),
+    ]);
+    const entries = Object.entries(loadedMedia) as Array<[MediaSlot, File | undefined]>;
+    await Promise.all([
+      ...entries.map(([slot, file]) =>
         file ? saveProjectMedia(toProjectId, slot, file, file.name) : Promise.resolve()
-      )
-    );
+      ),
+      ...loadedFonts.map(({ asset, file }) =>
+        saveProjectCustomFont(toProjectId, asset, file)
+      ),
+    ]);
   } catch {
     // ignore
   }

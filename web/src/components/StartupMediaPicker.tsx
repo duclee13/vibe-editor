@@ -15,7 +15,11 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { createFallbackPeaks, extractAudioWaveform } from '@/lib/audio-utils';
+import {
+  createFallbackPeaks,
+  isAcceptedBgmSourceFile,
+  prepareUploadedBgmFile,
+} from '@/lib/audio-utils';
 
 export interface StartupMediaSelection {
   projectName: string;
@@ -50,6 +54,8 @@ interface ProbedAudioState {
   duration: number;
   peaks: number[];
   loading: boolean;
+  statusText?: string;
+  extractedFromVideo?: boolean;
 }
 
 interface ProbedVideoState {
@@ -85,38 +91,9 @@ function cleanFileTitle(fileName: string): string {
     .trim();
 }
 
-function isAudioFile(file: File): boolean {
-  if (file.type.startsWith('audio/')) return true;
-  return /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(file.name);
-}
-
 function isVideoFile(file: File): boolean {
   if (file.type.startsWith('video/')) return true;
   return /\.(mp4|mov|webm|m4v|mkv)$/i.test(file.name);
-}
-
-function probeAudioMetadataDuration(objectUrl: string): Promise<number | null> {
-  return new Promise((resolve) => {
-    const el = document.createElement('audio');
-    el.preload = 'metadata';
-    const done = (val: number | null) => {
-      el.onloadedmetadata = null;
-      el.onerror = null;
-      el.src = '';
-      resolve(val);
-    };
-    const timer = window.setTimeout(() => done(null), 5000);
-    el.onloadedmetadata = () => {
-      window.clearTimeout(timer);
-      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null;
-      done(dur);
-    };
-    el.onerror = () => {
-      window.clearTimeout(timer);
-      done(null);
-    };
-    el.src = objectUrl;
-  });
 }
 
 function probeVideoAndThumbnail(objectUrl: string): Promise<{
@@ -259,10 +236,12 @@ export default function StartupMediaPicker({
   const v1InputRef = useRef<HTMLInputElement | null>(null);
   const v2InputRef = useRef<HTMLInputElement | null>(null);
 
-  // Track object URLs for reliable cleanup when closing/unmounting
+  // Track object URLs and async BGM decode sequence for reliable cleanup
   const activeUrlsRef = useRef<{ bgm?: string; v1?: string; v2?: string }>({});
+  const bgmLoadSeqRef = useRef<number>(0);
 
   const revokeAllPreviewUrls = useCallback(() => {
+    bgmLoadSeqRef.current += 1;
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
     }
@@ -310,10 +289,10 @@ export default function StartupMediaPicker({
 
   const handleSelectBgm = useCallback(
     (file: File) => {
-      if (!isAudioFile(file)) {
+      if (!isAcceptedBgmSourceFile(file)) {
         setSlotError((prev) => ({
           ...prev,
-          bgm: 'Vui lòng chọn file âm thanh (.mp3, .wav, .m4a).',
+          bgm: 'Vui lòng chọn file âm thanh hoặc video (.mp3, .wav, .m4a, .mp4).',
         }));
         return;
       }
@@ -325,17 +304,18 @@ export default function StartupMediaPicker({
       setIsPlayingBgmPreview(false);
       if (activeUrlsRef.current.bgm) {
         URL.revokeObjectURL(activeUrlsRef.current.bgm);
+        activeUrlsRef.current.bgm = undefined;
       }
 
-      const objectUrl = URL.createObjectURL(file);
-      activeUrlsRef.current.bgm = objectUrl;
+      const seq = ++bgmLoadSeqRef.current;
 
       setBgm({
         file,
-        objectUrl,
+        objectUrl: '',
         duration: 0,
         peaks: createFallbackPeaks(48),
         loading: true,
+        statusText: 'Đang đọc sóng âm...',
       });
 
       if (!nameTouched) {
@@ -344,23 +324,42 @@ export default function StartupMediaPicker({
       }
 
       void (async () => {
-        const [metaDur, decoded] = await Promise.all([
-          probeAudioMetadataDuration(objectUrl),
-          extractAudioWaveform(file, 220),
-        ]);
-        const finalDur = Number(
-          Math.max(1, metaDur ?? (decoded.duration > 0 ? decoded.duration : 18)).toFixed(2)
-        );
-        setBgm((curr) =>
-          curr && curr.objectUrl === objectUrl
-            ? {
-                ...curr,
-                duration: finalDur,
-                peaks: decoded.peaks,
-                loading: false,
-              }
-            : curr
-        );
+        try {
+          const prepared = await prepareUploadedBgmFile(file, {
+            barCount: 220,
+            onStatus: (msg) => {
+              if (bgmLoadSeqRef.current !== seq) return;
+              setBgm((curr) => (curr ? { ...curr, statusText: msg } : curr));
+            },
+          });
+          if (bgmLoadSeqRef.current !== seq) return;
+
+          if (activeUrlsRef.current.bgm) {
+            URL.revokeObjectURL(activeUrlsRef.current.bgm);
+          }
+          const finalUrl = URL.createObjectURL(prepared.audioFile);
+          activeUrlsRef.current.bgm = finalUrl;
+
+          setBgm({
+            file: prepared.audioFile,
+            objectUrl: finalUrl,
+            duration: prepared.duration,
+            peaks: prepared.peaks,
+            loading: false,
+            statusText: undefined,
+            extractedFromVideo: prepared.extractedFromVideo,
+          });
+        } catch (err) {
+          if (bgmLoadSeqRef.current !== seq) return;
+          setBgm(null);
+          setSlotError((prev) => ({
+            ...prev,
+            bgm:
+              err instanceof Error
+                ? err.message
+                : 'Không thể tách âm thanh từ tệp đã chọn.',
+          }));
+        }
       })();
     },
     [nameTouched]
@@ -412,6 +411,7 @@ export default function StartupMediaPicker({
   }, []);
 
   const clearBgm = () => {
+    bgmLoadSeqRef.current += 1;
     if (previewAudioRef.current) previewAudioRef.current.pause();
     setIsPlayingBgmPreview(false);
     if (activeUrlsRef.current.bgm) {
@@ -494,7 +494,7 @@ export default function StartupMediaPicker({
     >
       <audio
         ref={previewAudioRef}
-        src={bgm?.objectUrl ?? undefined}
+        src={bgm?.objectUrl || undefined}
         onEnded={() => setIsPlayingBgmPreview(false)}
         className="hidden"
       />
@@ -571,7 +571,7 @@ export default function StartupMediaPicker({
               <input
                 ref={bgmInputRef}
                 type="file"
-                accept="audio/*,.mp3,.wav,.m4a"
+                accept="audio/*,video/mp4,video/quicktime,video/webm,.mp3,.wav,.m4a,.aac,.ogg,.flac,.mp4,.mov,.webm"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   if (file) handleSelectBgm(file);
@@ -592,7 +592,9 @@ export default function StartupMediaPicker({
                   </div>
                   <div>
                     <div className="text-xs font-bold text-white">1. Nhạc nền (BGM)</div>
-                    <div className="text-[10px] text-slate-400 font-mono">.mp3 · .wav · .m4a</div>
+                    <div className="text-[10px] text-slate-400 font-mono">
+                      .mp3 · .wav · .m4a · .mp4
+                    </div>
                   </div>
                 </div>
                 <span
@@ -637,11 +639,20 @@ export default function StartupMediaPicker({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                      <span className="text-studio-cyan font-semibold">
-                        {bgm.loading ? 'Đang đọc...' : formatShortDuration(bgm.duration)}
+                    <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono text-slate-400">
+                      <span className="text-studio-cyan font-semibold truncate">
+                        {bgm.loading
+                          ? bgm.statusText || 'Đang xử lý...'
+                          : formatShortDuration(bgm.duration)}
                       </span>
-                      <span>{formatFileSize(bgm.file.size)}</span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!bgm.loading && bgm.extractedFromVideo && (
+                          <span className="px-1 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-sans font-semibold text-emerald-300">
+                            Đã tách MP3
+                          </span>
+                        )}
+                        <span>{formatFileSize(bgm.file.size)}</span>
+                      </div>
                     </div>
                   </div>
 
@@ -685,7 +696,9 @@ export default function StartupMediaPicker({
                 <div className="text-[11px] text-rose-400">{slotError.bgm}</div>
               ) : (
                 <div className="text-[10px] text-slate-500">
-                  {bgm ? 'Nhấn vào thẻ để thay file khác' : 'Tự động tạo waveform & mở rộng timeline'}
+                  {bgm
+                    ? 'Nhấn vào thẻ để thay file khác'
+                    : 'Hỗ trợ cả video .mp4 (tự tách MP3 nhẹ & tạo sóng âm)'}
                 </div>
               )}
             </div>
@@ -865,7 +878,7 @@ export default function StartupMediaPicker({
                     <Video className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="text-xs font-bold text-white">3. Video 02 (6.58:1)</div>
+                    <div className="text-xs font-bold text-white">3. Video 02 (Hàng 2/5)</div>
                     <div className="text-[10px] text-slate-400 font-mono">.mp4 · .mov · .webm</div>
                   </div>
                 </div>
@@ -934,7 +947,7 @@ export default function StartupMediaPicker({
                     Kéo thả Video 02 (nếu có)
                   </div>
                   <div className="text-[11px] text-slate-400">
-                    Có thể bỏ qua hoặc thêm sau trong B3
+                    Có thể bỏ qua hoặc thêm sau trong Workspace
                   </div>
                 </div>
               )}

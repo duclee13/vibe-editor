@@ -8,6 +8,7 @@ import {
   getEffectiveVideoDuration,
   getOutputDimensions,
   getProgramDuration,
+  getUsableSourceWidth,
   normalizeProjectConfig,
   resolveVideo02LoopWindow,
   roundEven,
@@ -96,8 +97,9 @@ export function buildAtempoChain(speed: number): string {
 }
 
 /**
- * Safely maps crop rectangle from project config's reference source dimensions
- * onto the actual probed pixel dimensions of the input video file.
+ * Safely maps crop rectangle from project config's usable source dimensions
+ * onto the actual probed pixel dimensions of the input video file, strictly enforcing
+ * the mandatory 1.58% right-edge scrollbar pre-crop (`x + w <= usableActualW`).
  */
 export function resolveSafeCrop(
   crop: CropRect,
@@ -106,28 +108,29 @@ export function resolveSafeCrop(
   actualW: number,
   actualH: number
 ): { x: number; y: number; w: number; h: number } {
-  const refW = configSourceW > 0 ? configSourceW : actualW;
+  const usableActualW = Math.max(4, roundEven(getUsableSourceWidth(actualW)));
+  const usableRefW = getUsableSourceWidth(configSourceW > 0 ? configSourceW : actualW);
   const refH = configSourceH > 0 ? configSourceH : actualH;
-  const sx = actualW / refW;
+  const sx = usableActualW / usableRefW;
   const sy = actualH / refH;
 
   // Support both normalized (<=1) and pixel (>1) crop values seamlessly
   const isNormalized =
     crop.width > 0 && crop.width <= 1 && crop.height > 0 && crop.height <= 1;
 
-  let rawW = isNormalized ? crop.width * actualW : crop.width * sx;
+  let rawW = isNormalized ? crop.width * usableActualW : crop.width * sx;
   let rawH = isNormalized ? crop.height * actualH : crop.height * sy;
-  let rawX = isNormalized ? crop.x * actualW : crop.x * sx;
+  let rawX = isNormalized ? crop.x * usableActualW : crop.x * sx;
   let rawY = isNormalized ? crop.y * actualH : crop.y * sy;
 
-  if (!Number.isFinite(rawW) || rawW < 4) rawW = actualW;
+  if (!Number.isFinite(rawW) || rawW < 4) rawW = usableActualW;
   if (!Number.isFinite(rawH) || rawH < 4) rawH = actualH;
   if (!Number.isFinite(rawX)) rawX = 0;
   if (!Number.isFinite(rawY)) rawY = 0;
 
-  const w = Math.min(actualW, roundEven(clamp(rawW, 4, actualW)));
+  const w = Math.min(usableActualW, roundEven(clamp(rawW, 4, usableActualW)));
   const h = Math.min(actualH, roundEven(clamp(rawH, 4, actualH)));
-  const x = Math.round(clamp(rawX, 0, Math.max(0, actualW - w)));
+  const x = Math.round(clamp(rawX, 0, Math.max(0, usableActualW - w)));
   const y = Math.round(clamp(rawY, 0, Math.max(0, actualH - h)));
 
   return { x, y, w, h };
@@ -459,6 +462,7 @@ export async function runHybridRenderPipeline(
     totalDuration: totalDur,
     config: effectiveConfig,
     fontsDir,
+    extraFontSearchDirs: [path.dirname(path.resolve(video01Path))],
     targetStream: ffmpegProc.stdin,
     onProgress: (frame, totalFrames, elapsedMs) => {
       const pct = ((frame / totalFrames) * 100).toFixed(1);

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
-import { ProjectConfig } from '../../shared/schema';
+import { CustomFontAsset, ProjectConfig } from '../../shared/schema';
 import {
   OverlayCanvasContext,
   OverlayFontFamilies,
@@ -10,11 +10,13 @@ import {
 } from '../../shared/overlay-engine';
 import { ensureMontserratFonts, REQUIRED_FONTS } from './fetch-fonts';
 
-export interface ResolvedRendererFontFamilies extends Required<OverlayFontFamilies> {
+export interface ResolvedRendererFontFamilies extends Required<Omit<OverlayFontFamilies, 'familyMap'>> {
   primary: string;
+  familyMap: Record<string, string>;
 }
 
 let cachedFontFamilies: ResolvedRendererFontFamilies | null = null;
+const registeredCustomFontIds = new Set<string>();
 
 function resolveFontsDirectory(preferredDir: string): string {
   const candidates = [
@@ -46,6 +48,7 @@ function buildResolvedFontFamilies(): ResolvedRendererFontFamilies {
     semiBold: hasSemiBold ? '"MontserratSemiBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
     bold: hasBold ? '"MontserratBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
     extraBold: hasExtraBold ? '"MontserratExtraBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
+    familyMap: {},
   };
 }
 
@@ -113,6 +116,7 @@ export async function registerRendererFontFamilies(
         semiBold: '"Montserrat", sans-serif',
         bold: '"Montserrat", sans-serif',
         extraBold: '"Montserrat", sans-serif',
+        familyMap: {},
       };
       console.warn(`[overlay-renderer] Using system fallback font: ${sysFont}`);
       return cachedFontFamilies;
@@ -124,7 +128,47 @@ export async function registerRendererFontFamilies(
     semiBold: 'sans-serif',
     bold: 'sans-serif',
     extraBold: 'sans-serif',
+    familyMap: {},
   };
+}
+
+function registerProjectCustomFonts(
+  customFonts: CustomFontAsset[] | undefined,
+  searchDirs: string[],
+  familyMap: Record<string, string>
+): void {
+  if (!Array.isArray(customFonts) || customFonts.length === 0) return;
+
+  for (const font of customFonts) {
+    if (!font || !font.family || !font.fileName) continue;
+    const safeName = font.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    if (!registeredCustomFontIds.has(font.family)) {
+      for (const dir of searchDirs) {
+        for (const candidateName of [font.fileName, safeName]) {
+          const fullPath = path.join(dir, candidateName);
+          if (fs.existsSync(fullPath) && fs.statSync(fullPath).size > 256) {
+            const ok = GlobalFonts.registerFromPath(fullPath, font.family);
+            if (ok) {
+              registeredCustomFontIds.add(font.family);
+              console.log(
+                `[overlay-renderer] Registered custom project font "${font.family}" (${fullPath})`
+              );
+              break;
+            }
+          }
+        }
+        if (registeredCustomFontIds.has(font.family)) break;
+      }
+    }
+
+    if (registeredCustomFontIds.has(font.family) || GlobalFonts.has(font.family)) {
+      familyMap[font.family] = `"${font.family}", "Montserrat", sans-serif`;
+      if (font.displayName) {
+        familyMap[font.displayName] = `"${font.family}", "Montserrat", sans-serif`;
+      }
+    }
+  }
 }
 
 export async function registerRendererFonts(fontsDir: string): Promise<string> {
@@ -165,6 +209,7 @@ export interface StreamOverlayOptions {
   totalDuration: number;
   config: ProjectConfig;
   fontsDir: string;
+  extraFontSearchDirs?: string[];
   targetStream: Writable;
   onProgress?: (frameIndex: number, totalFrames: number, elapsedMs: number) => void;
 }
@@ -175,9 +220,31 @@ export interface StreamOverlayOptions {
  * with backpressure control (zero intermediate PNG files on disk).
  */
 export async function streamOverlayFramesToPipe(options: StreamOverlayOptions): Promise<void> {
-  const { width, height, fps, totalDuration, config, fontsDir, targetStream, onProgress } = options;
+  const {
+    width,
+    height,
+    fps,
+    totalDuration,
+    config,
+    fontsDir,
+    extraFontSearchDirs = [],
+    targetStream,
+    onProgress,
+  } = options;
 
   const fontFamilies = await registerRendererFontFamilies(fontsDir);
+  const familyMap: Record<string, string> = { ...fontFamilies.familyMap };
+  registerProjectCustomFonts(
+    config.customFonts,
+    [
+      fontsDir,
+      ...extraFontSearchDirs,
+      path.resolve(process.cwd(), 'workspace'),
+      path.resolve(process.cwd(), 'renderer', 'fonts'),
+    ],
+    familyMap
+  );
+
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   const overlayCtx = ctx as unknown as OverlayCanvasContext;
@@ -195,6 +262,7 @@ export async function streamOverlayFramesToPipe(options: StreamOverlayOptions): 
         semiBold: fontFamilies.semiBold,
         bold: fontFamilies.bold,
         extraBold: fontFamilies.extraBold,
+        familyMap,
       },
       clearCanvas: true,
       // FFmpeg filtergraph applies final video fade-to-black natively on the composite stream

@@ -1,8 +1,98 @@
-export type AspectRatioPreset = '780:576' | '4:3' | '16:9' | '9:16' | '1:1' | 'custom';
+export type AspectRatioPreset = '65:48' | '780:576' | '4:3' | '16:9' | '9:16' | '1:1' | 'custom';
 export type LyricColorMode = 'white-all' | 'white-accent' | 'accent-all' | 'white-to-accent';
 export type EntryDirection = 'left' | 'right' | 'top' | 'bottom' | 'none';
 export type RevealMode = 'word-by-word' | 'line-by-line';
 export type LyricGlowMode = 'auto' | 'custom';
+
+export type TextAlignMode = 'left' | 'center' | 'right';
+export type TextCaseMode = 'normal' | 'uppercase' | 'lowercase';
+export type TextAnimationPreset = 'kinetic-word' | 'slide' | 'fade' | 'pop' | 'none';
+export type EasingPreset = 'expo-out' | 'cubic-out' | 'back-out' | 'smooth' | 'linear';
+
+/**
+ * Mandatory pre-crop removing the rightmost 1.58% of source video width
+ * so mobile screen-recording scrollbars never appear in viewport, preview, or 4K output.
+ */
+export const RIGHT_SCROLLBAR_TRIM_RATIO = 0.0158;
+
+/**
+ * Row 2 of 5 fixed horizontal music bar inside the 65:48 frame (top: 20%, height: 20%).
+ */
+export const MUSIC_BAR_TOTAL_ROWS = 5;
+export const MUSIC_BAR_ROW_TOP_NORM = 0.2;
+export const MUSIC_BAR_ROW_HEIGHT_NORM = 0.2;
+
+export interface TextSpan {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  color?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  glowAuto?: boolean;
+  glowColor?: string;
+  glowIntensity?: number;
+  glowSpread?: number;
+}
+
+export interface CustomFontAsset {
+  id: string;
+  family: string;
+  displayName: string;
+  fileName: string;
+  format: 'ttf' | 'otf';
+}
+
+export const BUILT_IN_FONTS: Array<{ family: string; label: string }> = [
+  { family: 'Montserrat', label: 'Montserrat (Studio Bold)' },
+  { family: 'Inter', label: 'Inter (Clean UI)' },
+  { family: 'JetBrains Mono', label: 'JetBrains Mono' },
+  { family: 'Georgia', label: 'Georgia (Serif)' },
+  { family: 'Arial', label: 'Arial (Sans)' },
+];
+
+export interface TextAnimationParams {
+  preset: TextAnimationPreset;
+  duration: number;
+  direction: EntryDirection;
+  distance: number;
+  startScale: number;
+  endScale: number;
+  wordStaggerMs: number;
+  easing: EasingPreset;
+  easingIntensity: number; // 0..100
+}
+
+export interface LyricStyleConfig {
+  align: TextAlignMode;
+  xNormalized: number; // 0..1 (default 0.5 = center)
+  yNormalized: number; // 0..1 (default 0.78)
+  rotationDeg: number; // -180..180
+  opacity: number;     // 0..100
+  fontFamily: string;
+  fontSize: number;    // px @1080p reference (default 37)
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  letterSpacing: number; // px @1080p
+  lineHeight: number;    // multiplier (default 1.48)
+  textCase: TextCaseMode;
+  autoGlow: boolean;     // default true (ON)
+  glowColor: string;     // manual glow color when autoGlow === false
+  glowIntensity: number; // 0..100 (default 30)
+  glowSpread: number;    // 0..100 (default 80)
+  strokeEnabled: boolean;
+  strokeColor: string;
+  strokeWidth: number;   // px @1080p
+  shadowEnabled: boolean;
+  shadowOpacity: number; // 0..100
+  shadowBlur: number;    // px @1080p
+  shadowOffsetX: number; // px @1080p
+  shadowOffsetY: number; // px @1080p
+  animIn: TextAnimationParams;
+  animOut: TextAnimationParams;
+}
 
 export interface LyricWord {
   text: string;
@@ -12,6 +102,7 @@ export interface LyricWord {
 export interface LyricLine {
   id: string;
   text: string;
+  spans?: Array<TextSpan>;
   words: Array<LyricWord>;
   revealMode: RevealMode;
   manualStartTime: number;
@@ -38,10 +129,11 @@ export interface LyricSegment {
   accentColor: string;              // mặc định '#D93838'
   colorTransitionProgress: number;  // 0..1 cho white-to-accent
   colorTransitionDuration: number;  // giây
-  glowIntensity: number;            // 0..1 (Auto-Glow ON by default, e.g. 0.78)
+  glowIntensity: number;            // 0..1 legacy (mirrored with style.glowIntensity / 100)
   glowMode?: LyricGlowMode;         // mặc định 'auto'
   customGlowColor?: string;         // dùng khi glowMode === 'custom'
   fontScale: number;
+  style?: LyricStyleConfig;
   lines: Array<LyricLine>;
 }
 
@@ -57,9 +149,13 @@ export interface ProjectConfig {
   projectName: string;
   templateId: 'spotify-rain' | string;
   /**
-   * Persistent count of lyric depth lanes on the timeline (never auto-collapsed on delete).
+   * Persistent count of lyric depth lanes on the timeline.
    */
   lyricLaneCount?: number;
+  /**
+   * Custom uploaded TTF/OTF fonts persisted per project in IndexedDB & bundled into 4K render jobs.
+   */
+  customFonts?: Array<CustomFontAsset>;
   bgm: {
     fileName: string;
     duration: number;
@@ -91,8 +187,8 @@ export interface ProjectConfig {
     crop: CropRect;
   };
   activeBar: {
-    aspectRatio: number;            // 6.58
-    yNormalized: number;            // 0..1 (vị trí mép trên của khung 6.58:1 trên chiều cao đầu ra)
+    aspectRatio: number;            // (65/48)*5 = 6.7708 (Row 2 of 5)
+    yNormalized: number;            // locked to 0.20 (top 20%)
     activateAt: number;             // giây trên timeline
     blurTransitionDuration: number; // 0.5s
     blurStrength: number;           // sigma (hệ 1080px)
@@ -121,7 +217,7 @@ export interface ProjectConfig {
   render: {
     resolution: '4k' | '1440p' | '1080p'; // mặc định '4k'
     fps: 60 | 120 | 30;                   // mặc định 60, tối đa 120
-    aspectRatioPreset: AspectRatioPreset; // mặc định '780:576'
+    aspectRatioPreset: AspectRatioPreset; // mặc định '65:48'
     customRatioWidth?: number;
     customRatioHeight?: number;
     entryBezier: [number, number, number, number]; // mặc định [0.16, 1, 0.3, 1]
@@ -158,7 +254,7 @@ export const VIBE_TEMPLATES: VibeTemplateMeta[] = [
     name: 'Spotify Luminous Lyrics',
     badge: '4K · 60-120fps',
     description:
-      'Cuộn danh sách Spotify tối, khoét thanh nhạc 6.58:1, nền mờ Gaussian, lời 2 dòng Fixed-Slot & Luminous Auto-Glow.',
+      'Khung 65:48 tự gọt 1.58% thanh cuộn phải, dải nhạc Hàng 2/5, nền mờ Gaussian & Rich Character Auto-Glow.',
     available: true,
   },
   {
@@ -176,21 +272,30 @@ export const ASPECT_RATIO_OPTIONS: Array<{
   ratio: number;
   hint: string;
 }> = [
-  { preset: '780:576', label: '780:576', ratio: 780 / 576, hint: 'Chuẩn Spotify ~5 bài' },
+  { preset: '65:48', label: '65:48', ratio: 65 / 48, hint: 'Chuẩn Spotify 5 hàng' },
   { preset: '4:3', label: '4:3', ratio: 4 / 3, hint: 'Cổ điển' },
   { preset: '16:9', label: '16:9', ratio: 16 / 9, hint: 'Ngang YouTube' },
   { preset: '9:16', label: '9:16', ratio: 9 / 16, hint: 'Dọc Reels / TikTok' },
   { preset: '1:1', label: '1:1', ratio: 1, hint: 'Vuông' },
-  { preset: 'custom', label: 'Tùy chỉnh', ratio: 780 / 576, hint: 'Tự do W:H' },
+  { preset: 'custom', label: 'Tùy chỉnh', ratio: 65 / 48, hint: 'Tự do W:H' },
 ];
 
 export const TIMELINE_DEFAULT_MIN_DURATION = 18;
 export const TIMELINE_HEADROOM_SECONDS = 30;
 
+/**
+ * Computes the usable horizontal source width after automatically stripping the rightmost 1.58% scrollbar.
+ */
+export function getUsableSourceWidth(sourceWidth: number): number {
+  const sw = Math.max(16, sourceWidth || 1080);
+  return Math.max(16, Math.floor(sw * (1 - RIGHT_SCROLLBAR_TRIM_RATIO)));
+}
+
 export function getAspectRatioValue(render: ProjectConfig['render']): number {
   switch (render.aspectRatioPreset) {
+    case '65:48':
     case '780:576':
-      return 780 / 576;
+      return 65 / 48;
     case '4:3':
       return 4 / 3;
     case '16:9':
@@ -200,17 +305,29 @@ export function getAspectRatioValue(render: ProjectConfig['render']): number {
     case '1:1':
       return 1;
     case 'custom': {
-      const w = render.customRatioWidth && render.customRatioWidth > 0 ? render.customRatioWidth : 780;
-      const h = render.customRatioHeight && render.customRatioHeight > 0 ? render.customRatioHeight : 576;
+      const w = render.customRatioWidth && render.customRatioWidth > 0 ? render.customRatioWidth : 650;
+      const h = render.customRatioHeight && render.customRatioHeight > 0 ? render.customRatioHeight : 480;
       return w / h;
     }
     default:
-      return 780 / 576;
+      return 65 / 48;
   }
 }
 
 export function roundEven(value: number): number {
   return Math.max(2, Math.round(value / 2) * 2);
+}
+
+export function normalizeCustomAspectDimensions(
+  width: number,
+  height: number
+): { customRatioWidth: number; customRatioHeight: number } {
+  const safeW = Number.isFinite(width) && width > 0 ? width : 650;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 480;
+  return {
+    customRatioWidth: roundEven(Math.max(2, safeW)),
+    customRatioHeight: roundEven(Math.max(2, safeH)),
+  };
 }
 
 export function getOutputDimensions(render: ProjectConfig['render']): {
@@ -242,18 +359,6 @@ export function getOutputDimensions(render: ProjectConfig['render']): {
     height,
     aspectRatio: width / height,
     scale1080: width / 1080,
-  };
-}
-
-export function normalizeCustomAspectDimensions(
-  width: number,
-  height: number
-): { customRatioWidth: number; customRatioHeight: number } {
-  const safeW = Number.isFinite(width) && width > 0 ? width : 780;
-  const safeH = Number.isFinite(height) && height > 0 ? height : 576;
-  return {
-    customRatioWidth: roundEven(Math.max(2, safeW)),
-    customRatioHeight: roundEven(Math.max(2, safeH)),
   };
 }
 
@@ -336,9 +441,6 @@ export function getEffectiveVideoDuration(video: ProjectConfig['video01']): numb
   return raw / spd;
 }
 
-/**
- * Returns the furthest end timestamp of any object currently placed on the timeline.
- */
 export function getLongestTimelineObjectEnd(config: ProjectConfig): number {
   const bgmEnd = getEffectiveBgmDuration(config.bgm);
   const v1End = getEffectiveVideoDuration(config.video01);
@@ -350,10 +452,6 @@ export function getLongestTimelineObjectEnd(config: ProjectConfig): number {
   return Math.max(bgmEnd, v1End, maxLyricEnd, barMinEnd);
 }
 
-/**
- * Active program duration for playback wrap-around and 4K video export
- * (extends automatically if lyrics or video clips go beyond BGM trim).
- */
 export function getProgramDuration(config: ProjectConfig): number {
   const bgmEnd = getEffectiveBgmDuration(config.bgm);
   const v1End = getEffectiveVideoDuration(config.video01);
@@ -364,10 +462,6 @@ export function getProgramDuration(config: ProjectConfig): number {
   return Math.max(bgmEnd, v1End, maxLyricEnd, 1);
 }
 
-/**
- * Dynamic Timeline Duration Limit (+30s Headroom):
- * timelineLimit = Math.max(longestObjectEndTime, longestImportedMediaDuration, defaultMinDuration) + 30
- */
 export function computeTimelineLimit(
   config: ProjectConfig,
   defaultMinDuration = TIMELINE_DEFAULT_MIN_DURATION
@@ -386,33 +480,95 @@ export function computeTimelineLimit(
   );
 }
 
+/**
+ * Computes centered crop strictly within the pre-cropped usable width (x=0..usableWidth),
+ * automatically stripping the rightmost 1.58% mobile scrollbar.
+ */
 export function computeCenteredCropForRatio(
   sourceWidth: number,
   sourceHeight: number,
   targetRatio: number
 ): CropRect {
-  const sw = Math.max(16, sourceWidth || 1080);
+  const usableW = getUsableSourceWidth(sourceWidth || 1080);
   const sh = Math.max(16, sourceHeight || 1920);
-  const srcRatio = sw / sh;
+  const safeRatio = Number.isFinite(targetRatio) && targetRatio > 0 ? targetRatio : 65 / 48;
+  const srcRatio = usableW / sh;
 
   let width: number;
   let height: number;
-  if (srcRatio > targetRatio) {
+  if (srcRatio > safeRatio) {
     height = sh;
-    width = Math.round(sh * targetRatio);
+    width = Math.round(sh * safeRatio);
   } else {
-    width = sw;
-    height = Math.round(sw / targetRatio);
+    width = usableW;
+    height = Math.round(usableW / safeRatio);
   }
-  width = Math.min(sw, Math.max(16, width));
+  width = Math.min(usableW, Math.max(16, width));
   height = Math.min(sh, Math.max(16, height));
 
   return {
-    x: Math.round((sw - width) / 2),
-    y: Math.round((sh - height) / 2),
+    x: Math.max(0, Math.round((usableW - width) / 2)),
+    y: Math.max(0, Math.round((sh - height) / 2)),
     width,
     height,
   };
+}
+
+/**
+ * Clamps any CropRect into the pre-cropped usable source domain [0..usableW] x [0..sourceHeight].
+ */
+export function clampCropToUsableBounds(
+  crop: CropRect | undefined,
+  sourceWidth: number,
+  sourceHeight: number,
+  lockedRatio?: number | null
+): CropRect {
+  const usableW = getUsableSourceWidth(sourceWidth || 1080);
+  const sh = Math.max(16, sourceHeight || 1920);
+  if (!crop || !Number.isFinite(crop.width) || crop.width <= 0) {
+    return computeCenteredCropForRatio(sourceWidth, sourceHeight, lockedRatio || 65 / 48);
+  }
+
+  let width = Math.min(usableW, Math.max(16, Math.round(crop.width)));
+  let height = Math.min(sh, Math.max(16, Math.round(crop.height)));
+  if (lockedRatio && lockedRatio > 0) {
+    height = Math.round(width / lockedRatio);
+    if (height > sh) {
+      height = sh;
+      width = Math.min(usableW, Math.max(16, Math.round(height * lockedRatio)));
+    }
+  }
+  const x = Math.max(0, Math.min(Math.round(crop.x || 0), Math.max(0, usableW - width)));
+  const y = Math.max(0, Math.min(Math.round(crop.y || 0), Math.max(0, sh - height)));
+  return { x, y, width, height };
+}
+
+/**
+ * Mirrors Video 01's exact viewport onto Video 02 within usable pre-cropped dimensions.
+ */
+export function mirrorCropBetweenSources(
+  sourceCrop: CropRect,
+  fromSourceW: number,
+  fromSourceH: number,
+  toSourceW: number,
+  toSourceH: number
+): CropRect {
+  const u1 = getUsableSourceWidth(fromSourceW || 1080);
+  const h1 = Math.max(16, fromSourceH || 1920);
+  const u2 = getUsableSourceWidth(toSourceW || fromSourceW || 1080);
+  const h2 = Math.max(16, toSourceH || fromSourceH || 1920);
+  const rx = u2 / u1;
+  const ry = h2 / h1;
+  return clampCropToUsableBounds(
+    {
+      x: Math.round(sourceCrop.x * rx),
+      y: Math.round(sourceCrop.y * ry),
+      width: Math.round(sourceCrop.width * rx),
+      height: Math.round(sourceCrop.height * ry),
+    },
+    toSourceW || fromSourceW || 1080,
+    h2
+  );
 }
 
 export function tokenizeWords(text: string): string[] {
@@ -420,6 +576,267 @@ export function tokenizeWords(text: string): string[] {
     .trim()
     .split(/\s+/)
     .filter(Boolean);
+}
+
+// ================= RICH TEXT SPAN & STYLE HELPERS =================
+
+export function createDefaultLyricStyle(
+  partial?: Partial<LyricStyleConfig>,
+  legacySeg?: Partial<LyricSegment>
+): LyricStyleConfig {
+  const firstLine = legacySeg?.lines?.[0];
+  const baseFontPx = Math.max(
+    14,
+    Math.round(37 * (legacySeg?.fontScale && legacySeg.fontScale > 0 ? legacySeg.fontScale : 1))
+  );
+  const defaultReveal = firstLine?.revealMode ?? 'word-by-word';
+
+  return {
+    align: partial?.align ?? 'center',
+    xNormalized: Number.isFinite(partial?.xNormalized) ? Number(partial!.xNormalized) : 0.5,
+    yNormalized: Number.isFinite(partial?.yNormalized)
+      ? Number(partial!.yNormalized)
+      : legacySeg?.yNormalized !== null &&
+          legacySeg?.yNormalized !== undefined &&
+          Number.isFinite(legacySeg.yNormalized)
+        ? legacySeg.yNormalized
+        : 0.78,
+    rotationDeg: Number.isFinite(partial?.rotationDeg) ? Number(partial!.rotationDeg) : 0,
+    opacity: Number.isFinite(partial?.opacity) ? Number(partial!.opacity) : 100,
+    fontFamily: partial?.fontFamily || 'Montserrat',
+    fontSize: Number.isFinite(partial?.fontSize) ? Number(partial!.fontSize) : baseFontPx,
+    bold: partial?.bold ?? true,
+    italic: partial?.italic ?? false,
+    underline: partial?.underline ?? false,
+    letterSpacing: Number.isFinite(partial?.letterSpacing) ? Number(partial!.letterSpacing) : 0,
+    lineHeight: Number.isFinite(partial?.lineHeight) ? Number(partial!.lineHeight) : 1.48,
+    textCase: partial?.textCase ?? 'uppercase',
+    autoGlow:
+      partial?.autoGlow !== undefined
+        ? partial.autoGlow
+        : legacySeg?.glowMode === 'custom'
+          ? false
+          : true,
+    glowColor: partial?.glowColor || legacySeg?.customGlowColor || '#FFFFFF',
+    glowIntensity: Number.isFinite(partial?.glowIntensity)
+      ? Number(partial!.glowIntensity)
+      : 30,
+    glowSpread: Number.isFinite(partial?.glowSpread) ? Number(partial!.glowSpread) : 80,
+    strokeEnabled: partial?.strokeEnabled ?? false,
+    strokeColor: partial?.strokeColor || '#000000',
+    strokeWidth: Number.isFinite(partial?.strokeWidth) ? Number(partial!.strokeWidth) : 2,
+    shadowEnabled: partial?.shadowEnabled ?? true,
+    shadowOpacity: Number.isFinite(partial?.shadowOpacity) ? Number(partial!.shadowOpacity) : 85,
+    shadowBlur: Number.isFinite(partial?.shadowBlur) ? Number(partial!.shadowBlur) : 16,
+    shadowOffsetX: Number.isFinite(partial?.shadowOffsetX) ? Number(partial!.shadowOffsetX) : 0,
+    shadowOffsetY: Number.isFinite(partial?.shadowOffsetY) ? Number(partial!.shadowOffsetY) : 3.5,
+    animIn: {
+      preset:
+        partial?.animIn?.preset ??
+        (defaultReveal === 'line-by-line' ? 'slide' : 'kinetic-word'),
+      duration: Number.isFinite(partial?.animIn?.duration)
+        ? Number(partial!.animIn!.duration)
+        : firstLine?.entryDuration ?? 0.35,
+      direction: partial?.animIn?.direction ?? firstLine?.entryDirection ?? 'left',
+      distance: Number.isFinite(partial?.animIn?.distance)
+        ? Number(partial!.animIn!.distance)
+        : firstLine?.entryDistance ?? 24,
+      startScale: Number.isFinite(partial?.animIn?.startScale)
+        ? Number(partial!.animIn!.startScale)
+        : 1,
+      endScale: Number.isFinite(partial?.animIn?.endScale)
+        ? Number(partial!.animIn!.endScale)
+        : 1,
+      wordStaggerMs: Number.isFinite(partial?.animIn?.wordStaggerMs)
+        ? Number(partial!.animIn!.wordStaggerMs)
+        : 0,
+      easing: partial?.animIn?.easing ?? 'expo-out',
+      easingIntensity: Number.isFinite(partial?.animIn?.easingIntensity)
+        ? Number(partial!.animIn!.easingIntensity)
+        : 85,
+    },
+    animOut: {
+      preset: partial?.animOut?.preset ?? 'fade',
+      duration: Number.isFinite(partial?.animOut?.duration)
+        ? Number(partial!.animOut!.duration)
+        : firstLine?.exitDuration ?? 0.3,
+      direction: partial?.animOut?.direction ?? 'none',
+      distance: Number.isFinite(partial?.animOut?.distance)
+        ? Number(partial!.animOut!.distance)
+        : 16,
+      startScale: Number.isFinite(partial?.animOut?.startScale)
+        ? Number(partial!.animOut!.startScale)
+        : 1,
+      endScale: Number.isFinite(partial?.animOut?.endScale)
+        ? Number(partial!.animOut!.endScale)
+        : 1,
+      wordStaggerMs: Number.isFinite(partial?.animOut?.wordStaggerMs)
+        ? Number(partial!.animOut!.wordStaggerMs)
+        : 0,
+      easing: partial?.animOut?.easing ?? 'smooth',
+      easingIntensity: Number.isFinite(partial?.animOut?.easingIntensity)
+        ? Number(partial!.animOut!.easingIntensity)
+        : 70,
+    },
+  };
+}
+
+export function spansHaveEqualStyle(a: TextSpan, b: TextSpan): boolean {
+  return (
+    a.bold === b.bold &&
+    a.italic === b.italic &&
+    a.underline === b.underline &&
+    a.color === b.color &&
+    a.fontFamily === b.fontFamily &&
+    a.fontSize === b.fontSize &&
+    a.glowAuto === b.glowAuto &&
+    a.glowColor === b.glowColor &&
+    a.glowIntensity === b.glowIntensity &&
+    a.glowSpread === b.glowSpread
+  );
+}
+
+export function mergeAdjacentSpans(spans: TextSpan[]): TextSpan[] {
+  const out: TextSpan[] = [];
+  for (const s of spans) {
+    if (!s || !s.text) continue;
+    const prev = out[out.length - 1];
+    if (prev && spansHaveEqualStyle(prev, s)) {
+      prev.text += s.text;
+    } else {
+      out.push({ ...s });
+    }
+  }
+  return out;
+}
+
+export function ensureLineSpans(line: LyricLine): TextSpan[] {
+  if (Array.isArray(line.spans) && line.spans.length > 0) {
+    const joined = line.spans.map((s) => s.text).join('');
+    if (joined === line.text) {
+      return mergeAdjacentSpans(line.spans);
+    }
+  }
+  return line.text ? [{ text: line.text }] : [];
+}
+
+/**
+ * Applies a partial style patch to characters in `[startIdx, endIdx)` (measured in code points),
+ * or to the entire span list if nothing is selected (`startIdx >= endIdx`).
+ */
+export function applySpanPatchToRange(
+  spans: TextSpan[],
+  startIdx: number,
+  endIdx: number,
+  patch: Partial<Omit<TextSpan, 'text'>>
+): TextSpan[] {
+  const cells: Array<{ ch: string; style: Omit<TextSpan, 'text'> }> = [];
+  for (const span of spans) {
+    const { text, ...style } = span;
+    for (const ch of Array.from(text)) {
+      cells.push({ ch, style: { ...style } });
+    }
+  }
+  if (cells.length === 0) return [];
+
+  const applyAll = startIdx < 0 || endIdx <= startIdx;
+  const lo = applyAll ? 0 : Math.max(0, Math.min(cells.length, startIdx));
+  const hi = applyAll ? cells.length : Math.max(lo, Math.min(cells.length, endIdx));
+
+  for (let i = lo; i < hi; i++) {
+    const nextStyle = { ...cells[i].style };
+    for (const [k, v] of Object.entries(patch) as Array<[keyof Omit<TextSpan, 'text'>, unknown]>) {
+      if (v === undefined) {
+        delete nextStyle[k];
+      } else {
+        (nextStyle as Record<string, unknown>)[k] = v;
+      }
+    }
+    cells[i].style = nextStyle;
+  }
+
+  return mergeAdjacentSpans(cells.map((c) => ({ text: c.ch, ...c.style })));
+}
+
+/**
+ * Updates `spans` when plain text is edited at the character level while preserving
+ * adjacent character formatting cleanly (zero caret-jump diff algorithm).
+ */
+export function applyPlainTextEditToSpans(
+  prevSpans: TextSpan[],
+  nextPlainText: string,
+  fallbackStyle?: Omit<TextSpan, 'text'>
+): TextSpan[] {
+  if (!nextPlainText) return [];
+  const oldCells: Array<{ ch: string; style: Omit<TextSpan, 'text'> }> = [];
+  for (const s of prevSpans) {
+    const { text, ...style } = s;
+    for (const ch of Array.from(text)) {
+      oldCells.push({ ch, style });
+    }
+  }
+  const newChars = Array.from(nextPlainText);
+  if (oldCells.length === 0) {
+    return [{ text: nextPlainText, ...(fallbackStyle ?? {}) }];
+  }
+
+  let prefix = 0;
+  while (
+    prefix < oldCells.length &&
+    prefix < newChars.length &&
+    oldCells[prefix].ch === newChars[prefix]
+  ) {
+    prefix++;
+  }
+
+  let oldSuffix = oldCells.length - 1;
+  let newSuffix = newChars.length - 1;
+  while (
+    oldSuffix >= prefix &&
+    newSuffix >= prefix &&
+    oldCells[oldSuffix].ch === newChars[newSuffix]
+  ) {
+    oldSuffix--;
+    newSuffix--;
+  }
+
+  const inheritStyle: Omit<TextSpan, 'text'> =
+    prefix > 0
+      ? { ...oldCells[prefix - 1].style }
+      : prefix < oldCells.length
+        ? { ...oldCells[prefix].style }
+        : { ...(fallbackStyle ?? {}) };
+
+  const nextCells: Array<{ ch: string; style: Omit<TextSpan, 'text'> }> = [];
+  for (let i = 0; i < prefix; i++) {
+    nextCells.push(oldCells[i]);
+  }
+  for (let i = prefix; i <= newSuffix; i++) {
+    nextCells.push({ ch: newChars[i], style: { ...inheritStyle } });
+  }
+  for (let i = oldSuffix + 1; i < oldCells.length; i++) {
+    nextCells.push(oldCells[i]);
+  }
+
+  return mergeAdjacentSpans(nextCells.map((c) => ({ text: c.ch, ...c.style })));
+}
+
+export function syncLineTextAndWordsFromSpans(
+  line: LyricLine,
+  nextSpans: TextSpan[]
+): LyricLine {
+  const merged = mergeAdjacentSpans(nextSpans);
+  const nextText = merged.map((s) => s.text).join('');
+  const tokens = tokenizeWords(nextText);
+  return {
+    ...line,
+    text: nextText,
+    spans: merged,
+    words: tokens.map((tok, idx) => ({
+      text: tok,
+      startTime: line.words[idx]?.startTime ?? null,
+    })),
+  };
 }
 
 export function createDefaultLyricLine(
@@ -433,6 +850,7 @@ export function createDefaultLyricLine(
   return {
     id,
     text,
+    spans: text ? [{ text }] : [],
     words: tokens.map((w, idx) => ({
       text: w,
       startTime: wordTimestamps && idx < wordTimestamps.length ? wordTimestamps[idx] : null,
@@ -448,23 +866,57 @@ export function createDefaultLyricLine(
 }
 
 /**
- * Normalizes any loaded or legacy ProjectConfig (stripping legacy rain fields,
- * ensuring explicit laneIndex, persistent lyricLaneCount, and Auto-Glow defaults).
+ * Normalizes any loaded or legacy ProjectConfig (enforcing 1.58% right scrollbar pre-crop,
+ * 65:48 primary preset, Row 2 of 5 music bar, rich LyricStyleConfig defaults, and explicit laneIndex).
  */
 export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
-  const lyrics: LyricSegment[] = (raw.lyrics || []).map((seg) => ({
-    ...seg,
-    laneIndex:
-      typeof seg.laneIndex === 'number' && Number.isFinite(seg.laneIndex) && seg.laneIndex >= 0
-        ? Math.floor(seg.laneIndex)
-        : 0,
-    glowIntensity:
-      typeof seg.glowIntensity === 'number' && Number.isFinite(seg.glowIntensity)
-        ? seg.glowIntensity
-        : 0.78,
-    glowMode: seg.glowMode === 'custom' ? 'custom' : 'auto',
-    customGlowColor: seg.customGlowColor || seg.accentColor || '#D93838',
-  }));
+  const rawPreset = raw.render?.aspectRatioPreset;
+  const normalizedPreset: AspectRatioPreset =
+    rawPreset === '780:576' || !rawPreset ? '65:48' : rawPreset;
+  const normalizedRender: ProjectConfig['render'] = {
+    ...raw.render,
+    resolution: raw.render?.resolution ?? '4k',
+    fps: raw.render?.fps ?? 60,
+    aspectRatioPreset: normalizedPreset,
+    entryBezier: raw.render?.entryBezier ?? [0.16, 1, 0.3, 1],
+  };
+
+  const lockedRatio =
+    normalizedPreset === 'custom' ? null : getAspectRatioValue(normalizedRender);
+
+  const v1Sw = raw.video01?.sourceWidth || 1080;
+  const v1Sh = raw.video01?.sourceHeight || 1920;
+  const v2Sw = raw.video02?.sourceWidth || v1Sw;
+  const v2Sh = raw.video02?.sourceHeight || v1Sh;
+
+  const v1Crop = clampCropToUsableBounds(raw.video01?.crop, v1Sw, v1Sh, lockedRatio);
+  const v2Crop = raw.video02?.crop
+    ? clampCropToUsableBounds(raw.video02.crop, v2Sw, v2Sh, lockedRatio)
+    : mirrorCropBetweenSources(v1Crop, v1Sw, v1Sh, v2Sw, v2Sh);
+
+  const lyrics: LyricSegment[] = (raw.lyrics || []).map((seg) => {
+    const style = createDefaultLyricStyle(seg.style, seg);
+    const lines = (seg.lines || []).map((ln) => ({
+      ...ln,
+      spans: ensureLineSpans(ln),
+    }));
+    return {
+      ...seg,
+      laneIndex:
+        typeof seg.laneIndex === 'number' && Number.isFinite(seg.laneIndex) && seg.laneIndex >= 0
+          ? Math.floor(seg.laneIndex)
+          : 0,
+      yNormalized: style.yNormalized,
+      glowIntensity:
+        typeof seg.glowIntensity === 'number' && Number.isFinite(seg.glowIntensity)
+          ? seg.glowIntensity
+          : style.glowIntensity / 100,
+      glowMode: style.autoGlow ? 'auto' : 'custom',
+      customGlowColor: style.glowColor || seg.customGlowColor || seg.accentColor || '#D93838',
+      style,
+      lines,
+    };
+  });
 
   const maxLane = lyrics.reduce((m, s) => Math.max(m, s.laneIndex), 0);
   const lyricLaneCount = Math.max(raw.lyricLaneCount ?? 1, maxLane + 1, 1);
@@ -472,6 +924,21 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   return {
     ...raw,
     lyricLaneCount,
+    customFonts: Array.isArray(raw.customFonts) ? raw.customFonts : [],
+    render: normalizedRender,
+    video01: {
+      ...raw.video01,
+      crop: v1Crop,
+    },
+    video02: {
+      ...raw.video02,
+      crop: v2Crop,
+    },
+    activeBar: {
+      ...raw.activeBar,
+      aspectRatio: (65 / 48) * MUSIC_BAR_TOTAL_ROWS,
+      yNormalized: MUSIC_BAR_ROW_TOP_NORM,
+    },
     atmosphere: {
       lightSlashEnabled: Boolean(raw.atmosphere?.lightSlashEnabled ?? true),
       lightSlashTime: Number(raw.atmosphere?.lightSlashTime ?? 2.95),
@@ -485,14 +952,15 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
 }
 
 export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - Vibe Cut'): ProjectConfig {
-  const defaultRatio = 780 / 576;
+  const defaultRatio = 65 / 48;
   const defaultCrop = computeCenteredCropForRatio(1080, 1920, defaultRatio);
 
-  return {
+  const raw: ProjectConfig = {
     version: '1.0.0',
     projectName,
     templateId: 'spotify-rain',
     lyricLaneCount: 1,
+    customFonts: [],
     bgm: {
       fileName: 'bgm.mp3',
       duration: 18,
@@ -524,8 +992,8 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       crop: { ...defaultCrop },
     },
     activeBar: {
-      aspectRatio: 6.58,
-      yNormalized: 0.22,
+      aspectRatio: (65 / 48) * MUSIC_BAR_TOTAL_ROWS,
+      yNormalized: MUSIC_BAR_ROW_TOP_NORM,
       activateAt: 3.2,
       blurTransitionDuration: 0.5,
       blurStrength: 26,
@@ -533,7 +1001,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       video2OffsetX: 0,
       video2OffsetY: 0,
       video2StartTime: 0,
-      alignmentConfirmed: false,
+      alignmentConfirmed: true,
     },
     header: {
       enabled: true,
@@ -560,7 +1028,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
         accentColor: '#D93838',
         colorTransitionProgress: 0.65,
         colorTransitionDuration: 0.45,
-        glowIntensity: 0.78,
+        glowIntensity: 0.3,
         glowMode: 'auto',
         fontScale: 1,
         lines: [
@@ -589,7 +1057,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
         accentColor: '#D93838',
         colorTransitionProgress: 0.6,
         colorTransitionDuration: 0.5,
-        glowIntensity: 0.82,
+        glowIntensity: 0.3,
         glowMode: 'auto',
         fontScale: 1,
         lines: [
@@ -618,7 +1086,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
         accentColor: '#E04646',
         colorTransitionProgress: 0.5,
         colorTransitionDuration: 0.4,
-        glowIntensity: 0.85,
+        glowIntensity: 0.3,
         glowMode: 'auto',
         fontScale: 1,
         lines: [
@@ -640,8 +1108,10 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
     render: {
       resolution: '4k',
       fps: 60,
-      aspectRatioPreset: '780:576',
+      aspectRatioPreset: '65:48',
       entryBezier: [0.16, 1, 0.3, 1],
     },
   };
+
+  return normalizeProjectConfig(raw);
 }

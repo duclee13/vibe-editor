@@ -10,11 +10,11 @@ import {
   FolderOpen,
   Gauge,
   Layers,
+  Loader2,
   Mic2,
-  Palette,
   Plus,
-  RefreshCw,
   Sparkles,
+  Star,
   Trash2,
   Type,
   Video,
@@ -28,28 +28,32 @@ import {
   ProjectConfig,
   computeCenteredCropForRatio,
   createDefaultLyricLine,
+  createDefaultLyricStyle,
   getAspectRatioValue,
   getEffectiveBgmDuration,
+  mirrorCropBetweenSources,
   normalizeCustomAspectDimensions,
+  normalizeProjectConfig,
 } from '../../../shared/schema';
-import { clamp } from '../../../shared/easing';
-import { compactLyricLanes } from '../../../shared/timeline-utils';
+import {
+  compactLyricLanes,
+  resolveNonOverlappingLane,
+  sanitizeAllLyricLaneCollisions,
+} from '../../../shared/timeline-utils';
 import {
   CropWorkspaceTarget,
   LeftPanelTab,
   LoadedMediaStatus,
   SelectedTimelineItem,
-  WorkflowStep,
 } from '@/lib/studio-types';
 import { formatTimecode } from '@/lib/audio-utils';
 
 interface LeftPanelProps {
   config: ProjectConfig;
-  activeStep: WorkflowStep;
-  allControlsMode: boolean;
   activeTab: LeftPanelTab;
   onTabChange: (tab: LeftPanelTab) => void;
   mediaStatus: LoadedMediaStatus;
+  bgmExtractingStatus?: string | null;
   selectedItem: SelectedTimelineItem;
   selectedSegmentIds: string[];
   currentTime: number;
@@ -71,11 +75,10 @@ const BGM_SPEED_PRESETS = [0.75, 0.9, 1.0, 1.1, 1.25];
 
 export default function LeftPanel({
   config,
-  activeStep,
-  allControlsMode,
   activeTab,
   onTabChange,
   mediaStatus,
+  bgmExtractingStatus = null,
   selectedItem,
   selectedSegmentIds,
   currentTime,
@@ -105,27 +108,47 @@ export default function LeftPanel({
     const start = Number(Math.max(0, lastEnd).toFixed(2));
     const end = Number((start + 3.6).toFixed(2));
     const id = `seg-${Date.now().toString(36)}`;
-    const newSeg: LyricSegment = {
-      id,
-      startTime: start,
-      endTime: end,
-      laneIndex: 0,
-      colorMode: 'white-accent',
-      accentColor: '#D93838',
-      colorTransitionProgress: 0.65,
-      colorTransitionDuration: 0.45,
-      glowIntensity: 0.8,
-      glowMode: 'auto',
-      fontScale: 1,
-      lines: [
-        createDefaultLyricLine(`${id}-l1`, 'Nhập dòng lời thứ nhất', start, 1.5),
-        createDefaultLyricLine(`${id}-l2`, 'Nhập dòng lời thứ hai', start + 1.6, 1.5),
-      ],
-    };
-    onUpdateConfig((prev) => ({
-      ...prev,
-      lyrics: [...prev.lyrics, newSeg],
-    }));
+
+    onUpdateConfig((prev) => {
+      const resolved = resolveNonOverlappingLane({
+        segments: prev.lyrics,
+        startTime: start,
+        endTime: end,
+        preferredLane: 0,
+        currentLaneCount: prev.lyricLaneCount ?? 1,
+      });
+
+      const newSeg: LyricSegment = {
+        id,
+        startTime: start,
+        endTime: end,
+        laneIndex: resolved.laneIndex,
+        colorMode: 'white-accent',
+        accentColor: '#D93838',
+        colorTransitionProgress: 0.65,
+        colorTransitionDuration: 0.45,
+        glowIntensity: 0.3,
+        glowMode: 'auto',
+        fontScale: 1,
+        style: createDefaultLyricStyle(),
+        lines: [
+          createDefaultLyricLine(`${id}-l1`, 'Nhập dòng lời thứ nhất', start, 1.5),
+          createDefaultLyricLine(`${id}-l2`, 'Nhập dòng lời thứ hai', start + 1.6, 1.5),
+        ],
+      };
+
+      const sanitized = sanitizeAllLyricLaneCollisions([...prev.lyrics, newSeg], {
+        priorityIds: new Set([id]),
+        compactEmptyLanes: true,
+      });
+
+      return {
+        ...prev,
+        lyricLaneCount: sanitized.laneCount,
+        lyrics: sanitized.lyrics,
+      };
+    });
+
     onToggleSelectSegment(id, false);
     onSeek(start + 0.2);
   };
@@ -159,20 +182,24 @@ export default function LeftPanel({
       const txt = await file.text();
       const parsed = JSON.parse(txt) as LyricSegment[];
       if (Array.isArray(parsed)) {
-        const normalized = parsed.map((seg) => ({
-          ...seg,
-          laneIndex: typeof seg.laneIndex === 'number' ? seg.laneIndex : 0,
-          glowMode: seg.glowMode ?? 'auto',
-          glowIntensity: typeof seg.glowIntensity === 'number' ? seg.glowIntensity : 0.8,
-        }));
-        const maxLane = normalized.reduce((m, s) => Math.max(m, s.laneIndex), 0);
-        onUpdateConfig((prev) => ({
-          ...prev,
-          lyricLaneCount: Math.max(prev.lyricLaneCount ?? 1, maxLane + 1),
-          lyrics: normalized,
-        }));
-        if (normalized[0]) {
-          onSelectItem({ kind: 'lyric', segmentId: normalized[0].id });
+        let firstId: string | null = null;
+        onUpdateConfig((prev) => {
+          const normalizedCfg = normalizeProjectConfig({
+            ...prev,
+            lyrics: parsed,
+          });
+          const sanitized = sanitizeAllLyricLaneCollisions(normalizedCfg.lyrics, {
+            compactEmptyLanes: true,
+          });
+          firstId = sanitized.lyrics[0]?.id ?? null;
+          return {
+            ...prev,
+            lyricLaneCount: sanitized.laneCount,
+            lyrics: sanitized.lyrics,
+          };
+        });
+        if (firstId) {
+          onSelectItem({ kind: 'lyric', segmentId: firstId });
         }
       }
     } catch {
@@ -189,10 +216,12 @@ export default function LeftPanel({
         prev.video01.sourceHeight,
         ratio
       );
-      const v2Crop = computeCenteredCropForRatio(
+      const v2Crop = mirrorCropBetweenSources(
+        v1Crop,
+        prev.video01.sourceWidth,
+        prev.video01.sourceHeight,
         prev.video02.sourceWidth,
-        prev.video02.sourceHeight,
-        ratio
+        prev.video02.sourceHeight
       );
       return {
         ...prev,
@@ -206,17 +235,19 @@ export default function LeftPanel({
   const applyGlobalAccentColor = (hex: string) => {
     onUpdateConfig((prev) => ({
       ...prev,
-      lyrics: prev.lyrics.map((seg) => ({ ...seg, accentColor: hex })),
+      lyrics: prev.lyrics.map((seg) => ({
+        ...seg,
+        accentColor: hex,
+      })),
     }));
   };
 
-  // Hidden file inputs always mounted so any mode can trigger uploads
   const fileInputs = (
     <>
       <input
         ref={bgmInputRef}
         type="file"
-        accept="audio/*,video/mp4,.mp3,.wav,.m4a,.mp4"
+        accept="audio/*,video/mp4,video/quicktime,video/webm,.mp3,.wav,.m4a,.aac,.ogg,.flac,.mp4,.mov,.webm"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -260,14 +291,6 @@ export default function LeftPanel({
     </>
   );
 
-  // Determine which content view to show:
-  // - If allControlsMode is ON: show 3-tab switcher (Media | Lyrics | Giao diện)
-  // - If allControlsMode is OFF: transform cleanly per B1 -> B4!
-  const showStep1View = (!allControlsMode && activeStep === 1) || (allControlsMode && activeTab === 'media');
-  const showStep2View = (!allControlsMode && activeStep === 2) || (allControlsMode && activeTab === 'effects');
-  const showStep3View = !allControlsMode && activeStep === 3;
-  const showStep4View = (!allControlsMode && activeStep === 4) || (allControlsMode && activeTab === 'lyrics');
-
   return (
     <aside
       id="studio-left-panel"
@@ -275,96 +298,55 @@ export default function LeftPanel({
     >
       {fileInputs}
 
-      {/* Header: Either Focused Step Header OR 3-Tab All-Controls Bar */}
-      {allControlsMode ? (
-        <div className="h-10 border-b border-studio-border grid grid-cols-3 p-1 gap-1 bg-studio-bg/60 shrink-0">
-          <button
-            id="left-tab-media"
-            type="button"
-            onClick={() => onTabChange('media')}
-            className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
-              activeTab === 'media'
-                ? 'bg-studio-surface text-studio-cyan border border-studio-border'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>Media</span>
-          </button>
-          <button
-            id="left-tab-lyrics"
-            type="button"
-            onClick={() => onTabChange('lyrics')}
-            className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
-              activeTab === 'lyrics'
-                ? 'bg-studio-surface text-studio-cyan border border-studio-border'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Type className="w-3.5 h-3.5" />
-            <span>Lyrics ({config.lyrics.length})</span>
-          </button>
-          <button
-            id="left-tab-effects"
-            type="button"
-            onClick={() => onTabChange('effects')}
-            className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
-              activeTab === 'effects'
-                ? 'bg-studio-surface text-studio-cyan border border-studio-border'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Wand2 className="w-3.5 h-3.5" />
-            <span>Theme</span>
-          </button>
-        </div>
-      ) : (
-        <div className="h-10 px-3 border-b border-studio-border bg-studio-bg/60 flex items-center justify-between shrink-0">
-          <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-            {activeStep === 1 && (
-              <>
-                <FileAudio className="w-3.5 h-3.5 text-studio-cyan" />
-                <span>B1 · Nguồn BGM & Video 01</span>
-              </>
-            )}
-            {activeStep === 2 && (
-              <>
-                <Palette className="w-3.5 h-3.5 text-studio-cyan" />
-                <span>B2 · Tỉ Lệ Khung & Bảng Màu</span>
-              </>
-            )}
-            {activeStep === 3 && (
-              <>
-                <Video className="w-3.5 h-3.5 text-studio-spotify" />
-                <span>B3 · Nguồn Video 02 (6.58:1)</span>
-              </>
-            )}
-            {activeStep === 4 && (
-              <>
-                <Type className="w-3.5 h-3.5 text-studio-cyan" />
-                <span>B4 · Danh Sách Lyrics Đa Lane</span>
-              </>
-            )}
-          </span>
-          {activeStep === 1 && (
-            <button
-              type="button"
-              onClick={onLoadSyntheticDemo}
-              className="text-[11px] text-studio-cyan hover:underline flex items-center gap-1"
-            >
-              <Sparkles className="w-3 h-3" />
-              Demo
-            </button>
-          )}
-        </div>
-      )}
+      {/* Clean 3-Tab Header: Media | Lyrics | Theme */}
+      <div className="h-10 border-b border-studio-border grid grid-cols-3 p-1 gap-1 bg-studio-bg/60 shrink-0">
+        <button
+          id="left-tab-media"
+          type="button"
+          onClick={() => onTabChange('media')}
+          className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+            activeTab === 'media'
+              ? 'bg-studio-surface text-studio-cyan border border-studio-border'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <FolderOpen className="w-3.5 h-3.5" />
+          <span>Media</span>
+        </button>
+        <button
+          id="left-tab-lyrics"
+          type="button"
+          onClick={() => onTabChange('lyrics')}
+          className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+            activeTab === 'lyrics'
+              ? 'bg-studio-surface text-studio-cyan border border-studio-border'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Type className="w-3.5 h-3.5" />
+          <span>Lyrics ({config.lyrics.length})</span>
+        </button>
+        <button
+          id="left-tab-effects"
+          type="button"
+          onClick={() => onTabChange('effects')}
+          className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
+            activeTab === 'effects'
+              ? 'bg-studio-surface text-studio-cyan border border-studio-border'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Wand2 className="w-3.5 h-3.5" />
+          <span>Theme</span>
+        </button>
+      </div>
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {/* ================= MODE B1: BGM + VIDEO 01 + ATEMPO ================= */}
-        {showStep1View && (
+        {/* ================= TAB 1: MEDIA (BGM + VIDEO 01 + VIDEO 02) ================= */}
+        {activeTab === 'media' && (
           <>
-            {/* BGM Import Card */}
+            {/* BGM Import Card (Accepts .mp3/.wav/.m4a AND .mp4/.mov/.webm) */}
             <div
               onClick={() => onSelectItem({ kind: 'bgm' })}
               className={`rounded-lg border p-3 transition-all cursor-pointer ${
@@ -391,16 +373,27 @@ export default function LeftPanel({
                   {getEffectiveBgmDuration(config.bgm).toFixed(1)}s
                 </span>
               </div>
+
+              {bgmExtractingStatus && (
+                <div className="mt-2 px-2 py-1.5 rounded bg-studio-cyan/10 border border-studio-cyan/30 flex items-center gap-1.5 text-[11px] text-studio-cyan">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span className="truncate">{bgmExtractingStatus}</span>
+                </div>
+              )}
+
               <button
                 id="upload-bgm-btn"
                 type="button"
+                disabled={Boolean(bgmExtractingStatus)}
                 onClick={(e) => {
                   e.stopPropagation();
                   bgmInputRef.current?.click();
                 }}
-                className="mt-2.5 w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
+                className="mt-2.5 w-full h-7 rounded bg-studio-elevated hover:bg-studio-border disabled:opacity-50 text-xs font-medium text-slate-100 transition-colors"
               >
-                {mediaStatus.bgmLoaded ? 'Đổi file BGM (.mp3 / .wav)' : 'Tải lên BGM (.mp3 / .wav / .mp4)'}
+                {mediaStatus.bgmLoaded
+                  ? 'Đổi BGM (.mp3 / .wav / .mp4)'
+                  : 'Tải BGM (.mp3 / .wav / .mp4)'}
               </button>
             </div>
 
@@ -468,7 +461,7 @@ export default function LeftPanel({
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-white truncate">
-                      2. Video 01 (Cuộn Spotify)
+                      2. Video 01 (Nền 65:48 · -1.58%)
                     </div>
                     <div className="text-[11px] text-slate-400 truncate">
                       {mediaStatus.video01Loaded
@@ -503,73 +496,247 @@ export default function LeftPanel({
                   className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-cyan/40 text-xs font-medium text-studio-cyan flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Crop className="w-3 h-3" />
-                  <span>Chỉnh vùng cắt / Viewport</span>
+                  <span>Cài đặt Khung 65:48 / Crop</span>
                 </button>
               </div>
             </div>
 
-            {/* In All-Controls mode, also show Video 02 card right here */}
-            {allControlsMode && (
-              <div
-                onClick={() => onSelectItem({ kind: 'video02' })}
-                className={`rounded-lg border p-3 transition-all cursor-pointer ${
-                  selectedItem.kind === 'video02'
-                    ? 'bg-studio-surface border-studio-cyan'
-                    : 'bg-studio-surface/60 border-studio-border hover:border-slate-600'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div className="w-8 h-8 rounded-md bg-studio-spotify/15 text-studio-spotify flex items-center justify-center shrink-0">
-                      <Video className="w-4 h-4" />
+            {/* Video 02 Import Card */}
+            <div
+              onClick={() => onSelectItem({ kind: 'video02' })}
+              className={`rounded-lg border p-3 transition-all cursor-pointer ${
+                selectedItem.kind === 'video02'
+                  ? 'bg-studio-surface border-studio-cyan'
+                  : 'bg-studio-surface/60 border-studio-border hover:border-slate-600'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-md bg-studio-spotify/15 text-studio-spotify flex items-center justify-center shrink-0">
+                    <Video className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">
+                      3. Video 02 (Thanh nhạc Hàng 2/5)
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white truncate">
-                        3. Video 02 (Thanh đang phát)
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate">
-                        {mediaStatus.video02Loaded
-                          ? config.video02.fileName
-                          : 'Mô phỏng sóng nhạc #1DB954'}
-                      </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {mediaStatus.video02Loaded
+                        ? config.video02.fileName
+                        : 'Mô phỏng sóng nhạc #1DB954'}
                     </div>
                   </div>
                 </div>
-                <div className="mt-2.5 flex flex-col gap-1.5">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      v2InputRef.current?.click();
-                    }}
-                    className="w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
-                  >
-                    {mediaStatus.video02Loaded ? 'Đổi Video 02' : 'Tải lên Video 02 (.mp4 / .mov)'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenCropWorkspace('video02');
-                    }}
-                    className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-spotify/40 text-xs font-medium text-studio-spotify flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Crop className="w-3 h-3" />
-                    <span>Chỉnh vùng cắt / Viewport</span>
-                  </button>
-                </div>
               </div>
-            )}
+              <div className="mt-2.5 flex flex-col gap-1.5">
+                <button
+                  id="upload-video02-btn"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    v2InputRef.current?.click();
+                  }}
+                  className="w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
+                >
+                  {mediaStatus.video02Loaded ? 'Đổi Video 02' : 'Tải lên Video 02 (.mp4 / .mov)'}
+                </button>
+                <button
+                  id="left-v2-crop-viewport-btn"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenCropWorkspace('video02');
+                  }}
+                  className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-spotify/40 text-xs font-medium text-studio-spotify flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Crop className="w-3 h-3" />
+                  <span>Mở Cài đặt Video 02 (Khoá Đỏ)</span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onLoadSyntheticDemo}
+              className="w-full h-7 rounded bg-studio-bg hover:bg-studio-surface border border-studio-border text-[11px] text-slate-400 hover:text-studio-cyan flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Nạp mẫu Demo tổng hợp</span>
+            </button>
           </>
         )}
 
-        {/* ================= MODE B2: ASPECT RATIO, PRESETS & ACCENT PALETTES ================= */}
-        {showStep2View && (
+        {/* ================= TAB 2: MULTI-LANE LYRICS & TAP-SYNC ================= */}
+        {activeTab === 'lyrics' && (
+          <>
+            <div className="flex items-center gap-1.5">
+              <button
+                id="left-open-tapsync-btn"
+                type="button"
+                onClick={onOpenTapSync}
+                className="flex-1 h-8 rounded-md bg-studio-cyan text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-[#2ae3e4] transition-colors"
+              >
+                <Mic2 className="w-3.5 h-3.5" />
+                <span>Tap-Sync Nhịp</span>
+              </button>
+              <button
+                id="add-lyric-segment-btn"
+                type="button"
+                onClick={handleAddSegment}
+                title="Thêm đoạn lời mới"
+                className="h-8 px-2.5 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-medium text-white flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Đoạn</span>
+              </button>
+              <button
+                id="left-add-lane-btn"
+                type="button"
+                onClick={onAddPersistentLane}
+                title="Thêm 1 tầng Depth Lane mới cho Lyrics"
+                className="h-8 px-2 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-medium text-studio-cyan flex items-center gap-1"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>+Lane</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => lyricsImportRef.current?.click()}
+                className="flex-1 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 flex items-center justify-center gap-1"
+              >
+                <FileUp className="w-3 h-3" />
+                <span>Import JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportLyricsJson}
+                className="flex-1 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 flex items-center justify-center gap-1"
+              >
+                <FileDown className="w-3 h-3" />
+                <span>Export JSON</span>
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {config.lyrics.map((seg, idx) => {
+                const isSelected = selectedSegmentIds.includes(seg.id);
+                const isPlayingNow =
+                  currentTime >= seg.startTime && currentTime <= seg.endTime;
+
+                return (
+                  <div
+                    key={seg.id}
+                    onClick={(e) => {
+                      onToggleSelectSegment(seg.id, e.ctrlKey || e.metaKey);
+                      if (!e.ctrlKey && !e.metaKey) {
+                        onSeek(seg.startTime + 0.15);
+                      }
+                    }}
+                    className={`rounded-lg border p-2.5 cursor-pointer transition-all ${
+                      isSelected
+                        ? 'bg-studio-surface border-studio-cyan'
+                        : isPlayingNow
+                          ? 'bg-studio-surface/90 border-studio-crimson/70'
+                          : 'bg-studio-surface/50 border-studio-border hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 mb-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-studio-bg text-slate-300">
+                          #{idx + 1}
+                        </span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-studio-cyan/15 text-studio-cyan">
+                          L{(seg.laneIndex ?? 0) + 1}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-300 truncate">
+                          {formatTimecode(seg.startTime)}→{formatTimecode(seg.endTime)}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-white/25 mr-0.5"
+                          style={{ backgroundColor: seg.accentColor }}
+                        />
+                        <button
+                          type="button"
+                          title="Nhân bản xuống Lane mới (Ctrl+D)"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDuplicateSegmentById(seg.id);
+                          }}
+                          className="p-1 text-slate-400 hover:text-white"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Xóa đoạn này"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteSegment(seg.id);
+                          }}
+                          className="p-1 text-slate-400 hover:text-rose-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      {seg.lines.map((ln, lIdx) => {
+                        const hasTapped = ln.words.some((w) => w.startTime !== null);
+                        return (
+                          <div
+                            key={ln.id}
+                            className="text-xs font-medium text-slate-100 truncate flex items-center justify-between gap-1"
+                          >
+                            <span className="truncate font-montserrat text-[11px]">
+                              {ln.text || `(Dòng ${lIdx + 1} trống)`}
+                            </span>
+                            <span
+                              className={`text-[9px] px-1 rounded shrink-0 ${
+                                hasTapped
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-slate-700/60 text-slate-300'
+                              }`}
+                            >
+                              {hasTapped ? 'Tap' : 'Auto'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {config.lyrics.length === 0 && (
+                <div className="text-center py-8 text-xs text-slate-400 border border-dashed border-studio-border rounded-lg">
+                  Chưa có đoạn Lyrics nào. Bấm <strong>Tap-Sync Nhịp</strong> hoặc{' '}
+                  <strong>+ Đoạn</strong>.
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {/* ================= TAB 3: THEME, HEADER, ASPECT RATIO & ATMOSPHERE ================= */}
+        {activeTab === 'effects' && (
           <>
             {/* Aspect Ratio Visual Cards */}
             <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
-              <div className="text-xs font-semibold text-white">
-                Tỉ Lệ Khung Hình Đầu Ra
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold text-white">Tỉ Lệ Khung Hình Đầu Ra</div>
+                <button
+                  type="button"
+                  onClick={() => onOpenCropWorkspace('video01')}
+                  className="text-[11px] text-studio-cyan hover:underline flex items-center gap-1"
+                >
+                  <Crop className="w-3 h-3" />
+                  <span>Cài đặt Crop</span>
+                </button>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {ASPECT_RATIO_OPTIONS.map((opt) => {
@@ -601,35 +768,33 @@ export default function LeftPanel({
                     <input
                       type="number"
                       min={2}
-                      value={config.render.customRatioWidth ?? 780}
+                      value={config.render.customRatioWidth ?? 650}
                       onChange={(e) => {
-                        const w = Math.max(2, Number(e.target.value) || 780);
+                        const w = Math.max(2, Number(e.target.value) || 650);
                         onUpdateConfig((prev) => {
-                          const h = Math.max(2, prev.render.customRatioHeight ?? 576);
+                          const h = Math.max(2, prev.render.customRatioHeight ?? 480);
                           const nextRender = {
                             ...prev.render,
                             ...normalizeCustomAspectDimensions(w, h),
                           };
                           const ratio = getAspectRatioValue(nextRender);
+                          const v1Crop = computeCenteredCropForRatio(
+                            prev.video01.sourceWidth,
+                            prev.video01.sourceHeight,
+                            ratio
+                          );
+                          const v2Crop = mirrorCropBetweenSources(
+                            v1Crop,
+                            prev.video01.sourceWidth,
+                            prev.video01.sourceHeight,
+                            prev.video02.sourceWidth,
+                            prev.video02.sourceHeight
+                          );
                           return {
                             ...prev,
                             render: nextRender,
-                            video01: {
-                              ...prev.video01,
-                              crop: computeCenteredCropForRatio(
-                                prev.video01.sourceWidth,
-                                prev.video01.sourceHeight,
-                                ratio
-                              ),
-                            },
-                            video02: {
-                              ...prev.video02,
-                              crop: computeCenteredCropForRatio(
-                                prev.video02.sourceWidth,
-                                prev.video02.sourceHeight,
-                                ratio
-                              ),
-                            },
+                            video01: { ...prev.video01, crop: v1Crop },
+                            video02: { ...prev.video02, crop: v2Crop },
                           };
                         });
                       }}
@@ -641,40 +806,138 @@ export default function LeftPanel({
                     <input
                       type="number"
                       min={2}
-                      value={config.render.customRatioHeight ?? 576}
+                      value={config.render.customRatioHeight ?? 480}
                       onChange={(e) => {
-                        const h = Math.max(2, Number(e.target.value) || 576);
+                        const h = Math.max(2, Number(e.target.value) || 480);
                         onUpdateConfig((prev) => {
-                          const w = Math.max(2, prev.render.customRatioWidth ?? 780);
+                          const w = Math.max(2, prev.render.customRatioWidth ?? 650);
                           const nextRender = {
                             ...prev.render,
                             ...normalizeCustomAspectDimensions(w, h),
                           };
                           const ratio = getAspectRatioValue(nextRender);
+                          const v1Crop = computeCenteredCropForRatio(
+                            prev.video01.sourceWidth,
+                            prev.video01.sourceHeight,
+                            ratio
+                          );
+                          const v2Crop = mirrorCropBetweenSources(
+                            v1Crop,
+                            prev.video01.sourceWidth,
+                            prev.video01.sourceHeight,
+                            prev.video02.sourceWidth,
+                            prev.video02.sourceHeight
+                          );
                           return {
                             ...prev,
                             render: nextRender,
-                            video01: {
-                              ...prev.video01,
-                              crop: computeCenteredCropForRatio(
-                                prev.video01.sourceWidth,
-                                prev.video01.sourceHeight,
-                                ratio
-                              ),
-                            },
-                            video02: {
-                              ...prev.video02,
-                              crop: computeCenteredCropForRatio(
-                                prev.video02.sourceWidth,
-                                prev.video02.sourceHeight,
-                                ratio
-                              ),
-                            },
+                            video01: { ...prev.video01, crop: v1Crop },
+                            video02: { ...prev.video02, crop: v2Crop },
                           };
                         });
                       }}
                       className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
                     />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Header Title, Artist Name & Rotating Star Overlay */}
+            <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Star className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Tiêu đề Bài Hát & Sao Xoay ★</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.header.enabled}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: { ...prev.header, enabled: e.target.checked },
+                    }))
+                  }
+                  className="accent-studio-cyan w-3.5 h-3.5 cursor-pointer"
+                />
+              </div>
+
+              {config.header.enabled && (
+                <div className="space-y-2 pt-1">
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">Tên bài hát</label>
+                    <input
+                      type="text"
+                      value={config.header.songTitle}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, songTitle: e.target.value },
+                        }))
+                      }
+                      placeholder="Nhập tiêu đề bài hát..."
+                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">Nghệ sĩ</label>
+                    <input
+                      type="text"
+                      value={config.header.artistName}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, artistName: e.target.value },
+                        }))
+                      }
+                      placeholder="Tên ca sĩ / tác giả..."
+                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Vị trí Y ({Math.round((config.header.yNormalized ?? 0.08) * 100)}%)
+                      </label>
+                      <input
+                        type="range"
+                        min={0.04}
+                        max={0.22}
+                        step={0.005}
+                        value={config.header.yNormalized ?? 0.08}
+                        onChange={(e) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: { ...prev.header, yNormalized: Number(e.target.value) },
+                          }))
+                        }
+                        className="w-full studio-slider"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Tốc độ ★ ({config.header.starRotationSpeed.toFixed(1)}x)
+                      </label>
+                      <input
+                        type="range"
+                        min={0}
+                        max={3}
+                        step={0.1}
+                        value={config.header.starRotationSpeed}
+                        onChange={(e) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: {
+                              ...prev.header,
+                              showStar: Number(e.target.value) > 0,
+                              starRotationSpeed: Number(e.target.value),
+                            },
+                          }))
+                        }
+                        className="w-full studio-slider"
+                      />
+                    </div>
                   </div>
                 </div>
               )}
@@ -708,7 +971,7 @@ export default function LeftPanel({
               </div>
             </div>
 
-            {/* Atmosphere Presets: Light Slash & Outro (NO rain controls!) */}
+            {/* Atmosphere Presets: Light Slash & Outro */}
             <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
@@ -821,334 +1084,6 @@ export default function LeftPanel({
                   />
                 </div>
               </div>
-            </div>
-          </>
-        )}
-
-        {/* ================= MODE B3: VIDEO 02 UPLOAD & TRIM ================= */}
-        {showStep3View && (
-          <>
-            <div className="rounded-lg bg-studio-surface/75 border border-studio-spotify/40 p-3 space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-8 h-8 rounded-md bg-studio-spotify/15 text-studio-spotify flex items-center justify-center shrink-0">
-                    <Video className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white truncate">
-                      Video 02 (Thanh đang phát)
-                    </div>
-                    <div className="text-[11px] text-slate-400 truncate">
-                      {mediaStatus.video02Loaded
-                        ? `${config.video02.fileName} (${config.video02.sourceWidth}×${config.video02.sourceHeight})`
-                        : 'Đang dùng sóng nhạc #1DB954 mẫu'}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <button
-                id="upload-video02-btn"
-                type="button"
-                onClick={() => v2InputRef.current?.click()}
-                className="w-full h-8 rounded-md bg-studio-spotify hover:bg-[#22d462] text-slate-950 font-bold text-xs transition-colors"
-              >
-                {mediaStatus.video02Loaded ? 'Đổi file Video 02' : 'Tải lên Video 02 (.mp4 / .mov)'}
-              </button>
-
-              <button
-                id="left-v2-crop-viewport-btn"
-                type="button"
-                onClick={() => onOpenCropWorkspace('video02')}
-                className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-spotify/40 text-xs font-medium text-studio-spotify flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Crop className="w-3 h-3" />
-                <span>Chỉnh vùng cắt / Viewport</span>
-              </button>
-            </div>
-
-            {/* Video 02 Trim & Loop Speed */}
-            <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
-              <div className="text-xs font-semibold text-white">
-                Cắt Khoảng Lặp & Tốc Độ Video 02
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">Trim đầu V2 (s)</label>
-                  <input
-                    type="number"
-                    step={0.1}
-                    min={0}
-                    max={Math.max(0, config.video02.trimEnd - 0.2)}
-                    value={config.video02.trimStart}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => {
-                        const nextTrimStart = clamp(
-                          Number(e.target.value),
-                          0,
-                          Math.max(0, prev.video02.trimEnd - 0.2)
-                        );
-                        return {
-                          ...prev,
-                          video02: {
-                            ...prev.video02,
-                            trimStart: nextTrimStart,
-                          },
-                          activeBar: {
-                            ...prev.activeBar,
-                            video2StartTime: clamp(
-                              prev.activeBar.video2StartTime,
-                              nextTrimStart,
-                              prev.video02.trimEnd
-                            ),
-                          },
-                        };
-                      })
-                    }
-                    className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">Trim cuối V2 (s)</label>
-                  <input
-                    type="number"
-                    step={0.1}
-                    min={config.video02.trimStart + 0.2}
-                    max={config.video02.duration}
-                    value={config.video02.trimEnd}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => {
-                        const nextTrimEnd = clamp(
-                          Number(e.target.value),
-                          prev.video02.trimStart + 0.2,
-                          prev.video02.duration
-                        );
-                        return {
-                          ...prev,
-                          video02: {
-                            ...prev.video02,
-                            trimEnd: nextTrimEnd,
-                          },
-                          activeBar: {
-                            ...prev.activeBar,
-                            video2StartTime: clamp(
-                              prev.activeBar.video2StartTime,
-                              prev.video02.trimStart,
-                              nextTrimEnd
-                            ),
-                          },
-                        };
-                      })
-                    }
-                    className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                  <span>Tốc độ nhấp nhô Equalizer</span>
-                  <span className="font-mono text-studio-spotify">{config.video02.speed.toFixed(2)}x</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.5}
-                  max={2.0}
-                  step={0.05}
-                  value={config.video02.speed}
-                  onChange={(e) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      video02: { ...prev.video02, speed: Number(e.target.value) },
-                    }))
-                  }
-                  className="w-full studio-slider"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateConfig((prev) => {
-                    const sw1 = prev.video01.sourceWidth || 1080;
-                    const sh1 = prev.video01.sourceHeight || 1920;
-                    const sw2 = prev.video02.sourceWidth || sw1;
-                    const sh2 = prev.video02.sourceHeight || sh1;
-                    return {
-                      ...prev,
-                      video02: {
-                        ...prev.video02,
-                        crop: {
-                          x: Math.round((prev.video01.crop.x * sw2) / sw1),
-                          y: Math.round((prev.video01.crop.y * sh2) / sh1),
-                          width: Math.round((prev.video01.crop.width * sw2) / sw1),
-                          height: Math.round((prev.video01.crop.height * sh2) / sh1),
-                        },
-                      },
-                    };
-                  })
-                }
-                className="w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs text-studio-cyan flex items-center justify-center gap-1.5"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Đồng bộ lại khung Crop từ Video 01</span>
-              </button>
-            </div>
-          </>
-        )}
-
-        {/* ================= MODE B4: MULTI-LANE LYRICS & TAP-SYNC ================= */}
-        {showStep4View && (
-          <>
-            <div className="flex items-center gap-1.5">
-              <button
-                id="left-open-tapsync-btn"
-                type="button"
-                onClick={onOpenTapSync}
-                className="flex-1 h-8 rounded-md bg-studio-cyan text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-[#2ae3e4] transition-colors"
-              >
-                <Mic2 className="w-3.5 h-3.5" />
-                <span>Tap-Sync Nhịp</span>
-              </button>
-              <button
-                id="add-lyric-segment-btn"
-                type="button"
-                onClick={handleAddSegment}
-                title="Thêm đoạn lời mới"
-                className="h-8 px-2.5 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-medium text-white flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Đoạn</span>
-              </button>
-              <button
-                id="left-add-lane-btn"
-                type="button"
-                onClick={onAddPersistentLane}
-                title="Thêm 1 tầng Depth Lane mới cho Lyrics"
-                className="h-8 px-2 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-medium text-studio-cyan flex items-center gap-1"
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>+Lane</span>
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between gap-1.5">
-              <button
-                type="button"
-                onClick={() => lyricsImportRef.current?.click()}
-                className="flex-1 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 flex items-center justify-center gap-1"
-              >
-                <FileUp className="w-3 h-3" />
-                <span>Import JSON</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportLyricsJson}
-                className="flex-1 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 flex items-center justify-center gap-1"
-              >
-                <FileDown className="w-3 h-3" />
-                <span>Export JSON</span>
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              {config.lyrics.map((seg, idx) => {
-                const isSelected = selectedSegmentIds.includes(seg.id);
-                const isPlayingNow =
-                  currentTime >= seg.startTime && currentTime <= seg.endTime;
-
-                return (
-                  <div
-                    key={seg.id}
-                    onClick={(e) => {
-                      onToggleSelectSegment(seg.id, e.ctrlKey || e.metaKey);
-                      if (!e.ctrlKey && !e.metaKey) {
-                        onSeek(seg.startTime + 0.15);
-                      }
-                    }}
-                    className={`rounded-lg border p-2.5 cursor-pointer transition-all ${
-                      isSelected
-                        ? 'bg-studio-surface border-studio-cyan'
-                        : isPlayingNow
-                          ? 'bg-studio-surface/90 border-studio-crimson/70'
-                          : 'bg-studio-surface/50 border-studio-border hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1 mb-1.5">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-studio-bg text-slate-300">
-                          #{idx + 1}
-                        </span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-studio-cyan/15 text-studio-cyan">
-                          L{(seg.laneIndex ?? 0) + 1}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-300 truncate">
-                          {formatTimecode(seg.startTime)}→{formatTimecode(seg.endTime)}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full border border-white/25 mr-0.5"
-                          style={{ backgroundColor: seg.accentColor }}
-                        />
-                        <button
-                          type="button"
-                          title="Nhân bản xuống Lane mới (Ctrl+D)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDuplicateSegmentById(seg.id);
-                          }}
-                          className="p-1 text-slate-400 hover:text-white"
-                        >
-                          <Copy className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Xóa đoạn này (Giữ nguyên các Lane hiện có)"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteSegment(seg.id);
-                          }}
-                          className="p-1 text-slate-400 hover:text-rose-400"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-0.5">
-                      {seg.lines.map((ln, lIdx) => {
-                        const hasTapped = ln.words.some((w) => w.startTime !== null);
-                        return (
-                          <div
-                            key={ln.id}
-                            className="text-xs font-medium text-slate-100 truncate flex items-center justify-between gap-1"
-                          >
-                            <span className="truncate uppercase font-montserrat text-[11px]">
-                              {ln.text || `(Dòng ${lIdx + 1} trống)`}
-                            </span>
-                            <span
-                              className={`text-[9px] px-1 rounded shrink-0 ${
-                                hasTapped
-                                  ? 'bg-emerald-500/15 text-emerald-300'
-                                  : 'bg-slate-700/60 text-slate-300'
-                              }`}
-                            >
-                              {hasTapped ? 'Tap' : 'Auto'}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {config.lyrics.length === 0 && (
-                <div className="text-center py-8 text-xs text-slate-400 border border-dashed border-studio-border rounded-lg">
-                  Chưa có đoạn Lyrics nào. Bấm <strong>Tap-Sync Nhịp</strong> hoặc <strong>+ Đoạn</strong>.
-                </div>
-              )}
             </div>
           </>
         )}

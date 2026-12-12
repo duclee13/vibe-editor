@@ -110,7 +110,7 @@ async function runSmokeTest(): Promise<void> {
     { stdio: 'inherit' }
   );
 
-  const crop = computeCenteredCropForRatio(1080, 1920, 780 / 576);
+  const crop = computeCenteredCropForRatio(1080, 1920, 65 / 48);
 
   const testConfig: ProjectConfig = {
     version: '1.0.0',
@@ -148,8 +148,8 @@ async function runSmokeTest(): Promise<void> {
       crop,
     },
     activeBar: {
-      aspectRatio: 6.58,
-      yNormalized: 0.23,
+      aspectRatio: (65 / 48) * 5,
+      yNormalized: 0.2,
       activateAt: 0.85,
       blurTransitionDuration: 0.35,
       blurStrength: 26,
@@ -199,7 +199,7 @@ async function runSmokeTest(): Promise<void> {
           ),
         ],
       },
-      // Top lane (laneIndex: 0) — MUST render ON TOP with vivid Luminous Auto-Glow!
+      // Top lane (laneIndex: 0) — Rich Character Spans + Luminous Auto-Glow!
       {
         id: 'seg-top-lane-0',
         startTime: 1.1,
@@ -210,17 +210,24 @@ async function runSmokeTest(): Promise<void> {
         accentColor: '#D93838',
         colorTransitionProgress: 0.6,
         colorTransitionDuration: 0.35,
-        glowIntensity: 0.85,
+        glowIntensity: 0.3,
         glowMode: 'auto',
         fontScale: 1,
         lines: [
-          createDefaultLyricLine(
-            'l1',
-            'Mùa thu mang giấc mơ quay về',
-            1.1,
-            0.8,
-            [1.1, 1.22, 1.34, 1.46, 1.58, 1.7, 1.82]
-          ),
+          {
+            ...createDefaultLyricLine(
+              'l1',
+              'Mùa thu mang giấc mơ quay về',
+              1.1,
+              0.8,
+              [1.1, 1.22, 1.34, 1.46, 1.58, 1.7, 1.82]
+            ),
+            spans: [
+              { text: 'Mùa thu ', bold: true, color: '#FFFFFF', glowAuto: true },
+              { text: 'mang giấc mơ ', bold: true, italic: true, underline: true, color: '#F2B705', glowAuto: true },
+              { text: 'quay về', bold: true, color: '#D93838', glowAuto: false, glowColor: '#FF8080' },
+            ],
+          },
           createDefaultLyricLine(
             'l2',
             'Vẫn nguyên vẹn như hôm nào',
@@ -234,7 +241,7 @@ async function runSmokeTest(): Promise<void> {
     render: {
       resolution: '4k',
       fps: 60,
-      aspectRatioPreset: '780:576',
+      aspectRatioPreset: '65:48',
       entryBezier: [0.16, 1, 0.3, 1],
     },
   };

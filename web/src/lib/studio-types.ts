@@ -1,6 +1,7 @@
 import { ProjectConfig } from '../../../shared/schema';
 
 export type WorkflowStep = 1 | 2 | 3 | 4;
+export type StudioMainTab = 'workspace' | 'settings';
 export type LeftPanelTab = 'media' | 'lyrics' | 'effects';
 export type MobileActivePane = 'timeline' | 'left' | 'inspector';
 export type CropWorkspaceTarget = 'video01' | 'video02' | 'strip';

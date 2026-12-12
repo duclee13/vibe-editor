@@ -4,7 +4,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { upload as uploadToVercelBlob } from '@vercel/blob/client';
 import { FolderOpen, Layers, Sliders } from 'lucide-react';
 import {
+  CustomFontAsset,
   LyricSegment,
+  MUSIC_BAR_ROW_TOP_NORM,
   ProjectConfig,
   computeCenteredCropForRatio,
   computeTimelineLimit,
@@ -13,6 +15,7 @@ import {
   getAspectRatioValue,
   getEffectiveBgmDuration,
   getProgramDuration,
+  mirrorCropBetweenSources,
   normalizeProjectConfig,
   resolveVideo02LoopWindow,
 } from '../../../shared/schema';
@@ -21,14 +24,18 @@ import {
   cloneSegmentAtTime,
   compactLyricLanes,
   deleteLyricLayer,
+  intervalsOverlap,
   reorderLyricLayer,
   resolveNonOverlappingLane,
+  sanitizeAllLyricLaneCollisions,
   trimLyricSegmentLeft,
 } from '../../../shared/timeline-utils';
 import {
   createFallbackPeaks,
   createSyntheticDemoBgmWavBlob,
   extractAudioWaveform,
+  isAcceptedBgmSourceFile,
+  prepareUploadedBgmFile,
 } from '@/lib/audio-utils';
 import {
   MediaSlot,
@@ -36,7 +43,9 @@ import {
   deleteAllProjectMedia,
   deleteProjectMediaSlot,
   listProjectIdsWithMedia,
+  loadProjectCustomFonts,
   loadProjectMedia,
+  saveProjectCustomFont,
   saveProjectMedia,
 } from '@/lib/media-storage';
 import {
@@ -47,8 +56,8 @@ import {
   MobileActivePane,
   SavedProjectRecord,
   SelectedTimelineItem,
+  StudioMainTab,
   TrackVisibilityState,
-  WorkflowStep,
 } from '@/lib/studio-types';
 import {
   createBlankNewProject,
@@ -71,6 +80,74 @@ import BackgroundExportWidget from './BackgroundExportWidget';
 import StartupMediaPicker, { StartupMediaSelection } from './StartupMediaPicker';
 
 const MAX_SERVERLESS_UPLOAD_BYTES = 4 * 1024 * 1024;
+const UNDO_COALESCE_WINDOW_MS = 450;
+const MAX_UNDO_HISTORY = 60;
+
+function computeHistoryEditSignature(
+  prev: ProjectConfig,
+  next: ProjectConfig,
+  nowMs: number
+): { signature: string; coalesceable: boolean } {
+  if (
+    next.lyrics.length !== prev.lyrics.length ||
+    (next.lyricLaneCount ?? 1) !== (prev.lyricLaneCount ?? 1) ||
+    (next.customFonts?.length ?? 0) !== (prev.customFonts?.length ?? 0)
+  ) {
+    return { signature: `discrete-structure-${nowMs}`, coalesceable: false };
+  }
+
+  if (next.projectName !== prev.projectName) {
+    return { signature: 'project-name', coalesceable: true };
+  }
+  if (next.render !== prev.render) {
+    return { signature: 'render-crop', coalesceable: true };
+  }
+  if (next.bgm !== prev.bgm) {
+    return { signature: 'bgm-props', coalesceable: true };
+  }
+  if (next.video01 !== prev.video01) {
+    return { signature: 'video01-props', coalesceable: true };
+  }
+  if (next.video02 !== prev.video02) {
+    return { signature: 'video02-props', coalesceable: true };
+  }
+  if (next.activeBar !== prev.activeBar) {
+    return { signature: 'activebar-props', coalesceable: true };
+  }
+  if (next.header !== prev.header) {
+    return { signature: 'header-props', coalesceable: true };
+  }
+  if (next.atmosphere !== prev.atmosphere) {
+    return { signature: 'atmosphere-props', coalesceable: true };
+  }
+
+  if (next.lyrics !== prev.lyrics) {
+    const changedSegIds: string[] = [];
+    let laneOrOrderChanged = false;
+    for (let i = 0; i < next.lyrics.length; i++) {
+      const a = prev.lyrics[i];
+      const b = next.lyrics[i];
+      if (!a || a.id !== b.id) {
+        laneOrOrderChanged = true;
+        break;
+      }
+      if (a !== b) {
+        changedSegIds.push(b.id);
+        if ((a.laneIndex ?? 0) !== (b.laneIndex ?? 0)) {
+          laneOrOrderChanged = true;
+        }
+      }
+    }
+    if (laneOrOrderChanged || changedSegIds.length > 1) {
+      return { signature: `discrete-lyrics-${nowMs}`, coalesceable: false };
+    }
+    if (changedSegIds.length === 1) {
+      return { signature: `lyric-edit-${changedSegIds[0]}`, coalesceable: true };
+    }
+  }
+
+  return { signature: `edit-${nowMs}`, coalesceable: false };
+}
 
 export default function VibeEditorStudio() {
   const [projects, setProjects] = useState<SavedProjectRecord[]>(() => [
@@ -89,8 +166,7 @@ export default function VibeEditorStudio() {
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(false);
 
   const [config, setConfig] = useState<ProjectConfig>(() => createDefaultProjectConfig());
-  const [activeStep, setActiveStep] = useState<WorkflowStep>(1);
-  const [allControlsMode, setAllControlsMode] = useState<boolean>(false);
+  const [activeMainTab, setActiveMainTab] = useState<StudioMainTab>('workspace');
   const [leftTab, setLeftTab] = useState<LeftPanelTab>('media');
   const [mobilePane, setMobilePane] = useState<MobileActivePane>('timeline');
   const [tabletLeftOpen, setTabletLeftOpen] = useState<boolean>(false);
@@ -120,6 +196,7 @@ export default function VibeEditorStudio() {
   const [waveformPeaks, setWaveformPeaks] = useState<number[]>(() =>
     createFallbackPeaks(220)
   );
+  const [bgmExtractingStatus, setBgmExtractingStatus] = useState<string | null>(null);
   const [spawnOrigins, setSpawnOrigins] = useState<SpawnAnimationOrigin[]>([]);
 
   // Modals & Dedicated Workspaces
@@ -145,6 +222,7 @@ export default function VibeEditorStudio() {
   const bgmFileRef = useRef<File | null>(null);
   const video01FileRef = useRef<File | null>(null);
   const video02FileRef = useRef<File | null>(null);
+  const customFontFilesRef = useRef<Map<string, File>>(new Map());
   const activeObjectUrlsRef = useRef<{
     bgm: string | null;
     video01: string | null;
@@ -153,9 +231,11 @@ export default function VibeEditorStudio() {
   const mediaLoadSeqRef = useRef<number>(0);
 
   // WebAudio GainNode graph for true 0% - 200% BGM preview amplification
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const audioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
-  const gainNodeRef = useRef<GainNode | null>(null);
+  const audioGraphRef = useRef<{
+    ctx: AudioContext | null;
+    source: MediaElementAudioSourceNode | null;
+    gain: GainNode | null;
+  }>({ ctx: null, source: null, gain: null });
 
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
   const video01Ref = useRef<HTMLVideoElement | null>(null);
@@ -165,13 +245,27 @@ export default function VibeEditorStudio() {
   const rafIdRef = useRef<number | null>(null);
   const lastFrameWallMsRef = useRef<number>(0);
 
-  // Batch Clipboard & Undo/Redo stacks
+  // Batch Clipboard & Complete Undo/Redo History Stack
   const clipboardSegmentsRef = useRef<LyricSegment[]>([]);
   const undoStackRef = useRef<ProjectConfig[]>([]);
   const redoStackRef = useRef<ProjectConfig[]>([]);
+  const lastUndoPushMsRef = useRef<number>(0);
+  const lastUndoSignatureRef = useRef<string>('');
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
 
   const programDuration = useMemo(() => getProgramDuration(config), [config]);
   const timelineLimit = useMemo(() => computeTimelineLimit(config), [config]);
+
+  const resetHistoryStacks = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    lastUndoPushMsRef.current = 0;
+    lastUndoSignatureRef.current = '';
+    setHistoryCounts({ undo: 0, redo: 0 });
+  }, []);
 
   const setSlotObjectUrl = useCallback((slot: MediaSlot, nextUrl: string | null) => {
     const prevUrl = activeObjectUrlsRef.current[slot];
@@ -194,10 +288,12 @@ export default function VibeEditorStudio() {
     bgmFileRef.current = null;
     video01FileRef.current = null;
     video02FileRef.current = null;
+    customFontFilesRef.current.clear();
     setSlotObjectUrl('bgm', null);
     setSlotObjectUrl('video01', null);
     setSlotObjectUrl('video02', null);
     setWaveformPeaks(createFallbackPeaks(220));
+    setBgmExtractingStatus(null);
     setMediaStatus({
       bgmLoaded: false,
       video01Loaded: false,
@@ -211,20 +307,19 @@ export default function VibeEditorStudio() {
       revokeAndClearActiveMedia();
       const seq = mediaLoadSeqRef.current;
 
-      const dbMedia = await loadProjectMedia(projectId);
+      const [dbMedia, dbFonts] = await Promise.all([
+        loadProjectMedia(projectId),
+        loadProjectCustomFonts(projectId),
+      ]);
       if (seq !== mediaLoadSeqRef.current) return;
 
       const hasBgm = Boolean(dbMedia.bgm);
       const hasV1 = Boolean(dbMedia.video01);
       const hasV2 = Boolean(dbMedia.video02);
 
-      let nextBgmUrl: string | null = null;
-      let nextV1Url: string | null = null;
-      let nextV2Url: string | null = null;
-
       if (dbMedia.bgm) {
         bgmFileRef.current = dbMedia.bgm;
-        nextBgmUrl = URL.createObjectURL(dbMedia.bgm);
+        const nextBgmUrl = URL.createObjectURL(dbMedia.bgm);
         setSlotObjectUrl('bgm', nextBgmUrl);
         void extractAudioWaveform(dbMedia.bgm, 220).then((res) => {
           if (seq === mediaLoadSeqRef.current) {
@@ -235,14 +330,32 @@ export default function VibeEditorStudio() {
 
       if (dbMedia.video01) {
         video01FileRef.current = dbMedia.video01;
-        nextV1Url = URL.createObjectURL(dbMedia.video01);
+        const nextV1Url = URL.createObjectURL(dbMedia.video01);
         setSlotObjectUrl('video01', nextV1Url);
       }
 
       if (dbMedia.video02) {
         video02FileRef.current = dbMedia.video02;
-        nextV2Url = URL.createObjectURL(dbMedia.video02);
+        const nextV2Url = URL.createObjectURL(dbMedia.video02);
         setSlotObjectUrl('video02', nextV2Url);
+      }
+
+      if (dbFonts.length > 0) {
+        for (const item of dbFonts) {
+          customFontFilesRef.current.set(item.asset.fileName, item.file);
+        }
+        setConfig((prev) => {
+          const existingIds = new Set((prev.customFonts ?? []).map((f) => f.id));
+          const missing = dbFonts
+            .map((f) => f.asset)
+            .filter((a) => !existingIds.has(a.id));
+          if (missing.length === 0) return prev;
+          return {
+            ...prev,
+            customFonts: [...(prev.customFonts ?? []), ...missing],
+          };
+        });
+        setMediaFrameTick((n) => n + 1);
       }
 
       setMediaStatus({
@@ -261,7 +374,7 @@ export default function VibeEditorStudio() {
     [refreshSavedMediaIndex, revokeAndClearActiveMedia, setSlotObjectUrl]
   );
 
-  // Hydrate saved multi-projects, IndexedDB media, viewport media query & background export jobs
+  // Hydrate saved multi-projects, IndexedDB media/fonts, viewport media query & background export jobs
   useEffect(() => {
     const loaded = loadProjectsFromStorage();
     setProjects(loaded.projects);
@@ -270,11 +383,14 @@ export default function VibeEditorStudio() {
     const activeRec =
       loaded.projects.find((p) => p.id === loaded.activeProjectId) ?? loaded.projects[0];
     if (activeRec) {
-      const compacted = compactLyricLanes(activeRec.config.lyrics);
+      const normalized = normalizeProjectConfig(activeRec.config);
+      const sanitized = sanitizeAllLyricLaneCollisions(normalized.lyrics, {
+        compactEmptyLanes: true,
+      });
       const cleanConfig: ProjectConfig = {
-        ...activeRec.config,
-        lyricLaneCount: compacted.laneCount,
-        lyrics: compacted.lyrics,
+        ...normalized,
+        lyricLaneCount: sanitized.laneCount,
+        lyrics: sanitized.lyrics,
       };
       setConfig(cleanConfig);
       if (cleanConfig.lyrics[0]) {
@@ -301,12 +417,14 @@ export default function VibeEditorStudio() {
 
   // Revoke all active ObjectURLs and close WebAudio context on unmount
   useEffect(() => {
+    const urls = activeObjectUrlsRef.current;
+    const graph = audioGraphRef.current;
     return () => {
-      if (activeObjectUrlsRef.current.bgm) URL.revokeObjectURL(activeObjectUrlsRef.current.bgm);
-      if (activeObjectUrlsRef.current.video01) URL.revokeObjectURL(activeObjectUrlsRef.current.video01);
-      if (activeObjectUrlsRef.current.video02) URL.revokeObjectURL(activeObjectUrlsRef.current.video02);
-      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
-        void audioCtxRef.current.close().catch(() => {});
+      if (urls.bgm) URL.revokeObjectURL(urls.bgm);
+      if (urls.video01) URL.revokeObjectURL(urls.video01);
+      if (urls.video02) URL.revokeObjectURL(urls.video02);
+      if (graph.ctx && graph.ctx.state !== 'closed') {
+        void graph.ctx.close().catch(() => {});
       }
     };
   }, []);
@@ -339,14 +457,76 @@ export default function VibeEditorStudio() {
 
   const updateConfig = useCallback(
     (updater: (prev: ProjectConfig) => ProjectConfig) => {
+      let countsAfter: { undo: number; redo: number } | null = null;
+
       setConfig((prev) => {
-        const next = updater(prev);
-        if (next !== prev) {
-          undoStackRef.current = [...undoStackRef.current.slice(-35), prev];
-          redoStackRef.current = [];
+        const rawNext = updater(prev);
+        if (rawNext === prev) return prev;
+
+        let next = rawNext;
+
+        // Guarantee ZERO same-lane overlaps across all lyric operations while preserving intentional empty lanes
+        if (rawNext.lyrics !== prev.lyrics) {
+          const hasAnySameLaneOverlap = rawNext.lyrics.some((seg, i) =>
+            rawNext.lyrics.some(
+              (other, j) =>
+                i < j &&
+                (seg.laneIndex ?? 0) === (other.laneIndex ?? 0) &&
+                intervalsOverlap(seg.startTime, seg.endTime, other.startTime, other.endTime)
+            )
+          );
+          if (hasAnySameLaneOverlap) {
+            const changedIds = new Set(
+              rawNext.lyrics
+                .filter((seg) => {
+                  const old = prev.lyrics.find((p) => p.id === seg.id);
+                  return (
+                    !old ||
+                    old.startTime !== seg.startTime ||
+                    old.endTime !== seg.endTime ||
+                    (old.laneIndex ?? 0) !== (seg.laneIndex ?? 0)
+                  );
+                })
+                .map((s) => s.id)
+            );
+            const sanitized = sanitizeAllLyricLaneCollisions(rawNext.lyrics, {
+              priorityIds: changedIds.size > 0 ? changedIds : undefined,
+              compactEmptyLanes: false,
+              minLaneCount: rawNext.lyricLaneCount,
+            });
+            next = {
+              ...rawNext,
+              lyricLaneCount: sanitized.laneCount,
+              lyrics: sanitized.lyrics,
+            };
+          }
         }
+
+        const nowMs = Date.now();
+        const { signature, coalesceable } = computeHistoryEditSignature(prev, next, nowMs);
+        const shouldCoalesce =
+          coalesceable &&
+          signature === lastUndoSignatureRef.current &&
+          nowMs - lastUndoPushMsRef.current < UNDO_COALESCE_WINDOW_MS &&
+          undoStackRef.current.length > 0;
+
+        if (!shouldCoalesce) {
+          undoStackRef.current = [
+            ...undoStackRef.current.slice(-(MAX_UNDO_HISTORY - 1)),
+            prev,
+          ];
+        }
+        lastUndoSignatureRef.current = signature;
+        lastUndoPushMsRef.current = nowMs;
+        redoStackRef.current = [];
+        countsAfter = { undo: undoStackRef.current.length, redo: 0 };
+
         return next;
       });
+
+      if (countsAfter) {
+        setHistoryCounts(countsAfter);
+      }
     },
     []
   );
@@ -354,18 +534,30 @@ export default function VibeEditorStudio() {
   const handleUndo = useCallback(() => {
     const prevSnap = undoStackRef.current.pop();
     if (!prevSnap) return;
+    lastUndoSignatureRef.current = '';
+    lastUndoPushMsRef.current = 0;
     setConfig((curr) => {
       redoStackRef.current.push(curr);
       return prevSnap;
+    });
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
     });
   }, []);
 
   const handleRedo = useCallback(() => {
     const nextSnap = redoStackRef.current.pop();
     if (!nextSnap) return;
+    lastUndoSignatureRef.current = '';
+    lastUndoPushMsRef.current = 0;
     setConfig((curr) => {
       undoStackRef.current.push(curr);
       return nextSnap;
+    });
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
     });
   }, []);
 
@@ -378,17 +570,18 @@ export default function VibeEditorStudio() {
     if (!AudioCtx) return;
 
     try {
-      if (!audioCtxRef.current) {
-        audioCtxRef.current = new AudioCtx();
+      const graph = audioGraphRef.current;
+      if (!graph.ctx) {
+        graph.ctx = new AudioCtx();
       }
-      if (audioCtxRef.current.state === 'suspended') {
-        void audioCtxRef.current.resume().catch(() => {});
+      if (graph.ctx.state === 'suspended') {
+        void graph.ctx.resume().catch(() => {});
       }
-      if (!audioSourceRef.current && audioCtxRef.current) {
-        audioSourceRef.current = audioCtxRef.current.createMediaElementSource(audio);
-        gainNodeRef.current = audioCtxRef.current.createGain();
-        audioSourceRef.current.connect(gainNodeRef.current);
-        gainNodeRef.current.connect(audioCtxRef.current.destination);
+      if (!graph.source && graph.ctx) {
+        graph.source = graph.ctx.createMediaElementSource(audio);
+        graph.gain = graph.ctx.createGain();
+        graph.source.connect(graph.gain);
+        graph.gain.connect(graph.ctx.destination);
         audio.volume = 1;
       }
     } catch {
@@ -401,8 +594,9 @@ export default function VibeEditorStudio() {
       const audio = bgmAudioRef.current;
       if (!audio) return;
       const targetGain = isPreviewMuted ? 0 : clamp(config.bgm.volume * fadeGain, 0, 3);
-      if (gainNodeRef.current && audioCtxRef.current) {
-        gainNodeRef.current.gain.value = targetGain;
+      const graph = audioGraphRef.current;
+      if (graph.gain && graph.ctx) {
+        graph.gain.gain.value = targetGain;
         audio.muted = isPreviewMuted;
         audio.volume = 1;
       } else {
@@ -575,6 +769,32 @@ export default function VibeEditorStudio() {
     video02Ref.current?.pause();
   }, []);
 
+  const openCropSettings = useCallback(
+    (target: CropWorkspaceTarget = 'video01') => {
+      pausePlayback();
+      setCropWorkspaceTarget(target);
+      setActiveMainTab('settings');
+    },
+    [pausePlayback]
+  );
+
+  const closeCropSettings = useCallback(() => {
+    pausePlayback();
+    setCropWorkspaceTarget(null);
+    setActiveMainTab('workspace');
+  }, [pausePlayback]);
+
+  const handleMainTabChange = useCallback(
+    (tab: StudioMainTab) => {
+      if (tab === 'settings') {
+        openCropSettings('video01');
+      } else {
+        closeCropSettings();
+      }
+    },
+    [closeCropSettings, openCropSettings]
+  );
+
   const togglePlay = useCallback(() => {
     if (isPlaying) {
       pausePlayback();
@@ -698,7 +918,6 @@ export default function VibeEditorStudio() {
     const delSet = new Set(selectedSegmentIds);
     updateConfig((prev) => {
       const remaining = prev.lyrics.filter((s) => !delSet.has(s.id));
-      // Auto-Delete Empty Layers cleanly, keeping at least 1 base L1 layer!
       const compacted = compactLyricLanes(remaining);
       return {
         ...prev,
@@ -729,7 +948,6 @@ export default function VibeEditorStudio() {
     const groupSpan = Math.max(0.3, maxEnd - minStart);
     const limit = computeTimelineLimit(config);
 
-    // Anchor group start at playheadTime; if playheadTime + groupSpan > timelineLimit, anchor end at playheadTime!
     const anchorStart =
       currentTime + groupSpan > limit
         ? Math.max(0, currentTime - groupSpan)
@@ -776,11 +994,14 @@ export default function VibeEditorStudio() {
         placed.push(cloneSegmentAtTime(src, newIds[idx], nextStart, resolved.laneIndex));
       });
 
-      const compacted = compactLyricLanes(placed);
+      const sanitized = sanitizeAllLyricLaneCollisions(placed, {
+        priorityIds: new Set(newIds),
+        compactEmptyLanes: true,
+      });
       return {
         ...prev,
-        lyricLaneCount: compacted.laneCount,
-        lyrics: compacted.lyrics,
+        lyricLaneCount: sanitized.laneCount,
+        lyrics: sanitized.lyrics,
       };
     });
 
@@ -831,11 +1052,14 @@ export default function VibeEditorStudio() {
           placed.push(cloneSegmentAtTime(src, newIds[idx], src.startTime, resolved.laneIndex));
         });
 
-        const compacted = compactLyricLanes(placed);
+        const sanitized = sanitizeAllLyricLaneCollisions(placed, {
+          priorityIds: new Set(newIds),
+          compactEmptyLanes: true,
+        });
         return {
           ...prev,
-          lyricLaneCount: compacted.laneCount,
-          lyrics: compacted.lyrics,
+          lyricLaneCount: sanitized.laneCount,
+          lyrics: sanitized.lyrics,
         };
       });
 
@@ -952,12 +1176,20 @@ export default function VibeEditorStudio() {
       })),
     };
 
-    updateConfig((prev) => ({
-      ...prev,
-      lyrics: prev.lyrics.flatMap((s) =>
+    updateConfig((prev) => {
+      const replaced = prev.lyrics.flatMap((s) =>
         s.id === targetSeg.id ? [leftSeg, rightSeg] : [s]
-      ),
-    }));
+      );
+      const sanitized = sanitizeAllLyricLaneCollisions(replaced, {
+        priorityIds: new Set([rightId]),
+        compactEmptyLanes: true,
+      });
+      return {
+        ...prev,
+        lyricLaneCount: sanitized.laneCount,
+        lyrics: sanitized.lyrics,
+      };
+    });
     setSelectedSegmentIds([rightId]);
     setSelectedItem({ kind: 'lyric', segmentId: rightId });
   }, [config.lyrics, currentTime, selectedItem, updateConfig]);
@@ -965,14 +1197,21 @@ export default function VibeEditorStudio() {
   const handleTrimLeftAtPlayhead = useCallback(() => {
     const t = Number(currentTime.toFixed(2));
     if (selectedItem.kind === 'lyric') {
-      updateConfig((prev) => ({
-        ...prev,
-        lyrics: prev.lyrics.map((s) =>
-          s.id === selectedItem.segmentId && t < s.endTime - 0.25
-            ? trimLyricSegmentLeft(s, t)
-            : s
-        ),
-      }));
+      const targetId = selectedItem.segmentId;
+      updateConfig((prev) => {
+        const updated = prev.lyrics.map((s) =>
+          s.id === targetId && t < s.endTime - 0.25 ? trimLyricSegmentLeft(s, t) : s
+        );
+        const sanitized = sanitizeAllLyricLaneCollisions(updated, {
+          priorityIds: new Set([targetId]),
+          compactEmptyLanes: true,
+        });
+        return {
+          ...prev,
+          lyricLaneCount: sanitized.laneCount,
+          lyrics: sanitized.lyrics,
+        };
+      });
     } else if (selectedItem.kind === 'video02') {
       updateConfig((prev) => ({
         ...prev,
@@ -1009,14 +1248,21 @@ export default function VibeEditorStudio() {
   const handleTrimRightAtPlayhead = useCallback(() => {
     const t = Number(currentTime.toFixed(2));
     if (selectedItem.kind === 'lyric') {
-      updateConfig((prev) => ({
-        ...prev,
-        lyrics: prev.lyrics.map((s) =>
-          s.id === selectedItem.segmentId && t > s.startTime + 0.25
-            ? { ...s, endTime: t }
-            : s
-        ),
-      }));
+      const targetId = selectedItem.segmentId;
+      updateConfig((prev) => {
+        const updated = prev.lyrics.map((s) =>
+          s.id === targetId && t > s.startTime + 0.25 ? { ...s, endTime: t } : s
+        );
+        const sanitized = sanitizeAllLyricLaneCollisions(updated, {
+          priorityIds: new Set([targetId]),
+          compactEmptyLanes: true,
+        });
+        return {
+          ...prev,
+          lyricLaneCount: sanitized.laneCount,
+          lyrics: sanitized.lyrics,
+        };
+      });
     } else if (selectedItem.kind === 'video01') {
       updateConfig((prev) => {
         const nextEnd = clamp(
@@ -1045,14 +1291,13 @@ export default function VibeEditorStudio() {
   }, [currentTime, selectedItem, updateConfig]);
 
   // ================= FULL KEYBOARD SHORTCUTS =================
-  // Ignore ONLY when focus is inside <input>, <textarea>, or contentEditable (and <select> for F)!
+  // Ignore when focus is inside <input>, <textarea>, or RichTextEditor contentEditable!
   useEffect(() => {
     if (
       showStartupPicker ||
       isTapSyncOpen ||
       isExportOpen ||
-      isProjectDrawerOpen ||
-      cropWorkspaceTarget !== null
+      isProjectDrawerOpen
     ) {
       return;
     }
@@ -1066,6 +1311,31 @@ export default function VibeEditorStudio() {
 
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
+
+      // Inside Crop/Settings view: support Space/Arrow playback scrubbing & Escape to return to Workspace
+      if (cropWorkspaceTarget !== null) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeCropSettings();
+          return;
+        }
+        if (e.code === 'Space') {
+          e.preventDefault();
+          togglePlay();
+          return;
+        }
+        if (e.code === 'ArrowLeft') {
+          e.preventDefault();
+          stepFrame(e.shiftKey ? -10 : -1);
+          return;
+        }
+        if (e.code === 'ArrowRight') {
+          e.preventDefault();
+          stepFrame(e.shiftKey ? 10 : 1);
+          return;
+        }
+        return;
+      }
 
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -1157,20 +1427,6 @@ export default function VibeEditorStudio() {
         return;
       }
 
-      if (activeStep === 2 && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
-        e.preventDefault();
-        const delta = e.code === 'ArrowUp' ? -0.002 : 0.002;
-        updateConfig((prev) => ({
-          ...prev,
-          activeBar: {
-            ...prev.activeBar,
-            yNormalized: Number(
-              clamp(prev.activeBar.yNormalized + delta, 0, 0.85).toFixed(4)
-            ),
-          },
-        }));
-        return;
-      }
       if (!mod && key === 'q') {
         e.preventDefault();
         handleTrimLeftAtPlayhead();
@@ -1190,7 +1446,7 @@ export default function VibeEditorStudio() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
-    activeStep,
+    closeCropSettings,
     cropWorkspaceTarget,
     handleClearSelection,
     handleCopySelected,
@@ -1211,7 +1467,6 @@ export default function VibeEditorStudio() {
     showStartupPicker,
     stepFrame,
     togglePlay,
-    updateConfig,
   ]);
 
   // ================= MULTI-PROJECT & STARTUP MEDIA PICKER ACTIONS =================
@@ -1220,6 +1475,8 @@ export default function VibeEditorStudio() {
     revokeAndClearActiveMedia();
     setIsFullscreen(false);
     setIsProjectDrawerOpen(false);
+    setCropWorkspaceTarget(null);
+    setActiveMainTab('workspace');
     setStartupPickerMode('new-project');
     setShowStartupPicker(true);
   }, [pausePlayback, revokeAndClearActiveMedia]);
@@ -1229,7 +1486,6 @@ export default function VibeEditorStudio() {
       pausePlayback();
       mediaLoadSeqRef.current += 1;
 
-      // Store raw Files for seamless background 1-click export
       bgmFileRef.current = selection.bgmFile;
       video01FileRef.current = selection.video01File;
       const effectiveV2File =
@@ -1249,21 +1505,30 @@ export default function VibeEditorStudio() {
       );
 
       const applyMediaToConfig = (base: ProjectConfig): ProjectConfig => {
-        const ratio = getAspectRatioValue(base.render);
+        const nextRender = {
+          ...base.render,
+          aspectRatioPreset: '65:48' as const,
+        };
+        const ratio = getAspectRatioValue(nextRender);
         const v1Crop = computeCenteredCropForRatio(
           selection.video01Width,
           selection.video01Height,
           ratio
         );
-        const v2Width = effectiveV2File ? selection.video02Width : base.video02.sourceWidth;
-        const v2Height = effectiveV2File ? selection.video02Height : base.video02.sourceHeight;
-        const v2Crop = effectiveV2File
-          ? computeCenteredCropForRatio(v2Width, v2Height, ratio)
-          : base.video02.crop;
+        const v2Width = effectiveV2File ? selection.video02Width : selection.video01Width;
+        const v2Height = effectiveV2File ? selection.video02Height : selection.video01Height;
+        const v2Crop = mirrorCropBetweenSources(
+          v1Crop,
+          selection.video01Width,
+          selection.video01Height,
+          v2Width,
+          v2Height
+        );
 
         return {
           ...base,
           projectName: selection.projectName || base.projectName,
+          render: nextRender,
           bgm: {
             ...base.bgm,
             fileName: selection.bgmFile.name,
@@ -1292,9 +1557,15 @@ export default function VibeEditorStudio() {
                 trimEnd: selection.video02Duration,
                 crop: v2Crop,
               }
-            : base.video02,
+            : {
+                ...base.video02,
+                sourceWidth: v2Width,
+                sourceHeight: v2Height,
+                crop: v2Crop,
+              },
           activeBar: {
             ...base.activeBar,
+            yNormalized: MUSIC_BAR_ROW_TOP_NORM,
             video2StartTime: 0,
             alignmentConfirmed: false,
           },
@@ -1356,15 +1627,15 @@ export default function VibeEditorStudio() {
         isSyntheticDemo: false,
       });
       setHadSavedProjects(true);
-      undoStackRef.current = [];
-      redoStackRef.current = [];
+      resetHistoryStacks();
       setCurrentTime(0);
-      setActiveStep(1);
-      setAllControlsMode(false);
       setTrackVisibility({ video02: true, video01: true, bgm: true });
       setShowStartupPicker(false);
 
-      // Fit the newly expanded timeline (+30s headroom) into viewport once rendered
+      // Auto-Flow: Open the 65:48 Crop / Viewport alignment step first right after media selection!
+      setActiveMainTab('settings');
+      setCropWorkspaceTarget('video01');
+
       window.setTimeout(() => {
         fitZoomHandlerRef.current?.();
       }, 120);
@@ -1374,6 +1645,7 @@ export default function VibeEditorStudio() {
       pausePlayback,
       projects,
       refreshSavedMediaIndex,
+      resetHistoryStacks,
       setSlotObjectUrl,
       startupPickerMode,
     ]
@@ -1401,16 +1673,26 @@ export default function VibeEditorStudio() {
       const target = projects.find((p) => p.id === projectId);
       if (!target) return;
       pausePlayback();
+      const normalized = normalizeProjectConfig(target.config);
+      const sanitized = sanitizeAllLyricLaneCollisions(normalized.lyrics, {
+        compactEmptyLanes: true,
+      });
+      const cleanCfg: ProjectConfig = {
+        ...normalized,
+        lyricLaneCount: sanitized.laneCount,
+        lyrics: sanitized.lyrics,
+      };
       setActiveProjectId(target.id);
-      setConfig(target.config);
+      setConfig(cleanCfg);
       saveProjectsToStorage(projects, target.id);
-      undoStackRef.current = [];
-      redoStackRef.current = [];
+      resetHistoryStacks();
       setCurrentTime(0);
+      setCropWorkspaceTarget(null);
+      setActiveMainTab('workspace');
       setSelectedLayerIndex(null);
-      if (target.config.lyrics[0]) {
-        setSelectedItem({ kind: 'lyric', segmentId: target.config.lyrics[0].id });
-        setSelectedSegmentIds([target.config.lyrics[0].id]);
+      if (cleanCfg.lyrics[0]) {
+        setSelectedItem({ kind: 'lyric', segmentId: cleanCfg.lyrics[0].id });
+        setSelectedSegmentIds([cleanCfg.lyrics[0].id]);
       } else {
         setSelectedItem({ kind: 'none' });
         setSelectedSegmentIds([]);
@@ -1418,7 +1700,7 @@ export default function VibeEditorStudio() {
       setShowStartupPicker(false);
       void restoreProjectMediaFromDb(target.id);
     },
-    [pausePlayback, projects, restoreProjectMediaFromDb]
+    [pausePlayback, projects, resetHistoryStacks, restoreProjectMediaFromDb]
   );
 
   const handleRenameProject = useCallback(
@@ -1437,10 +1719,10 @@ export default function VibeEditorStudio() {
         return next;
       });
       if (projectId === activeProjectId) {
-        setConfig((prev) => ({ ...prev, projectName: nextName }));
+        updateConfig((prev) => ({ ...prev, projectName: nextName }));
       }
     },
-    [activeProjectId]
+    [activeProjectId, updateConfig]
   );
 
   const handleDuplicateProject = useCallback(
@@ -1452,13 +1734,14 @@ export default function VibeEditorStudio() {
       setProjects(next);
       setActiveProjectId(dup.id);
       setConfig(dup.config);
+      resetHistoryStacks();
       saveProjectsToStorage(next, dup.id);
       void (async () => {
         await copyProjectMedia(projectId, dup.id);
         await restoreProjectMediaFromDb(dup.id);
       })();
     },
-    [projects, restoreProjectMediaFromDb]
+    [projects, resetHistoryStacks, restoreProjectMediaFromDb]
   );
 
   const handleDeleteProject = useCallback(
@@ -1472,13 +1755,58 @@ export default function VibeEditorStudio() {
         const fallback = remaining[0];
         setActiveProjectId(fallback.id);
         setConfig(fallback.config);
+        resetHistoryStacks();
         saveProjectsToStorage(remaining, fallback.id);
         void restoreProjectMediaFromDb(fallback.id);
       } else {
         saveProjectsToStorage(remaining, activeProjectId);
       }
     },
-    [activeProjectId, projects, refreshSavedMediaIndex, restoreProjectMediaFromDb]
+    [activeProjectId, projects, refreshSavedMediaIndex, resetHistoryStacks, restoreProjectMediaFromDb]
+  );
+
+  // ================= CUSTOM FONT UPLOAD (.TTF / .OTF) =================
+  const handleUploadCustomFont = useCallback(
+    async (file: File): Promise<string | null> => {
+      const extMatch = file.name.toLowerCase().match(/\.(ttf|otf)$/);
+      if (!extMatch) {
+        alert('Vui lòng chọn tệp phông chữ định dạng .ttf hoặc .otf.');
+        return null;
+      }
+      const format = extMatch[1] as 'ttf' | 'otf';
+      const rawDisplayName = file.name
+        .replace(/\.(ttf|otf)$/i, '')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const displayName = rawDisplayName || 'Custom Font';
+      const id = `font-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const family = `VibeFont_${id.replace(/[^a-z0-9]/gi, '_')}`;
+      const fileName = `${id}.${format}`;
+
+      const asset: CustomFontAsset = {
+        id,
+        family,
+        displayName,
+        fileName,
+        format,
+      };
+
+      const normalizedFile = new File([file], fileName, {
+        type: format === 'otf' ? 'font/otf' : 'font/ttf',
+      });
+
+      await saveProjectCustomFont(activeProjectId, asset, normalizedFile);
+      customFontFilesRef.current.set(fileName, normalizedFile);
+
+      updateConfig((prev) => ({
+        ...prev,
+        customFonts: [...(prev.customFonts ?? []), asset],
+      }));
+      setMediaFrameTick((n) => n + 1);
+      return asset.family;
+    },
+    [activeProjectId, updateConfig]
   );
 
   // ================= 1-CLICK BACKGROUND AUTO-UPLOAD EXPORT ENGINE =================
@@ -1551,7 +1879,7 @@ export default function VibeEditorStudio() {
             stepDetail:
               data.run.status === 'in_progress'
                 ? 'Đang xuất video chất lượng cao...'
-                : 'Đang xếp hàng xử lý...',
+                : 'Đang xếp hàng xử lý video...',
             runHtmlUrl: data.run.htmlUrl,
             releaseAssets: data.releaseAssets ?? j.releaseAssets,
           };
@@ -1585,6 +1913,7 @@ export default function VibeEditorStudio() {
       const v1File = video01FileRef.current;
       const v2File = video02FileRef.current;
       const bgmFile = bgmFileRef.current;
+      const fontAssets = projectSnapshot.customFonts ?? [];
 
       // Normalize canonical filenames in project.json so Release assets & render-4k.yml match 100%
       projectSnapshot.video01.fileName = 'video01.mp4';
@@ -1617,7 +1946,7 @@ export default function VibeEditorStudio() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              action: hasAllManualUrls ? 'one-click' : 'create-release',
+              action: hasAllManualUrls && fontAssets.length === 0 ? 'one-click' : 'create-release',
               project: projectSnapshot,
               video01Url: urls.video01Url,
               video02Url: urls.video02Url,
@@ -1655,7 +1984,32 @@ export default function VibeEditorStudio() {
           const jobTag = relJson.jobTag;
           const releaseId = relJson.releaseId;
 
-          if (hasAllManualUrls) {
+          // Upload any project custom fonts (.ttf / .otf) to the Release so 4K Skia loads them identically
+          if (releaseId && fontAssets.length > 0) {
+            for (const fontAsset of fontAssets) {
+              const fontFile = customFontFilesRef.current.get(fontAsset.fileName);
+              if (fontFile && fontFile.size <= MAX_SERVERLESS_UPLOAD_BYTES) {
+                try {
+                  await fetch(
+                    `/api/github/upload-asset?releaseId=${encodeURIComponent(
+                      String(releaseId)
+                    )}&fileName=${encodeURIComponent(fontAsset.fileName)}`,
+                    {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': fontFile.type || 'application/octet-stream',
+                      },
+                      body: fontFile,
+                    }
+                  );
+                } catch {
+                  // non-fatal fallback if font upload fails
+                }
+              }
+            }
+          }
+
+          if (hasAllManualUrls && fontAssets.length === 0) {
             setExportJobs((prev) =>
               prev.map((j) =>
                 j.id === localJobId
@@ -1741,7 +2095,6 @@ export default function VibeEditorStudio() {
               continue;
             }
 
-            // Deduplicate if Video 02 reuses the exact same File instance as Video 01
             if (item.slot === 'video02' && v1File && item.file === v1File) {
               if (resolvedUrls.video01Url) {
                 resolvedUrls.video02Url = resolvedUrls.video01Url;
@@ -2055,34 +2408,56 @@ export default function VibeEditorStudio() {
     [exportJobs, pollSingleExportJob]
   );
 
-  // ================= MEDIA UPLOADS =================
+  // ================= MEDIA UPLOADS (BGM ACCEPTS .MP4/.MOV/.WEBM -> AUTO-EXTRACTS .MP3) =================
   const handleUploadBgm = async (file: File) => {
+    if (!isAcceptedBgmSourceFile(file)) {
+      alert('Vui lòng chọn tệp âm thanh hoặc video (.mp3, .wav, .m4a, .mp4).');
+      return;
+    }
+
     pausePlayback();
-    bgmFileRef.current = file;
-    const nextUrl = URL.createObjectURL(file);
-    setSlotObjectUrl('bgm', nextUrl);
+    setBgmExtractingStatus('Đang xử lý âm thanh...');
 
-    void saveProjectMedia(activeProjectId, 'bgm', file, file.name).then(() =>
-      refreshSavedMediaIndex()
-    );
+    try {
+      const prepared = await prepareUploadedBgmFile(file, {
+        barCount: 220,
+        onStatus: setBgmExtractingStatus,
+      });
 
-    const decoded = await extractAudioWaveform(file, 220);
-    setWaveformPeaks(decoded.peaks);
-    const dur = Number(Math.max(1, decoded.duration).toFixed(2));
+      bgmFileRef.current = prepared.audioFile;
+      const nextUrl = URL.createObjectURL(prepared.audioFile);
+      setSlotObjectUrl('bgm', nextUrl);
+      setWaveformPeaks(prepared.peaks);
 
-    updateConfig((prev) => ({
-      ...prev,
-      bgm: {
-        ...prev.bgm,
-        fileName: file.name,
-        duration: dur,
-        trimStart: 0,
-        trimEnd: dur,
-      },
-    }));
-    setMediaStatus((s) => ({ ...s, bgmLoaded: true, isSyntheticDemo: false }));
-    handleSelectItem({ kind: 'bgm' });
-    setCurrentTime(0);
+      void saveProjectMedia(
+        activeProjectId,
+        'bgm',
+        prepared.audioFile,
+        prepared.audioFile.name
+      ).then(() => refreshSavedMediaIndex());
+
+      updateConfig((prev) => ({
+        ...prev,
+        bgm: {
+          ...prev.bgm,
+          fileName: prepared.audioFile.name,
+          duration: prepared.duration,
+          trimStart: 0,
+          trimEnd: prepared.duration,
+        },
+      }));
+      setMediaStatus((s) => ({ ...s, bgmLoaded: true, isSyntheticDemo: false }));
+      handleSelectItem({ kind: 'bgm' });
+      setCurrentTime(0);
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Không thể đọc hoặc tách âm thanh từ tệp này.'
+      );
+    } finally {
+      setBgmExtractingStatus(null);
+    }
   };
 
   const handleUploadVideo01 = (file: File) => {
@@ -2108,6 +2483,7 @@ export default function VibeEditorStudio() {
         const centered = computeCenteredCropForRatio(vw, vh, ratio);
         const v2Sw = prev.video02.sourceWidth || vw;
         const v2Sh = prev.video02.sourceHeight || vh;
+        const mirroredV2 = mirrorCropBetweenSources(centered, vw, vh, v2Sw, v2Sh);
         return {
           ...prev,
           video01: {
@@ -2122,14 +2498,13 @@ export default function VibeEditorStudio() {
           },
           video02: {
             ...prev.video02,
-            crop: {
-              x: Math.round((centered.x * v2Sw) / vw),
-              y: Math.round((centered.y * v2Sh) / vh),
-              width: Math.round((centered.width * v2Sw) / vw),
-              height: Math.round((centered.height * v2Sh) / vh),
-            },
+            crop: mirroredV2,
           },
-          activeBar: { ...prev.activeBar, alignmentConfirmed: false },
+          activeBar: {
+            ...prev.activeBar,
+            yNormalized: MUSIC_BAR_ROW_TOP_NORM,
+            alignmentConfirmed: false,
+          },
         };
       });
       setMediaStatus((s) => ({ ...s, video01Loaded: true, isSyntheticDemo: false }));
@@ -2158,6 +2533,13 @@ export default function VibeEditorStudio() {
       updateConfig((prev) => {
         const sw1 = prev.video01.sourceWidth || vw;
         const sh1 = prev.video01.sourceHeight || vh;
+        const mirroredV2 = mirrorCropBetweenSources(
+          prev.video01.crop,
+          sw1,
+          sh1,
+          vw,
+          vh
+        );
         return {
           ...prev,
           video02: {
@@ -2168,15 +2550,11 @@ export default function VibeEditorStudio() {
             duration: dur,
             trimStart: 0,
             trimEnd: dur,
-            crop: {
-              x: Math.round((prev.video01.crop.x * vw) / sw1),
-              y: Math.round((prev.video01.crop.y * vh) / sh1),
-              width: Math.round((prev.video01.crop.width * vw) / sw1),
-              height: Math.round((prev.video01.crop.height * vh) / sh1),
-            },
+            crop: mirroredV2,
           },
           activeBar: {
             ...prev.activeBar,
+            yNormalized: MUSIC_BAR_ROW_TOP_NORM,
             video2StartTime: 0,
             alignmentConfirmed: false,
           },
@@ -2187,25 +2565,6 @@ export default function VibeEditorStudio() {
     };
   };
 
-  const handleStepChange = useCallback(
-    (step: WorkflowStep) => {
-      setAllControlsMode(false);
-      setActiveStep(step);
-      if (step === 2 || step === 3) {
-        pausePlayback();
-        seekTo(config.activeBar.activateAt);
-      }
-      if (step === 4) {
-        setLeftTab('lyrics');
-        setTrackVisibility({ video02: false, video01: false, bgm: false });
-      } else if (step === 1) {
-        setLeftTab('media');
-        setTrackVisibility({ video02: true, video01: true, bgm: true });
-      }
-    },
-    [config.activeBar.activateAt, pausePlayback, seekTo]
-  );
-
   const handleLoadSyntheticDemo = async () => {
     pausePlayback();
     revokeAndClearActiveMedia();
@@ -2214,6 +2573,7 @@ export default function VibeEditorStudio() {
       config.projectName || 'Cơn Mưa Ngang Qua - Vibe Cut'
     );
     setConfig(defaultCfg);
+    resetHistoryStacks();
 
     const wavBlob = createSyntheticDemoBgmWavBlob(18);
     const nextBgmUrl = URL.createObjectURL(wavBlob);
@@ -2227,12 +2587,14 @@ export default function VibeEditorStudio() {
       video02Loaded: false,
       isSyntheticDemo: true,
     });
+    setCropWorkspaceTarget(null);
+    setActiveMainTab('workspace');
+    setLeftTab('lyrics');
     setCurrentTime(7.2);
     if (defaultCfg.lyrics[0]) {
       setSelectedSegmentIds([defaultCfg.lyrics[0].id]);
       setSelectedItem({ kind: 'lyric', segmentId: defaultCfg.lyrics[0].id });
     }
-    handleStepChange(4);
   };
 
   const handleDownloadProjectJson = () => {
@@ -2254,8 +2616,14 @@ export default function VibeEditorStudio() {
       if (parsed && parsed.version === '1.0.0') {
         pausePlayback();
         const norm = normalizeProjectConfig(parsed);
-        const compacted = compactLyricLanes(norm.lyrics);
-        setConfig({ ...norm, lyricLaneCount: compacted.laneCount, lyrics: compacted.lyrics });
+        const sanitized = sanitizeAllLyricLaneCollisions(norm.lyrics, {
+          compactEmptyLanes: true,
+        });
+        updateConfig(() => ({
+          ...norm,
+          lyricLaneCount: sanitized.laneCount,
+          lyrics: sanitized.lyrics,
+        }));
         setCurrentTime(0);
       } else {
         alert('File project.json không đúng chuẩn version 1.0.0.');
@@ -2284,20 +2652,16 @@ export default function VibeEditorStudio() {
   const leftPanelEl = (
     <LeftPanel
       config={config}
-      activeStep={activeStep}
-      allControlsMode={allControlsMode}
       activeTab={leftTab}
       onTabChange={setLeftTab}
       mediaStatus={mediaStatus}
+      bgmExtractingStatus={bgmExtractingStatus}
       selectedItem={selectedItem}
       selectedSegmentIds={selectedSegmentIds}
       currentTime={currentTime}
       onSelectItem={handleSelectItem}
       onToggleSelectSegment={handleToggleSelectSegment}
-      onOpenCropWorkspace={(target) => {
-        pausePlayback();
-        setCropWorkspaceTarget(target);
-      }}
+      onOpenCropWorkspace={(target) => openCropSettings(target)}
       onSeek={seekTo}
       onUploadBgm={(f) => void handleUploadBgm(f)}
       onUploadVideo01={handleUploadVideo01}
@@ -2316,22 +2680,17 @@ export default function VibeEditorStudio() {
   const rightInspectorEl = (
     <RightInspector
       config={config}
-      activeStep={activeStep}
-      allControlsMode={allControlsMode}
       selectedItem={selectedItem}
       selectedSegmentIds={selectedSegmentIds}
       currentTime={currentTime}
-      onOpenCropWorkspace={(target) => {
-        pausePlayback();
-        setCropWorkspaceTarget(target);
-      }}
+      onOpenCropWorkspace={(target) => openCropSettings(target)}
       onDeleteSelected={handleDeleteSelected}
-      onStepChange={handleStepChange}
       onSelectItem={handleSelectItem}
       onOpenTapSync={() => {
         pausePlayback();
         setIsTapSyncOpen(true);
       }}
+      onUploadCustomFont={handleUploadCustomFont}
       onUpdateConfig={updateConfig}
     />
   );
@@ -2405,24 +2764,17 @@ export default function VibeEditorStudio() {
         className="hidden"
       />
 
-      {/* 1. Top Studio Navigation Bar */}
+      {/* 1. Top Studio Navigation Bar (Undo/Redo + Workspace | Cài đặt) */}
       <TopBar
         config={config}
         projectCount={projects.length}
         activeExportCount={activeExportCount}
-        activeStep={activeStep}
-        allControlsMode={allControlsMode}
-        mediaStatus={mediaStatus}
-        onToggleAllControlsMode={() => {
-          setAllControlsMode((prev) => {
-            const next = !prev;
-            if (next) {
-              setTrackVisibility({ video02: true, video01: true, bgm: true });
-            }
-            return next;
-          });
-        }}
-        onStepChange={handleStepChange}
+        activeMainTab={activeMainTab}
+        canUndo={historyCounts.undo > 0}
+        canRedo={historyCounts.redo > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onMainTabChange={handleMainTabChange}
         onProjectNameChange={(projectName) =>
           updateConfig((prev) => ({ ...prev, projectName }))
         }
@@ -2468,8 +2820,6 @@ export default function VibeEditorStudio() {
         <div className="shrink-0 md:flex-1 md:min-w-0 md:h-full flex flex-col overflow-hidden">
           <CenterPlayer
             config={config}
-            activeStep={activeStep}
-            allControlsMode={allControlsMode}
             currentTime={currentTime}
             programDuration={programDuration}
             isPlaying={isPlaying}
@@ -2485,11 +2835,7 @@ export default function VibeEditorStudio() {
             onToggleMute={() => setIsPreviewMuted((v) => !v)}
             onSeek={seekTo}
             onStepFrame={stepFrame}
-            onStepChange={handleStepChange}
-            onOpenCropWorkspace={(target) => {
-              pausePlayback();
-              setCropWorkspaceTarget(target);
-            }}
+            onOpenCropWorkspace={(target) => openCropSettings(target)}
             onUpdateConfig={updateConfig}
           />
         </div>
@@ -2594,14 +2940,19 @@ export default function VibeEditorStudio() {
         onDeleteProject={handleDeleteProject}
       />
 
-      {/* 6. Dedicated Crop / Viewport Workspace */}
+      {/* 6. Dedicated Cài đặt (65:48 Crop + Row 2/5 Music Bar + Red Safety Lock + Scrubber) */}
       <CropViewportModal
         isOpen={cropWorkspaceTarget !== null}
         initialTarget={cropWorkspaceTarget ?? 'video01'}
         config={config}
         currentTime={currentTime}
+        programDuration={programDuration}
+        isPlaying={isPlaying}
+        mediaFrameTick={mediaFrameTick}
         mediaSources={mediaSources}
-        onClose={() => setCropWorkspaceTarget(null)}
+        onTogglePlay={togglePlay}
+        onSeek={seekTo}
+        onClose={closeCropSettings}
         onApply={(patch) => {
           updateConfig((prev) => ({
             ...prev,
@@ -2624,7 +2975,7 @@ export default function VibeEditorStudio() {
               yNormalized: patch.yNormalized,
               video2OffsetX: patch.video2OffsetX,
               video2OffsetY: patch.video2OffsetY,
-              alignmentConfirmed: false,
+              alignmentConfirmed: true,
             },
           }));
         }}
@@ -2638,18 +2989,24 @@ export default function VibeEditorStudio() {
         onClose={() => setIsTapSyncOpen(false)}
         onApplySegments={(segments) => {
           updateConfig((prev) => {
-            const compacted = compactLyricLanes(segments);
+            const normalized = normalizeProjectConfig({
+              ...prev,
+              lyrics: segments,
+            });
+            const sanitized = sanitizeAllLyricLaneCollisions(normalized.lyrics, {
+              compactEmptyLanes: true,
+            });
             return {
               ...prev,
-              lyricLaneCount: compacted.laneCount,
-              lyrics: compacted.lyrics,
+              lyricLaneCount: sanitized.laneCount,
+              lyrics: sanitized.lyrics,
             };
           });
           if (segments[0]) {
             setSelectedSegmentIds([segments[0].id]);
             setSelectedItem({ kind: 'lyric', segmentId: segments[0].id });
           }
-          handleStepChange(4);
+          setLeftTab('lyrics');
         }}
       />
 

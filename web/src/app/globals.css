@@ -33,8 +33,11 @@ body {
 
 input,
 textarea,
-select {
+select,
+[contenteditable='true'],
+[contenteditable='true'] * {
   user-select: text;
+  -webkit-user-select: text;
 }
 
 /* Custom ultra-clean CapCut dark scrollbars */
@@ -90,5 +93,43 @@ input[type='range'].studio-slider::-moz-range-thumb {
   border-radius: 50%;
   background: #00d2d3;
   border: 2px solid #0f1014;
+  cursor: pointer;
+}
+
+/* Smooth round-knob timeline scrubber for Crop Workspace */
+input[type='range'].studio-round-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: #2c2f3c;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].studio-round-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 3px solid #00d2d3;
+  box-shadow: 0 0 10px rgba(0, 210, 211, 0.65);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+input[type='range'].studio-round-scrubber::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+  box-shadow: 0 0 14px rgba(0, 210, 211, 0.9);
+}
+
+input[type='range'].studio-round-scrubber::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 3px solid #00d2d3;
+  box-shadow: 0 0 10px rgba(0, 210, 211, 0.65);
   cursor: pointer;
 }

@@ -2,31 +2,34 @@
 
 import React, { useRef } from 'react';
 import {
-  CheckCircle2,
+  Crop,
   Download,
   FileJson,
   Film,
   FolderKanban,
-  LayoutGrid,
+  Layout,
   Mic2,
   PanelLeft,
   PanelRight,
   Plus,
+  Redo2,
   Sparkles,
+  Undo2,
   Upload,
 } from 'lucide-react';
 import { ProjectConfig } from '../../../shared/schema';
-import { LoadedMediaStatus, WorkflowStep } from '@/lib/studio-types';
+import { StudioMainTab } from '@/lib/studio-types';
 
 interface TopBarProps {
   config: ProjectConfig;
   projectCount: number;
   activeExportCount: number;
-  activeStep: WorkflowStep;
-  allControlsMode: boolean;
-  mediaStatus: LoadedMediaStatus;
-  onToggleAllControlsMode: () => void;
-  onStepChange: (step: WorkflowStep) => void;
+  activeMainTab: StudioMainTab;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onMainTabChange: (tab: StudioMainTab) => void;
   onProjectNameChange: (name: string) => void;
   onOpenProjectDrawer: () => void;
   onCreateNewProject: () => void;
@@ -39,27 +42,16 @@ interface TopBarProps {
   onToggleTabletRightDrawer: () => void;
 }
 
-const WORKFLOW_STEPS: Array<{
-  step: WorkflowStep;
-  short: string;
-  compact: string;
-  label: string;
-}> = [
-  { step: 1, short: 'B1', compact: 'BGM & V1', label: 'BGM & Video 01' },
-  { step: 2, short: 'B2', compact: 'Khung 6.58', label: 'Khung 6.58 & Theme' },
-  { step: 3, short: 'B3', compact: 'Video 02', label: 'Video 02 (Cắt & Căn)' },
-  { step: 4, short: 'B4', compact: 'Lyrics', label: 'Lyrics & Timing' },
-];
-
 export default function TopBar({
   config,
   projectCount,
   activeExportCount,
-  activeStep,
-  allControlsMode,
-  mediaStatus,
-  onToggleAllControlsMode,
-  onStepChange,
+  activeMainTab,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onMainTabChange,
   onProjectNameChange,
   onOpenProjectDrawer,
   onCreateNewProject,
@@ -73,34 +65,18 @@ export default function TopBar({
 }: TopBarProps) {
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
-  const isStepCompleted = (step: WorkflowStep): boolean => {
-    switch (step) {
-      case 1:
-        return mediaStatus.bgmLoaded || mediaStatus.video01Loaded || config.bgm.duration > 0;
-      case 2:
-        return config.activeBar.aspectRatio > 0 && Boolean(config.header.songTitle?.trim());
-      case 3:
-        return config.activeBar.alignmentConfirmed;
-      case 4:
-        return config.lyrics.length > 0;
-      default:
-        return false;
-    }
-  };
-
   return (
     <header
       id="studio-top-bar"
       className="h-12 min-h-[48px] bg-studio-panel border-b border-studio-border px-2.5 sm:px-3 flex items-center justify-between gap-2 select-none shrink-0"
     >
-      {/* Left: Brand + Projects Switcher + Inline Project Name */}
+      {/* Left: Brand + Projects Switcher + Inline Project Name + Undo/Redo */}
       <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
-        {/* Tablet Left Drawer Button (768px - 1279px) */}
         <button
           id="tablet-left-drawer-btn"
           type="button"
           onClick={onToggleTabletLeftDrawer}
-          title="Mở bảng Media / Bước (Tablet)"
+          title="Mở bảng Media / Lyrics (Tablet)"
           className="hidden md:flex xl:hidden w-7 h-7 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border items-center justify-center text-slate-200 shrink-0"
         >
           <PanelLeft className="w-3.5 h-3.5" />
@@ -146,76 +122,67 @@ export default function TopBar({
           onChange={(e) => onProjectNameChange(e.target.value)}
           placeholder="Tên dự án..."
           aria-label="Tên dự án"
-          className="hidden sm:block h-7 min-w-[76px] max-w-[175px] w-full rounded-md bg-studio-surface/50 hover:bg-studio-surface focus:bg-studio-surface border border-studio-border/60 focus:border-studio-cyan px-2 text-xs font-medium text-slate-100 transition-colors focus:outline-none truncate"
+          className="hidden sm:block h-7 min-w-[76px] max-w-[165px] w-full rounded-md bg-studio-surface/50 hover:bg-studio-surface focus:bg-studio-surface border border-studio-border/60 focus:border-studio-cyan px-2 text-xs font-medium text-slate-100 transition-colors focus:outline-none truncate"
         />
+
+        {/* Visible Undo & Redo Controls */}
+        <div className="flex items-center bg-studio-bg rounded-md border border-studio-border p-0.5 gap-0.5 shrink-0">
+          <button
+            id="topbar-undo-btn"
+            type="button"
+            disabled={!canUndo}
+            onClick={onUndo}
+            title="Hoàn tác (Ctrl+Z)"
+            aria-label="Hoàn tác (Ctrl+Z)"
+            className="w-6 h-6 rounded flex items-center justify-center text-slate-200 hover:bg-studio-surface hover:text-studio-cyan disabled:opacity-30 disabled:pointer-events-none transition-colors"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            id="topbar-redo-btn"
+            type="button"
+            disabled={!canRedo}
+            onClick={onRedo}
+            title="Làm lại (Ctrl+Y / Ctrl+Shift+Z)"
+            aria-label="Làm lại (Ctrl+Y / Ctrl+Shift+Z)"
+            className="w-6 h-6 rounded flex items-center justify-center text-slate-200 hover:bg-studio-surface hover:text-studio-cyan disabled:opacity-30 disabled:pointer-events-none transition-colors"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
-      {/* Center: Distinct B1 -> B4 Mode Switcher + "Tất cả" Toggle */}
+      {/* Center: Streamlined 2-Tab Navigation (Workspace | Cài đặt) */}
       <nav
-        aria-label="Chế độ làm việc 4 bước"
-        className="flex items-center bg-studio-bg p-0.5 rounded-lg border border-studio-border gap-0.5 shrink-0"
+        aria-label="Chế độ chính"
+        className="flex items-center bg-studio-bg p-0.5 rounded-lg border border-studio-border gap-1 shrink-0"
       >
-        {WORKFLOW_STEPS.map((item) => {
-          const isActive = !allControlsMode && activeStep === item.step;
-          const completed = isStepCompleted(item.step);
-
-          return (
-            <button
-              key={item.step}
-              id={`workflow-step-btn-${item.step}`}
-              type="button"
-              onClick={() => onStepChange(item.step)}
-              className={`h-7 px-2 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap ${
-                isActive
-                  ? 'bg-studio-cyan text-slate-950 font-semibold shadow-sm'
-                  : 'text-slate-300 hover:text-white hover:bg-studio-surface'
-              }`}
-            >
-              <span
-                className={`px-1 rounded text-[10px] font-mono ${
-                  isActive
-                    ? 'bg-slate-950/20 text-slate-950'
-                    : 'bg-studio-surface text-studio-cyan'
-                }`}
-              >
-                {item.short}
-              </span>
-              <span className="hidden lg:inline 2xl:hidden">{item.compact}</span>
-              <span className="hidden 2xl:inline">{item.label}</span>
-              {item.step === 3 && completed ? (
-                <CheckCircle2
-                  className={`w-3.5 h-3.5 ${
-                    isActive ? 'text-slate-950' : 'text-studio-spotify'
-                  }`}
-                />
-              ) : (
-                completed && (
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      isActive ? 'bg-slate-950' : 'bg-studio-spotify'
-                    }`}
-                  />
-                )
-              )}
-            </button>
-          );
-        })}
-
-        <div className="w-px h-4 bg-studio-border mx-0.5 hidden sm:block" />
-
         <button
-          id="workflow-all-controls-btn"
+          id="topbar-tab-workspace"
           type="button"
-          onClick={onToggleAllControlsMode}
-          title="Hiện đầy đủ toàn bộ bảng điều khiển cùng lúc"
-          className={`hidden sm:flex h-7 px-2 rounded-md text-xs font-medium items-center gap-1 transition-all whitespace-nowrap ${
-            allControlsMode
-              ? 'bg-studio-cyan text-slate-950 font-semibold shadow-sm'
+          onClick={() => onMainTabChange('workspace')}
+          className={`h-7 px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap ${
+            activeMainTab === 'workspace'
+              ? 'bg-studio-cyan text-slate-950 font-bold shadow-sm'
               : 'text-slate-300 hover:text-white hover:bg-studio-surface'
           }`}
         >
-          <LayoutGrid className="w-3 h-3" />
-          <span className="hidden xl:inline">Tất cả</span>
+          <Layout className="w-3.5 h-3.5" />
+          <span>Workspace</span>
+        </button>
+
+        <button
+          id="topbar-tab-settings"
+          type="button"
+          onClick={() => onMainTabChange('settings')}
+          className={`h-7 px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap ${
+            activeMainTab === 'settings'
+              ? 'bg-studio-cyan text-slate-950 font-bold shadow-sm'
+              : 'text-slate-300 hover:text-white hover:bg-studio-surface'
+          }`}
+        >
+          <Crop className="w-3.5 h-3.5" />
+          <span>Cài đặt</span>
         </button>
       </nav>
 
@@ -291,7 +258,6 @@ export default function TopBar({
           )}
         </button>
 
-        {/* Tablet Right Drawer Button (768px - 1279px) */}
         <button
           id="tablet-right-drawer-btn"
           type="button"
