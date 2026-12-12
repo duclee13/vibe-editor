@@ -19,6 +19,8 @@ import {
   tokenizeWords,
 } from '../../../shared/schema';
 import { formatTimecode } from '@/lib/audio-utils';
+import AppleSwitch from './ui/AppleSwitch';
+import SegmentedControl from './ui/SegmentedControl';
 
 interface LyricTapSyncModalProps {
   isOpen: boolean;
@@ -406,13 +408,13 @@ export default function LyricTapSyncModal({
         onEnded={() => setIsAudioPlaying(false)}
       />
 
-      <div className="w-full max-w-5xl max-h-[90vh] bg-studio-panel border border-studio-border rounded-xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-5xl max-h-[90vh] apple-glass shadow-apple-sheet rounded-[22px] flex flex-col overflow-hidden">
         {/* Modal Header */}
-        <div className="h-12 px-4 border-b border-studio-border flex items-center justify-between bg-studio-bg/70">
+        <div className="h-12 px-5 border-b border-white/[0.08] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Mic2 className="w-4 h-4 text-studio-cyan" />
-            <h2 className="text-sm font-bold text-white">
-              Trình Căn Nhịp Lyrics Phụ (Tap-to-Sync Sub-Editor)
+            <Mic2 className="w-4 h-4 text-[#0A84FF]" />
+            <h2 className="text-[14px] font-semibold text-white">
+              Gõ nhịp Lyrics (Tap-to-Sync)
             </h2>
           </div>
 
@@ -439,7 +441,7 @@ export default function LyricTapSyncModal({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              className="h-7 px-2.5 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-200 flex items-center gap-1"
+              className="h-7 px-2.5 rounded-lg bg-white/[0.055] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-white/80 hover:text-white flex items-center gap-1 transition-colors"
             >
               <FileUp className="w-3.5 h-3.5" />
               <span>Import JSON</span>
@@ -458,7 +460,7 @@ export default function LyricTapSyncModal({
                 a.click();
                 URL.revokeObjectURL(url);
               }}
-              className="h-7 px-2.5 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-200 flex items-center gap-1"
+              className="h-7 px-2.5 rounded-lg bg-white/[0.055] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-white/80 hover:text-white flex items-center gap-1 transition-colors"
             >
               <FileDown className="w-3.5 h-3.5" />
               <span>Export JSON</span>
@@ -466,7 +468,7 @@ export default function LyricTapSyncModal({
             <button
               type="button"
               onClick={onClose}
-              className="w-7 h-7 rounded hover:bg-studio-surface flex items-center justify-center text-slate-400 hover:text-white"
+              className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/55 hover:text-white transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -476,12 +478,12 @@ export default function LyricTapSyncModal({
         {/* Split Body: Left Raw Lyrics Input | Right Interactive Karaoke Tap Stage */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
           {/* Left Column: Text Input & Mode */}
-          <div className="lg:col-span-5 border-r border-studio-border p-4 flex flex-col gap-3 overflow-y-auto">
+          <div className="lg:col-span-5 border-r border-white/[0.08] p-4 flex flex-col gap-3.5 overflow-y-auto">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-semibold text-white">
-                1. Nhập lời bài hát (2 dòng / đoạn, cách 1 dòng trống)
+              <label className="text-[12.5px] font-semibold text-white">
+                1. Lời bài hát (2 dòng / đoạn, cách 1 dòng trống)
               </label>
-              <span className="text-[11px] font-mono text-studio-cyan">
+              <span className="text-[11px] font-mono tabular-nums text-[#0A84FF]">
                 {draftSegments.length} đoạn
               </span>
             </div>
@@ -492,71 +494,55 @@ export default function LyricTapSyncModal({
               onChange={(e) => setRawText(e.target.value)}
               rows={12}
               placeholder={`Mùa thu mang giấc mơ quay về\nVẫn nguyên vẹn như hôm nào\n\nLá bay theo gió xôn xao\nChốn xưa anh chờ`}
-              className="flex-1 min-h-[220px] w-full rounded-lg bg-studio-bg border border-studio-border p-3 text-xs text-slate-100 leading-relaxed focus:outline-none focus:border-studio-cyan resize-none"
+              className="flex-1 min-h-[220px] w-full p-3 text-[12.5px] leading-relaxed apple-input resize-none"
             />
 
             <div className="space-y-1.5">
-              <span className="text-xs font-semibold text-white block">
-                2. Chế độ gõ nhịp (Tap Mode)
+              <span className="text-[12.5px] font-semibold text-white block">
+                2. Chế độ gõ nhịp
               </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setTapMode('word-by-word')}
-                  className={`h-8 rounded-md border text-xs font-medium transition-colors ${
-                    tapMode === 'word-by-word'
-                      ? 'bg-studio-cyan/15 border-studio-cyan text-studio-cyan'
-                      : 'bg-studio-surface border-studio-border text-slate-300'
-                  }`}
-                >
-                  Từng từ (word-by-word)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTapMode('line-by-line')}
-                  className={`h-8 rounded-md border text-xs font-medium transition-colors ${
-                    tapMode === 'line-by-line'
-                      ? 'bg-studio-cyan/15 border-studio-cyan text-studio-cyan'
-                      : 'bg-studio-surface border-studio-border text-slate-300'
-                  }`}
-                >
-                  Từng câu (line-by-line)
-                </button>
-              </div>
+              <SegmentedControl<RevealMode>
+                fullWidth
+                size="sm"
+                value={tapMode}
+                onChange={setTapMode}
+                options={[
+                  { value: 'word-by-word', label: 'Từng từ' },
+                  { value: 'line-by-line', label: 'Từng dòng' },
+                ]}
+              />
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={startFromActivateAt}
-                onChange={(e) => setStartFromActivateAt(e.target.checked)}
-                className="accent-studio-cyan"
-              />
-              <span>
-                Phát nhạc từ ngay trước mốc Blur ({Math.max(0, config.activeBar.activateAt - 0.8).toFixed(2)}s)
+            <div className="pt-1 flex items-center justify-between gap-2">
+              <span className="text-[12px] text-white/75">
+                Phát trước mốc Blur ({Math.max(0, config.activeBar.activateAt - 0.8).toFixed(2)}s)
               </span>
-            </label>
+              <AppleSwitch
+                checked={startFromActivateAt}
+                onChange={setStartFromActivateAt}
+              />
+            </div>
           </div>
 
           {/* Right Column: Tap Stage & Direct Timestamp Grid */}
           <div className="lg:col-span-7 p-4 flex flex-col gap-3 overflow-hidden">
             {/* Transport + Big Tap Button */}
-            <div className="rounded-lg bg-studio-surface border border-studio-border p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-xl bg-[#16161A] border border-white/[0.08] p-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <button
                   id="tapsync-play-btn"
                   type="button"
                   onClick={toggleModalAudio}
-                  className="h-9 px-3.5 rounded-md bg-studio-elevated hover:bg-studio-border border border-studio-border text-xs font-semibold text-white flex items-center gap-1.5"
+                  className="h-9 px-3.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.11] border border-white/[0.08] text-xs font-medium text-white flex items-center gap-1.5 transition-colors"
                 >
                   {isAudioPlaying ? (
-                    <Pause className="w-4 h-4 text-studio-cyan" />
+                    <Pause className="w-4 h-4 text-[#0A84FF]" />
                   ) : (
-                    <Play className="w-4 h-4 text-studio-cyan" />
+                    <Play className="w-4 h-4 text-[#0A84FF]" />
                   )}
                   <span>{isAudioPlaying ? 'Tạm dừng BGM' : 'Phát nhạc BGM'}</span>
                 </button>
-                <span className="font-mono text-sm font-bold text-studio-cyan px-2">
+                <span className="font-mono tabular-nums text-sm font-semibold text-white px-2">
                   {formatTimecode(audioTime)}
                 </span>
               </div>
@@ -572,14 +558,14 @@ export default function LyricTapSyncModal({
                       handleTapBeat();
                     }
                   }}
-                  className="h-9 px-4 rounded-md bg-studio-cyan hover:bg-[#2ae3e4] text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow"
+                  className="h-9 px-4 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white font-semibold text-xs flex items-center gap-1.5 shadow-apple-sm transition-colors"
                 >
                   <span>
                     {cursorIdx >= tapUnits.length
                       ? 'Đã gõ đủ nhịp ✓'
                       : isAudioPlaying
-                        ? `TAP NHỊP [SPACE]: "${tapUnits[cursorIdx]?.label ?? ''}"`
-                        : 'Bắt đầu Phát & Gõ [SPACE]'}
+                        ? `GÕ [SPACE]: "${tapUnits[cursorIdx]?.label ?? ''}"`
+                        : 'Phát & Gõ [SPACE]'}
                   </span>
                 </button>
 
@@ -587,17 +573,17 @@ export default function LyricTapSyncModal({
                   type="button"
                   onClick={handleUndoBeat}
                   title="Lùi lại 1 nhịp (Backspace)"
-                  className="h-9 px-2.5 rounded-md bg-studio-elevated hover:bg-studio-border border border-studio-border text-xs text-slate-200 flex items-center gap-1"
+                  className="h-9 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white/80 flex items-center gap-1 transition-colors"
                 >
                   <Undo2 className="w-3.5 h-3.5" />
-                  <span>Backspace</span>
+                  <span>Lùi</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleResetAllTaps}
-                  title="Làm lại từ đầu"
-                  className="h-9 px-2.5 rounded-md bg-studio-elevated hover:bg-studio-border border border-studio-border text-xs text-rose-300 flex items-center gap-1"
+                  title="Đặt lại toàn bộ nhịp"
+                  className="h-9 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-[#FF453A] flex items-center gap-1 transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
@@ -677,16 +663,15 @@ export default function LyricTapSyncModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="h-13 px-4 py-2.5 border-t border-studio-border bg-studio-bg/70 flex items-center justify-between">
-          <span className="text-xs text-slate-400">
-            Mẹo: Các dòng chưa gõ nhịp vẫn có thể chỉnh <strong>manualStartTime</strong> &{' '}
-            <strong>manualDuration</strong> để tự động chia đều từng từ.
+        <div className="h-14 px-5 border-t border-white/[0.08] flex items-center justify-between">
+          <span className="text-[12px] text-white/45 hidden sm:inline">
+            Các dòng chưa gõ nhịp sẽ tự động chia đều mượt theo thời lượng dòng.
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={onClose}
-              className="h-8 px-3 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-200"
+              className="h-9 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white/85 transition-colors"
             >
               Đóng
             </button>
@@ -699,10 +684,10 @@ export default function LyricTapSyncModal({
                 onApplySegments(buildOutputSegments());
                 onClose();
               }}
-              className="h-8 px-4 rounded-md bg-studio-cyan hover:bg-[#2ae3e4] text-slate-950 font-bold text-xs flex items-center gap-1.5"
+              className="h-9 px-5 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white font-semibold text-xs flex items-center gap-1.5 shadow-apple-sm transition-colors"
             >
               <Check className="w-4 h-4" />
-              <span>Áp dụng vào Timeline ({draftSegments.length} đoạn)</span>
+              <span>Áp dụng ({draftSegments.length} đoạn)</span>
             </button>
           </div>
         </div>

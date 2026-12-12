@@ -20,6 +20,7 @@ import {
   isAcceptedBgmSourceFile,
   prepareUploadedBgmFile,
 } from '@/lib/audio-utils';
+import AppleSwitch from './ui/AppleSwitch';
 
 export interface StartupMediaSelection {
   projectName: string;
@@ -146,7 +147,7 @@ function probeVideoAndThumbnail(objectUrl: string): Promise<{
         const ctx = canvas.getContext('2d');
         if (!ctx) return null;
         ctx.drawImage(video, 0, 0, cw, ch);
-        return canvas.toDataURL('image/jpeg', 0.8);
+        return canvas.toDataURL('image/jpeg', 0.82);
       } catch {
         return null;
       }
@@ -183,7 +184,6 @@ function probeVideoAndThumbnail(objectUrl: string): Promise<{
     };
 
     video.onloadeddata = () => {
-      // If seek isn't needed or stalled, capture after a brief tick
       window.setTimeout(() => {
         if (!settled) {
           finish(
@@ -236,7 +236,6 @@ export default function StartupMediaPicker({
   const v1InputRef = useRef<HTMLInputElement | null>(null);
   const v2InputRef = useRef<HTMLInputElement | null>(null);
 
-  // Track object URLs and async BGM decode sequence for reliable cleanup
   const activeUrlsRef = useRef<{ bgm?: string; v1?: string; v2?: string }>({});
   const bgmLoadSeqRef = useRef<number>(0);
 
@@ -252,7 +251,6 @@ export default function StartupMediaPicker({
     activeUrlsRef.current = {};
   }, []);
 
-  // Track previous open state so slots only reset when the picker transitions from closed -> open
   const prevOpenRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -276,7 +274,6 @@ export default function StartupMediaPicker({
     }
   }, [initialProjectName, isOpen, revokeAllPreviewUrls]);
 
-  // Sync initialProjectName on initial storage hydration if the user hasn't edited or picked BGM yet
   useEffect(() => {
     if (isOpen && !nameTouched && !bgm) {
       setProjectName(initialProjectName);
@@ -292,7 +289,7 @@ export default function StartupMediaPicker({
       if (!isAcceptedBgmSourceFile(file)) {
         setSlotError((prev) => ({
           ...prev,
-          bgm: 'Vui lòng chọn file âm thanh hoặc video (.mp3, .wav, .m4a, .mp4).',
+          bgm: 'Vui lòng chọn tệp âm thanh hoặc video (.mp3, .wav, .m4a, .mp4).',
         }));
         return;
       }
@@ -315,7 +312,7 @@ export default function StartupMediaPicker({
         duration: 0,
         peaks: createFallbackPeaks(48),
         loading: true,
-        statusText: 'Đang đọc sóng âm...',
+        statusText: 'Đang phân tích sóng âm...',
       });
 
       if (!nameTouched) {
@@ -369,7 +366,7 @@ export default function StartupMediaPicker({
     if (!isVideoFile(file)) {
       setSlotError((prev) => ({
         ...prev,
-        [slot]: 'Vui lòng chọn file video (.mp4, .mov, .webm).',
+        [slot]: 'Vui lòng chọn tệp video (.mp4, .mov, .webm).',
       }));
       return;
     }
@@ -440,7 +437,7 @@ export default function StartupMediaPicker({
   const toggleBgmPreviewPlay = (e: React.MouseEvent) => {
     e.stopPropagation();
     const audio = previewAudioRef.current;
-    if (!audio || !bgm) return;
+    if (!audio || !bgm || bgm.loading) return;
     if (audio.paused) {
       void audio.play().catch(() => {});
       setIsPlayingBgmPreview(true);
@@ -479,7 +476,6 @@ export default function StartupMediaPicker({
     });
   };
 
-  // Sample 36 bars for the compact BGM slot preview
   const previewBars = bgm
     ? Array.from({ length: 36 }, (_, idx) => {
         const srcIdx = Math.floor((idx / 36) * bgm.peaks.length);
@@ -490,7 +486,7 @@ export default function StartupMediaPicker({
   return (
     <div
       id="startup-media-picker"
-      className="fixed inset-0 z-50 bg-[#090a0e]/95 backdrop-blur-md overflow-y-auto flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-50 bg-[#09090B]/88 backdrop-blur-2xl overflow-y-auto flex items-center justify-center p-3 sm:p-6"
     >
       <audio
         ref={previewAudioRef}
@@ -499,53 +495,48 @@ export default function StartupMediaPicker({
         className="hidden"
       />
 
-      <div className="w-full max-w-4xl rounded-2xl bg-studio-panel border border-studio-border/90 shadow-[0_24px_80px_rgba(0,0,0,0.65)] overflow-hidden my-auto">
-        {/* Top Header */}
-        <div className="px-5 sm:px-7 pt-5 sm:pt-6 pb-4 border-b border-studio-border/80 bg-gradient-to-b from-studio-surface/70 to-transparent">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-studio-cyan/15 border border-studio-cyan/40 flex items-center justify-center text-studio-cyan shrink-0 shadow-inner">
-                <Film className="w-5 h-5" />
-              </div>
-              <div>
-                <h1 className="text-base sm:text-lg font-bold text-white tracking-tight">
-                  {mode === 'new-project'
-                    ? 'Tạo dự án mới · Chọn media bắt đầu'
-                    : 'Chọn Media để bắt đầu ghép ngay'}
-                </h1>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Kéo thả hoặc nhấn chọn Nhạc nền & Video gốc. Timeline sẽ tự mở rộng theo độ dài file (+30s).
-                </p>
-              </div>
+      <div className="w-full max-w-[920px] rounded-[22px] apple-glass shadow-apple-sheet overflow-hidden my-auto">
+        {/* Spacious Apple Header */}
+        <div className="px-6 sm:px-8 pt-6 sm:pt-7 pb-5 border-b border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-[12px] bg-gradient-to-b from-[#2492FF] to-[#0A84FF] shadow-apple-sm flex items-center justify-center text-white shrink-0">
+              <Film className="w-5 h-5" />
             </div>
+            <div>
+              <h1 className="text-[17px] sm:text-[19px] font-semibold text-white tracking-[-0.02em]">
+                {mode === 'new-project' ? 'Dự án mới' : 'Bắt đầu dựng video'}
+              </h1>
+              <p className="text-[12.5px] text-white/55 mt-0.5">
+                Chọn Nhạc nền & Video gốc để căn khung 65:48 (tự gọt 1.58% lề cuộn phải).
+              </p>
+            </div>
+          </div>
 
-            {/* Editable Project Title */}
-            <div className="sm:w-56 shrink-0">
-              <label
-                htmlFor="startup-project-name"
-                className="block text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1"
-              >
-                Tên dự án
-              </label>
-              <input
-                id="startup-project-name"
-                type="text"
-                value={projectName}
-                onChange={(e) => {
-                  setNameTouched(true);
-                  setProjectName(e.target.value);
-                }}
-                placeholder="Nhập tên dự án..."
-                className="w-full h-8 rounded-lg bg-studio-bg border border-studio-border focus:border-studio-cyan px-2.5 text-xs text-white focus:outline-none transition-colors"
-              />
-            </div>
+          <div className="sm:w-60 shrink-0">
+            <label
+              htmlFor="startup-project-name"
+              className="block text-[11px] text-white/50 font-medium mb-1"
+            >
+              Tên dự án
+            </label>
+            <input
+              id="startup-project-name"
+              type="text"
+              value={projectName}
+              onChange={(e) => {
+                setNameTouched(true);
+                setProjectName(e.target.value);
+              }}
+              placeholder="Nhập tên dự án..."
+              className="w-full h-9 px-3 text-[13px] apple-input"
+            />
           </div>
         </div>
 
-        {/* 3 Drag & Drop Media Slots */}
-        <div className="p-5 sm:p-7">
+        {/* 3 Clean Tactile Drop Zones */}
+        <div className="p-6 sm:p-8">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* SLOT 1: BGM AUDIO (REQUIRED) */}
+            {/* SLOT 1: BGM AUDIO (.mp3 / .wav / .m4a / .mp4) */}
             <div
               id="startup-slot-bgm"
               onDragOver={(e) => {
@@ -560,12 +551,12 @@ export default function StartupMediaPicker({
                 if (file) handleSelectBgm(file);
               }}
               onClick={() => bgmInputRef.current?.click()}
-              className={`group relative rounded-xl border-2 border-dashed p-4 flex flex-col justify-between min-h-[230px] cursor-pointer transition-all ${
+              className={`group relative rounded-2xl border p-4 flex flex-col justify-between min-h-[232px] cursor-pointer transition-all duration-150 ${
                 dragOverSlot === 'bgm'
-                  ? 'border-studio-cyan bg-studio-cyan/10 scale-[1.01]'
+                  ? 'border-[#0A84FF] bg-[#0A84FF]/10 scale-[1.01]'
                   : bgm
-                    ? 'border-studio-cyan/70 bg-studio-surface/90 border-solid'
-                    : 'border-studio-border hover:border-studio-cyan/60 bg-studio-bg/60 hover:bg-studio-surface/50'
+                    ? 'border-white/[0.14] bg-[#1C1C21]/90'
+                    : 'border-dashed border-white/[0.12] hover:border-white/[0.24] bg-white/[0.025] hover:bg-white/[0.045]'
               }`}
             >
               <input
@@ -580,74 +571,79 @@ export default function StartupMediaPicker({
               />
 
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div
-                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                      bgm
-                        ? 'bg-studio-cyan/20 text-studio-cyan'
-                        : 'bg-studio-surface text-studio-cyan/80 group-hover:text-studio-cyan'
-                    }`}
-                  >
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-[9px] bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
                     <Music className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="text-xs font-bold text-white">1. Nhạc nền (BGM)</div>
-                    <div className="text-[10px] text-slate-400 font-mono">
-                      .mp3 · .wav · .m4a · .mp4
+                    <div className="text-[13px] font-semibold text-white">Nhạc nền</div>
+                    <div className="text-[11px] text-white/45 font-mono">
+                      .mp3 · .wav · .mp4
                     </div>
                   </div>
                 </div>
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
                     bgm
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                      : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                      ? 'bg-[#30D158]/15 text-[#30D158]'
+                      : 'bg-white/[0.07] text-white/60'
                   }`}
                 >
-                  {bgm ? 'Đã chọn' : 'Bắt buộc'}
+                  {bgm ? 'Sẵn sàng' : 'Bắt buộc'}
                 </span>
               </div>
 
               {bgm ? (
                 <div className="my-3 space-y-2.5">
-                  {/* Audio Waveform & Preview Pill */}
-                  <div className="rounded-lg bg-studio-bg/90 border border-studio-border p-2.5 space-y-2">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={toggleBgmPreviewPlay}
-                        title={isPlayingBgmPreview ? 'Tạm dừng nghe thử' : 'Nghe thử nhạc nền'}
-                        className="w-7 h-7 rounded-full bg-studio-cyan hover:bg-[#2ee5e6] text-slate-950 flex items-center justify-center shrink-0 transition-colors"
-                      >
-                        {isPlayingBgmPreview ? (
-                          <Pause className="w-3.5 h-3.5 fill-current" />
-                        ) : (
-                          <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                        )}
-                      </button>
-
-                      <div className="flex-1 h-7 flex items-end gap-[2px] overflow-hidden">
-                        {previewBars.map((p, idx) => (
-                          <div
-                            key={idx}
-                            style={{ height: `${Math.max(18, Math.round(p * 100))}%` }}
-                            className={`flex-1 rounded-t-[1px] transition-colors ${
-                              isPlayingBgmPreview ? 'bg-studio-cyan' : 'bg-studio-cyan/60'
-                            }`}
-                          />
-                        ))}
+                  <div className="rounded-xl bg-black/35 border border-white/[0.07] p-3 space-y-2">
+                    {bgm.loading ? (
+                      <div className="space-y-2 py-1">
+                        <div className="flex items-center gap-2 text-[11.5px] text-[#0A84FF]">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          <span className="truncate">
+                            {bgm.statusText || 'Đang xử lý âm thanh...'}
+                          </span>
+                        </div>
+                        <div className="h-1 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                          <div className="h-full w-2/3 rounded-full bg-[#0A84FF] animate-pulse" />
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={toggleBgmPreviewPlay}
+                          title={isPlayingBgmPreview ? 'Tạm dừng' : 'Nghe thử'}
+                          className="w-7 h-7 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white flex items-center justify-center shrink-0 transition-colors"
+                        >
+                          {isPlayingBgmPreview ? (
+                            <Pause className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                          )}
+                        </button>
 
-                    <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono text-slate-400">
-                      <span className="text-studio-cyan font-semibold truncate">
-                        {bgm.loading
-                          ? bgm.statusText || 'Đang xử lý...'
-                          : formatShortDuration(bgm.duration)}
+                        <div className="flex-1 h-7 flex items-end gap-[2px] overflow-hidden">
+                          {previewBars.map((p, idx) => (
+                            <div
+                              key={idx}
+                              style={{ height: `${Math.max(18, Math.round(p * 100))}%` }}
+                              className={`flex-1 rounded-full transition-colors ${
+                                isPlayingBgmPreview ? 'bg-[#0A84FF]' : 'bg-[#0A84FF]/65'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-1.5 text-[11px] font-mono tabular-nums text-white/50">
+                      <span className="text-white/85">
+                        {bgm.loading ? '••:••' : formatShortDuration(bgm.duration)}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {!bgm.loading && bgm.extractedFromVideo && (
-                          <span className="px-1 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/30 text-[9px] font-sans font-semibold text-emerald-300">
+                          <span className="px-1.5 py-[1px] rounded-full bg-[#30D158]/15 text-[10px] font-sans font-medium text-[#30D158]">
                             Đã tách MP3
                           </span>
                         )}
@@ -658,12 +654,8 @@ export default function StartupMediaPicker({
 
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      {bgm.loading ? (
-                        <Loader2 className="w-3.5 h-3.5 text-studio-cyan animate-spin shrink-0" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      )}
-                      <span className="text-[11px] font-medium text-slate-200 truncate">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                      <span className="text-[12px] text-white/85 truncate">
                         {bgm.file.name}
                       </span>
                     </div>
@@ -673,8 +665,8 @@ export default function StartupMediaPicker({
                         e.stopPropagation();
                         clearBgm();
                       }}
-                      title="Xóa file"
-                      className="p-1 rounded hover:bg-studio-elevated text-slate-400 hover:text-rose-400 shrink-0"
+                      title="Gỡ tệp"
+                      className="p-1 rounded-md hover:bg-white/[0.08] text-white/45 hover:text-[#FF453A] shrink-0 transition-colors"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -682,23 +674,21 @@ export default function StartupMediaPicker({
                 </div>
               ) : (
                 <div className="my-4 flex flex-col items-center justify-center text-center gap-2 py-4">
-                  <div className="w-10 h-10 rounded-full bg-studio-surface border border-studio-border flex items-center justify-center text-slate-400 group-hover:text-studio-cyan group-hover:border-studio-cyan/50 transition-colors">
+                  <div className="w-10 h-10 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/55 group-hover:text-white transition-colors">
                     <Upload className="w-4 h-4" />
                   </div>
-                  <div className="text-xs font-medium text-slate-200">
-                    Kéo thả file nhạc vào đây
+                  <div className="text-[12.5px] font-medium text-white/85">
+                    Thả tệp nhạc hoặc video .mp4
                   </div>
-                  <div className="text-[11px] text-slate-400">hoặc nhấn để chọn từ máy</div>
+                  <div className="text-[11.5px] text-white/45">hoặc nhấn để chọn từ máy</div>
                 </div>
               )}
 
               {slotError.bgm ? (
-                <div className="text-[11px] text-rose-400">{slotError.bgm}</div>
+                <div className="text-[11.5px] text-[#FF453A]">{slotError.bgm}</div>
               ) : (
-                <div className="text-[10px] text-slate-500">
-                  {bgm
-                    ? 'Nhấn vào thẻ để thay file khác'
-                    : 'Hỗ trợ cả video .mp4 (tự tách MP3 nhẹ & tạo sóng âm)'}
+                <div className="text-[11px] text-white/40">
+                  {bgm ? 'Nhấn để đổi tệp khác' : 'Tự động tách MP3 nhẹ nếu chọn video'}
                 </div>
               )}
             </div>
@@ -718,12 +708,12 @@ export default function StartupMediaPicker({
                 if (file) handleSelectVideo('video01', file);
               }}
               onClick={() => v1InputRef.current?.click()}
-              className={`group relative rounded-xl border-2 border-dashed p-4 flex flex-col justify-between min-h-[230px] cursor-pointer transition-all ${
+              className={`group relative rounded-2xl border p-4 flex flex-col justify-between min-h-[232px] cursor-pointer transition-all duration-150 ${
                 dragOverSlot === 'video01'
-                  ? 'border-blue-400 bg-blue-500/10 scale-[1.01]'
+                  ? 'border-[#0A84FF] bg-[#0A84FF]/10 scale-[1.01]'
                   : video01
-                    ? 'border-blue-400/70 bg-studio-surface/90 border-solid'
-                    : 'border-studio-border hover:border-blue-400/60 bg-studio-bg/60 hover:bg-studio-surface/50'
+                    ? 'border-white/[0.14] bg-[#1C1C21]/90'
+                    : 'border-dashed border-white/[0.12] hover:border-white/[0.24] bg-white/[0.025] hover:bg-white/[0.045]'
               }`}
             >
               <input
@@ -738,61 +728,53 @@ export default function StartupMediaPicker({
               />
 
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div
-                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                      video01
-                        ? 'bg-blue-500/20 text-blue-400'
-                        : 'bg-studio-surface text-blue-400/80 group-hover:text-blue-400'
-                    }`}
-                  >
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-[9px] bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
                     <Video className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="text-xs font-bold text-white">2. Video 01 (Nền)</div>
-                    <div className="text-[10px] text-slate-400 font-mono">.mp4 · .mov · .webm</div>
+                    <div className="text-[13px] font-semibold text-white">Video 01 (Nền)</div>
+                    <div className="text-[11px] text-white/45 font-mono">
+                      .mp4 · .mov · .webm
+                    </div>
                   </div>
                 </div>
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
                     video01
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                      : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
+                      ? 'bg-[#30D158]/15 text-[#30D158]'
+                      : 'bg-white/[0.07] text-white/60'
                   }`}
                 >
-                  {video01 ? 'Đã chọn' : 'Bắt buộc'}
+                  {video01 ? 'Sẵn sàng' : 'Bắt buộc'}
                 </span>
               </div>
 
               {video01 ? (
-                <div className="my-3 space-y-2">
-                  <div className="relative h-24 w-full rounded-lg bg-black border border-studio-border overflow-hidden flex items-center justify-center">
+                <div className="my-3 space-y-2.5">
+                  <div className="relative h-24 w-full rounded-xl bg-black/70 border border-white/[0.08] overflow-hidden flex items-center justify-center">
                     {video01.thumbnailUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={video01.thumbnailUrl}
-                        alt="Video 01 preview"
+                        alt="Xem trước Video 01"
                         className="w-full h-full object-contain"
                       />
                     ) : (
-                      <Loader2 className="w-5 h-5 text-blue-400 animate-spin" />
+                      <Loader2 className="w-5 h-5 text-[#0A84FF] animate-spin" />
                     )}
-                    <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-blue-300 border border-white/10">
+                    <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-mono tabular-nums text-white/85">
                       {video01.width}×{video01.height}
                     </div>
-                    <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-white border border-white/10">
+                    <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-mono tabular-nums text-white/90">
                       {video01.loading ? '...' : formatShortDuration(video01.duration)}
                     </div>
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      {video01.loading ? (
-                        <Loader2 className="w-3.5 h-3.5 text-blue-400 animate-spin shrink-0" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      )}
-                      <span className="text-[11px] font-medium text-slate-200 truncate">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                      <span className="text-[12px] text-white/85 truncate">
                         {video01.file.name}
                       </span>
                     </div>
@@ -802,8 +784,8 @@ export default function StartupMediaPicker({
                         e.stopPropagation();
                         clearVideo('video01');
                       }}
-                      title="Xóa file"
-                      className="p-1 rounded hover:bg-studio-elevated text-slate-400 hover:text-rose-400 shrink-0"
+                      title="Gỡ tệp"
+                      className="p-1 rounded-md hover:bg-white/[0.08] text-white/45 hover:text-[#FF453A] shrink-0 transition-colors"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -811,28 +793,28 @@ export default function StartupMediaPicker({
                 </div>
               ) : (
                 <div className="my-4 flex flex-col items-center justify-center text-center gap-2 py-4">
-                  <div className="w-10 h-10 rounded-full bg-studio-surface border border-studio-border flex items-center justify-center text-slate-400 group-hover:text-blue-400 group-hover:border-blue-400/50 transition-colors">
+                  <div className="w-10 h-10 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/55 group-hover:text-white transition-colors">
                     <Upload className="w-4 h-4" />
                   </div>
-                  <div className="text-xs font-medium text-slate-200">
-                    Kéo thả Video 01 vào đây
+                  <div className="text-[12.5px] font-medium text-white/85">
+                    Thả Video 01 vào đây
                   </div>
-                  <div className="text-[11px] text-slate-400">Video nền chính của bài hát</div>
+                  <div className="text-[11.5px] text-white/45">Bản quay màn hình danh sách nhạc</div>
                 </div>
               )}
 
               {slotError.video01 ? (
-                <div className="text-[11px] text-rose-400">{slotError.video01}</div>
+                <div className="text-[11.5px] text-[#FF453A]">{slotError.video01}</div>
               ) : (
-                <div className="text-[10px] text-slate-500">
+                <div className="text-[11px] text-white/40">
                   {video01
-                    ? `${formatFileSize(video01.file.size)} · Nhấn để thay file`
-                    : 'Tự động căn giữa vùng cắt theo tỉ lệ khung'}
+                    ? `${formatFileSize(video01.file.size)} · Nhấn để thay tệp`
+                    : 'Tự động căn giữa khung 65:48'}
                 </div>
               )}
             </div>
 
-            {/* SLOT 3: VIDEO 02 (OPTIONAL 6.58:1 STRIP) */}
+            {/* SLOT 3: VIDEO 02 (OPTIONAL ROW 2/5 STRIP) */}
             <div
               id="startup-slot-video02"
               onDragOver={(e) => {
@@ -847,12 +829,12 @@ export default function StartupMediaPicker({
                 if (file) handleSelectVideo('video02', file);
               }}
               onClick={() => v2InputRef.current?.click()}
-              className={`group relative rounded-xl border-2 border-dashed p-4 flex flex-col justify-between min-h-[230px] cursor-pointer transition-all ${
+              className={`group relative rounded-2xl border p-4 flex flex-col justify-between min-h-[232px] cursor-pointer transition-all duration-150 ${
                 dragOverSlot === 'video02'
-                  ? 'border-studio-spotify bg-studio-spotify/10 scale-[1.01]'
+                  ? 'border-[#30D158] bg-[#30D158]/10 scale-[1.01]'
                   : video02
-                    ? 'border-studio-spotify/70 bg-studio-surface/90 border-solid'
-                    : 'border-studio-border hover:border-studio-spotify/60 bg-studio-bg/60 hover:bg-studio-surface/50'
+                    ? 'border-white/[0.14] bg-[#1C1C21]/90'
+                    : 'border-dashed border-white/[0.12] hover:border-white/[0.24] bg-white/[0.025] hover:bg-white/[0.045]'
               }`}
             >
               <input
@@ -867,61 +849,53 @@ export default function StartupMediaPicker({
               />
 
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div
-                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                      video02
-                        ? 'bg-studio-spotify/20 text-studio-spotify'
-                        : 'bg-studio-surface text-studio-spotify/80 group-hover:text-studio-spotify'
-                    }`}
-                  >
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-[9px] bg-[#30D158]/15 text-[#30D158] flex items-center justify-center shrink-0">
                     <Video className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="text-xs font-bold text-white">3. Video 02 (Hàng 2/5)</div>
-                    <div className="text-[10px] text-slate-400 font-mono">.mp4 · .mov · .webm</div>
+                    <div className="text-[13px] font-semibold text-white">Video 02 (Hàng 2/5)</div>
+                    <div className="text-[11px] text-white/45 font-mono">
+                      .mp4 · .mov · .webm
+                    </div>
                   </div>
                 </div>
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
                     video02
-                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                      : 'bg-slate-700/60 text-slate-300 border border-slate-600/40'
+                      ? 'bg-[#30D158]/15 text-[#30D158]'
+                      : 'bg-white/[0.05] text-white/45'
                   }`}
                 >
-                  {video02 ? 'Đã chọn' : 'Tùy chọn'}
+                  {video02 ? 'Sẵn sàng' : 'Tùy chọn'}
                 </span>
               </div>
 
               {video02 ? (
-                <div className="my-3 space-y-2">
-                  <div className="relative h-24 w-full rounded-lg bg-black border border-studio-border overflow-hidden flex items-center justify-center">
+                <div className="my-3 space-y-2.5">
+                  <div className="relative h-24 w-full rounded-xl bg-black/70 border border-white/[0.08] overflow-hidden flex items-center justify-center">
                     {video02.thumbnailUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={video02.thumbnailUrl}
-                        alt="Video 02 preview"
+                        alt="Xem trước Video 02"
                         className="w-full h-full object-contain"
                       />
                     ) : (
-                      <Loader2 className="w-5 h-5 text-studio-spotify animate-spin" />
+                      <Loader2 className="w-5 h-5 text-[#30D158] animate-spin" />
                     )}
-                    <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-emerald-300 border border-white/10">
+                    <div className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-mono tabular-nums text-white/85">
                       {video02.width}×{video02.height}
                     </div>
-                    <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono text-white border border-white/10">
+                    <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-[10px] font-mono tabular-nums text-white/90">
                       {video02.loading ? '...' : formatShortDuration(video02.duration)}
                     </div>
                   </div>
 
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      {video02.loading ? (
-                        <Loader2 className="w-3.5 h-3.5 text-studio-spotify animate-spin shrink-0" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      )}
-                      <span className="text-[11px] font-medium text-slate-200 truncate">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                      <span className="text-[12px] text-white/85 truncate">
                         {video02.file.name}
                       </span>
                     </div>
@@ -931,8 +905,8 @@ export default function StartupMediaPicker({
                         e.stopPropagation();
                         clearVideo('video02');
                       }}
-                      title="Xóa file"
-                      className="p-1 rounded hover:bg-studio-elevated text-slate-400 hover:text-rose-400 shrink-0"
+                      title="Gỡ tệp"
+                      className="p-1 rounded-md hover:bg-white/[0.08] text-white/45 hover:text-[#FF453A] shrink-0 transition-colors"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -940,85 +914,83 @@ export default function StartupMediaPicker({
                 </div>
               ) : (
                 <div className="my-3 flex flex-col items-center justify-center text-center gap-2 py-2.5">
-                  <div className="w-10 h-10 rounded-full bg-studio-surface border border-studio-border flex items-center justify-center text-slate-400 group-hover:text-studio-spotify group-hover:border-studio-spotify/50 transition-colors">
+                  <div className="w-10 h-10 rounded-full bg-white/[0.05] border border-white/[0.08] flex items-center justify-center text-white/55 group-hover:text-white transition-colors">
                     <Upload className="w-4 h-4" />
                   </div>
-                  <div className="text-xs font-medium text-slate-200">
-                    Kéo thả Video 02 (nếu có)
+                  <div className="text-[12.5px] font-medium text-white/85">
+                    Thả Video 02 (nếu có)
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    Có thể bỏ qua hoặc thêm sau trong Workspace
+                  <div className="text-[11.5px] text-white/45">
+                    Dải sóng nhạc rõ nét ở Hàng 2/5
                   </div>
                 </div>
               )}
 
               {slotError.video02 ? (
-                <div className="text-[11px] text-rose-400">{slotError.video02}</div>
+                <div className="text-[11.5px] text-[#FF453A]">{slotError.video02}</div>
               ) : !video02 ? (
-                <label
+                <div
                   onClick={(e) => e.stopPropagation()}
-                  className="flex items-center gap-2 pt-2 border-t border-studio-border/60 text-[11px] text-slate-300 cursor-pointer select-none"
+                  className="pt-2.5 border-t border-white/[0.07] flex items-center justify-between gap-2"
                 >
-                  <input
-                    type="checkbox"
+                  <span className="text-[11.5px] text-white/65">Dùng lại Video 01</span>
+                  <AppleSwitch
                     checked={reuseVideo01AsVideo02}
-                    onChange={(e) => setReuseVideo01AsVideo02(e.target.checked)}
-                    className="accent-studio-spotify w-3.5 h-3.5 rounded cursor-pointer"
+                    onChange={setReuseVideo01AsVideo02}
+                    title="Tự động dùng Video 01 cho Hàng 2/5 nếu bỏ trống"
                   />
-                  <span>Tự dùng lại Video 01 nếu bỏ trống</span>
-                </label>
+                </div>
               ) : (
-                <div className="text-[10px] text-slate-500">
-                  {formatFileSize(video02.file.size)} · Nhấn để thay file
+                <div className="text-[11px] text-white/40">
+                  {formatFileSize(video02.file.size)} · Nhấn để thay tệp
                 </div>
               )}
             </div>
           </div>
 
-          {/* Primary CTA + Secondary Actions */}
-          <div className="mt-6 flex flex-col items-center gap-3">
+          {/* Primary CTA + Secondary Links */}
+          <div className="mt-7 flex flex-col items-center gap-3.5">
             <button
               id="startup-start-editing-btn"
               type="button"
               disabled={!canStart}
               onClick={handleConfirmStart}
-              className="w-full sm:w-auto sm:min-w-[280px] h-11 px-7 rounded-xl bg-studio-cyan hover:bg-[#2ee5e6] disabled:bg-studio-surface disabled:text-slate-500 disabled:border disabled:border-studio-border text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-studio-cyan/15 disabled:shadow-none transition-all"
+              className="w-full sm:w-auto sm:min-w-[280px] h-11 px-7 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] active:bg-[#0070E0] disabled:bg-white/[0.06] disabled:text-white/30 text-white font-semibold text-[14px] tracking-[-0.01em] flex items-center justify-center gap-2 shadow-apple-sm disabled:shadow-none transition-all"
             >
               {isProbing ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Đang đọc thông tin media...</span>
+                  <span>Đang chuẩn bị media...</span>
                 </>
               ) : (
                 <>
-                  <span>Bắt đầu ghép ngay</span>
+                  <span>Tiếp tục chỉnh khung</span>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}
             </button>
 
             {!canStart && !isProbing && (
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[12px] text-white/45">
                 {!bgm && !video01
-                  ? 'Chọn Nhạc nền (BGM) và Video 01 để bắt đầu'
+                  ? 'Chọn Nhạc nền và Video 01 để tiếp tục'
                   : !bgm
-                    ? 'Còn thiếu Nhạc nền (BGM Audio)'
-                    : 'Còn thiếu Video 01 (Video nền)'}
+                    ? 'Vui lòng chọn thêm Nhạc nền'
+                    : 'Vui lòng chọn thêm Video 01'}
               </p>
             )}
 
-            {/* Subtle Secondary Actions */}
-            <div className="pt-2 flex flex-wrap items-center justify-center gap-4 text-xs">
+            <div className="pt-1 flex flex-wrap items-center justify-center gap-4 text-[12px]">
               {(hasSavedProjects || (mode === 'new-project' && savedProjectsCount > 0)) && (
                 <button
                   id="startup-open-saved-btn"
                   type="button"
                   onClick={onOpenSavedProjects}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-studio-surface/80 hover:bg-studio-elevated border border-studio-border text-slate-200 hover:text-white transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/[0.055] hover:bg-white/[0.09] border border-white/[0.08] text-white/80 hover:text-white transition-colors"
                 >
-                  <FolderOpen className="w-3.5 h-3.5 text-studio-cyan" />
+                  <FolderOpen className="w-3.5 h-3.5 text-[#0A84FF]" />
                   <span>
-                    Mở dự án đã lưu
+                    Dự án đã lưu
                     {savedProjectsCount > 1 ? ` (${savedProjectsCount})` : ''}
                   </span>
                 </button>
@@ -1028,10 +1000,10 @@ export default function StartupMediaPicker({
                 id="startup-demo-sample-btn"
                 type="button"
                 onClick={onUseDemoSample}
-                className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-studio-cyan underline-offset-4 hover:underline transition-colors"
+                className="inline-flex items-center gap-1.5 text-[12px] text-white/50 hover:text-white transition-colors"
               >
-                <Sparkles className="w-3 h-3" />
-                <span>Xem thử mẫu demo</span>
+                <Sparkles className="w-3.5 h-3.5 text-[#0A84FF]" />
+                <span>Mở bản mẫu Demo</span>
               </button>
             </div>
           </div>

@@ -328,8 +328,8 @@ export function createSyntheticDemoBgmWavBlob(durationSec = 18): Blob {
     const kick = Math.sin(2 * Math.PI * (78 * Math.exp(-beatLocal * 6)) * beatLocal) * Math.exp(-beatLocal * 11) * 0.28;
     sample += kick;
 
-    const rainNoise = ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 0.015;
-    sample += rainNoise;
+    const ambientShimmer = ((Math.sin(i * 12.9898) * 43758.5453) % 1) * 0.015;
+    sample += ambientShimmer;
 
     const clamped = Math.max(-0.95, Math.min(0.95, sample));
     view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);

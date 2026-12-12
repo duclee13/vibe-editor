@@ -5,11 +5,9 @@ import {
   Check,
   Crop,
   Lock,
-  Maximize2,
   Pause,
   Play,
   RotateCcw,
-  SlidersHorizontal,
   Unlock,
   X,
 } from 'lucide-react';
@@ -34,6 +32,8 @@ import {
 } from '@/lib/canvas-preview';
 import { formatTimecode } from '@/lib/audio-utils';
 import { CropWorkspaceTarget } from '@/lib/studio-types';
+import AppleSlider from './ui/AppleSlider';
+import SegmentedControl from './ui/SegmentedControl';
 
 interface CropViewportModalProps {
   isOpen: boolean;
@@ -97,11 +97,12 @@ export default function CropViewportModal({
   const [draftOffX, setDraftOffX] = useState<number>(config.activeBar.video2OffsetX);
   const [draftOffY, setDraftOffY] = useState<number>(config.activeBar.video2OffsetY);
 
-  // RED SAFETY LOCK: MUST default to LOCKED and automatically re-lock every time modal/settings opens!
+  // RED SAFETY LOCK: Defaults to LOCKED and automatically resets to LOCKED on every open/close transition!
   const [isV2Unlocked, setIsV2Unlocked] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const prevOpenRef = useRef<boolean>(false);
 
   const [dragState, setDragState] = useState<{
     mode: DragHandleMode;
@@ -110,29 +111,36 @@ export default function CropViewportModal({
     origCrop: CropRect;
   } | null>(null);
 
-  // Sync draft state & FORCE AUTO RE-LOCK of Video 02 red safety lock whenever Crop/Settings opens
+  // Hydrate draft & FORCE AUTO RE-LOCK only when transitioning closed -> open
   useEffect(() => {
+    const wasOpen = prevOpenRef.current;
+    prevOpenRef.current = isOpen;
+
     if (!isOpen) {
       setIsV2Unlocked(false);
+      setDragState(null);
       return;
     }
-    setIsV2Unlocked(false);
-    setTargetTab(initialTarget === 'video02' ? 'video02' : 'video01');
-    setAspectPreset(
-      config.render.aspectRatioPreset === '780:576'
-        ? '65:48'
-        : config.render.aspectRatioPreset
-    );
-    setDraftCustomW(
-      config.render.customRatioWidth ?? roundEven(config.video01.crop.width || 650)
-    );
-    setDraftCustomH(
-      config.render.customRatioHeight ?? roundEven(config.video01.crop.height || 480)
-    );
-    setDraftV1Crop({ ...config.video01.crop });
-    setDraftV2Crop({ ...config.video02.crop });
-    setDraftOffX(config.activeBar.video2OffsetX);
-    setDraftOffY(config.activeBar.video2OffsetY);
+
+    if (!wasOpen) {
+      setIsV2Unlocked(false);
+      setTargetTab(initialTarget === 'video02' ? 'video02' : 'video01');
+      setAspectPreset(
+        config.render.aspectRatioPreset === '780:576'
+          ? '65:48'
+          : config.render.aspectRatioPreset
+      );
+      setDraftCustomW(
+        config.render.customRatioWidth ?? roundEven(config.video01.crop.width || 650)
+      );
+      setDraftCustomH(
+        config.render.customRatioHeight ?? roundEven(config.video01.crop.height || 480)
+      );
+      setDraftV1Crop({ ...config.video01.crop });
+      setDraftV2Crop({ ...config.video02.crop });
+      setDraftOffX(config.activeBar.video2OffsetX);
+      setDraftOffY(config.activeBar.video2OffsetY);
+    }
   }, [
     config.activeBar.video2OffsetX,
     config.activeBar.video2OffsetY,
@@ -160,11 +168,10 @@ export default function CropViewportModal({
 
   const setActiveCrop = (next: CropRect) => {
     if (targetTab === 'video02') {
-      if (!isV2Unlocked) return; // Blocked by red safety lock!
+      if (!isV2Unlocked) return;
       setDraftV2Crop(next);
     } else {
       setDraftV1Crop(next);
-      // While V2 red safety lock is LOCKED, Video 02 automatically mirrors Video 01's exact 65:48 viewport!
       if (!isV2Unlocked) {
         setDraftV2Crop(
           mirrorCropBetweenSources(
@@ -188,7 +195,7 @@ export default function CropViewportModal({
       const canvas = canvasRef.current;
       if (!canvas) return;
       const ratio = usableSourceW / sourceH;
-      const maxDim = 650;
+      const maxDim = 660;
       const cw = ratio >= 1 ? maxDim : Math.max(2, Math.round(maxDim * ratio));
       const ch = ratio >= 1 ? Math.max(2, Math.round(maxDim / ratio)) : maxDim;
       if (canvas.width !== cw || canvas.height !== ch) {
@@ -215,7 +222,17 @@ export default function CropViewportModal({
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
     };
-  }, [config, currentTime, isOpen, isPlaying, mediaFrameTick, mediaSources, sourceH, targetTab, usableSourceW]);
+  }, [
+    config,
+    currentTime,
+    isOpen,
+    isPlaying,
+    mediaFrameTick,
+    mediaSources,
+    sourceH,
+    targetTab,
+    usableSourceW,
+  ]);
 
   // Interactive drag & 4-corner resize handler strictly within usableSourceW (1.58% pre-cropped)
   useEffect(() => {
@@ -312,9 +329,11 @@ export default function CropViewportModal({
     const onUp = () => setDragState(null);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, [aspectPreset, config.render, draftCustomH, draftCustomW, dragState, sourceH, usableSourceW]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -393,68 +412,59 @@ export default function CropViewportModal({
     );
   };
 
+  const centeredDefaultY = Math.round(Math.max(0, (sourceH - activeCrop.height) / 2));
+
   return (
     <div
       id="crop-viewport-workspace"
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5"
+      className="fixed inset-0 z-50 bg-[#09090B]/90 backdrop-blur-2xl flex items-center justify-center p-2.5 sm:p-5"
     >
-      <div className="w-full max-w-5xl h-[93vh] bg-studio-panel border border-studio-border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-[1080px] h-[92vh] bg-[#111114] border border-white/[0.08] rounded-[22px] shadow-apple-sheet flex flex-col overflow-hidden">
         {/* Top Bar */}
-        <div className="h-12 px-4 border-b border-studio-border bg-studio-bg/90 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Crop className="w-4 h-4 text-studio-cyan shrink-0" />
-            <h2 className="text-sm font-bold text-white truncate">
-              Cài Đặt Khung Cắt 65:48 & Dải Nhạc Hàng 2/5
+        <div className="h-12 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Crop className="w-4 h-4 text-[#0A84FF] shrink-0" />
+            <h2 className="text-[14px] font-semibold text-white truncate tracking-[-0.01em]">
+              Cài đặt Khung cắt 65:48
             </h2>
-            <span className="hidden md:inline-flex px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
-              Đã gọt 1.58% thanh cuộn phải
+            <span className="hidden md:inline-flex px-2 py-[1px] rounded-full bg-[#30D158]/15 text-[10.5px] font-medium text-[#30D158]">
+              Tự gọt 1.58% lề phải
             </span>
           </div>
 
-          <div className="flex items-center bg-studio-panel p-0.5 rounded-lg border border-studio-border text-xs shrink-0">
-            <button
-              type="button"
-              onClick={() => setTargetTab('video01')}
-              className={`h-7 px-3 rounded-md font-medium transition-colors ${
-                targetTab === 'video01'
-                  ? 'bg-studio-cyan text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              Khung Video 01 (Nền)
-            </button>
-            <button
-              type="button"
-              onClick={() => setTargetTab('video02')}
-              className={`h-7 px-3 rounded-md font-medium flex items-center gap-1.5 transition-colors ${
-                targetTab === 'video02'
-                  ? 'bg-studio-cyan text-slate-950 font-bold'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              {isV2Unlocked ? (
-                <Unlock className="w-3 h-3 text-rose-500" />
-              ) : (
-                <Lock className="w-3 h-3 text-rose-400" />
-              )}
-              <span>Khung Video 02</span>
-            </button>
-          </div>
+          <SegmentedControl<'video01' | 'video02'>
+            ariaLabel="Chọn nguồn video để xem khung cắt"
+            size="xs"
+            value={targetTab}
+            onChange={setTargetTab}
+            options={[
+              { value: 'video01', label: 'Video 01 (Nền)' },
+              {
+                value: 'video02',
+                label: 'Video 02',
+                icon: isV2Unlocked ? (
+                  <Unlock className="w-3 h-3 text-[#FF453A]" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[#FF453A]" />
+                ),
+              },
+            ]}
+          />
 
           <button
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="w-7 h-7 rounded-md hover:bg-studio-surface flex items-center justify-center text-slate-400 hover:text-white shrink-0"
+            className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/55 hover:text-white shrink-0 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Main Workspace Split */}
+        {/* Main Split Stage */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-          {/* Left/Center: Pre-Cropped Vertical Source Canvas + Round-Knob Timeline Scrubber */}
-          <div className="flex-1 min-h-0 bg-[#0b0c10] flex flex-col items-center justify-between p-3 sm:p-4 gap-3 overflow-hidden">
+          {/* Left Stage: Source Video + Razor-Sharp 65:48 Frame + Round-Knob Scrubber */}
+          <div className="flex-1 min-h-0 bg-[#070709] flex flex-col items-center justify-between p-3 sm:p-5 gap-3.5 overflow-hidden">
             <div className="flex-1 min-h-0 w-full flex items-center justify-center overflow-hidden relative">
               <div
                 ref={stageRef}
@@ -462,10 +472,10 @@ export default function CropViewportModal({
               >
                 <canvas
                   ref={canvasRef}
-                  className="max-h-[calc(93vh-215px)] max-w-full rounded-lg border border-studio-border/80 shadow-2xl object-contain bg-black"
+                  className="max-h-[calc(92vh-215px)] max-w-full rounded-xl border border-white/[0.08] shadow-2xl object-contain bg-black"
                 />
 
-                {/* Interactive Draggable & 4-Corner Resizable 65:48 Viewport Box with 5 Equal Horizontal Rows */}
+                {/* Razor-Sharp 65:48 Crop Frame with 5-Row Dashed Grid */}
                 <div
                   style={{
                     left: `${pctLeft}%`,
@@ -483,25 +493,25 @@ export default function CropViewportModal({
                       origCrop: { ...activeCrop },
                     });
                   }}
-                  className={`absolute border-2 shadow-[0_0_0_9999px_rgba(0,0,0,0.64)] touch-none ${
+                  className={`absolute border-[1.5px] shadow-[0_0_0_9999px_rgba(0,0,0,0.68)] touch-none ${
                     isEditingLockedV2
-                      ? 'border-rose-500/80 cursor-not-allowed'
-                      : 'border-studio-cyan cursor-move'
+                      ? 'border-[#FF453A]/85 cursor-not-allowed'
+                      : 'border-white/95 cursor-move'
                   }`}
                 >
-                  {/* Live Resolution Readout Tag */}
+                  {/* Resolution Pill */}
                   <div
-                    className={`absolute -top-6 left-0 px-2 py-0.5 rounded font-mono text-[10px] font-bold whitespace-nowrap shadow ${
+                    className={`absolute -top-6 left-0 px-2 py-0.5 rounded-md font-mono tabular-nums text-[10.5px] font-medium whitespace-nowrap shadow-md ${
                       isEditingLockedV2
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-studio-cyan text-slate-950'
+                        ? 'bg-[#FF453A] text-white'
+                        : 'bg-[#18181C]/95 border border-white/[0.14] text-white'
                     }`}
                   >
-                    {activeCrop.width} × {activeCrop.height}px ({aspectPreset})
-                    {isEditingLockedV2 ? ' · ĐANG KHÓA THEO VIDEO 01' : ''}
+                    {activeCrop.width} × {activeCrop.height} ({aspectPreset})
+                    {isEditingLockedV2 ? ' · Đang khóa theo Video 01' : ''}
                   </div>
 
-                  {/* 5 Equal Horizontal Rows (20% height each) + Locked Row 2 Music Bar */}
+                  {/* 5 Equal Horizontal Rows (20% each) Highlighting Row 2 Music Bar */}
                   {Array.from({ length: 5 }).map((_, rowIdx) => {
                     const isRow2MusicBar = rowIdx === 1;
                     return (
@@ -513,38 +523,33 @@ export default function CropViewportModal({
                         }}
                         className={`pointer-events-none absolute inset-x-0 flex items-center justify-between px-2 ${
                           isRow2MusicBar
-                            ? 'border-y-2 border-studio-spotify bg-studio-spotify/18'
-                            : 'border-b border-white/20 last:border-b-0'
+                            ? 'border-y border-[#30D158]/90 bg-[#30D158]/14'
+                            : 'border-b border-dashed border-white/20 last:border-b-0'
                         }`}
                       >
                         <span
-                          className={`px-1.5 py-0.2 rounded text-[9px] font-mono ${
+                          className={`px-1.5 py-[1px] rounded text-[9.5px] font-mono tabular-nums ${
                             isRow2MusicBar
-                              ? 'bg-slate-950/90 text-studio-spotify font-bold border border-studio-spotify/50'
-                              : 'bg-black/45 text-white/60'
+                              ? 'bg-black/80 text-[#30D158] font-semibold border border-[#30D158]/40'
+                              : 'bg-black/45 text-white/55'
                           }`}
                         >
                           {isRow2MusicBar
-                            ? 'HÀNG 2/5 · THANH NHẠC ĐANG PHÁT (VIDEO 02)'
+                            ? 'Hàng 2/5 · Dải nhạc đang phát'
                             : `Hàng ${rowIdx + 1}/5`}
                         </span>
-                        {isRow2MusicBar && (
-                          <span className="hidden sm:inline px-1.5 py-0.2 rounded bg-slate-950/85 text-[9px] font-mono text-emerald-300">
-                            Top 20% · Cao 20%
-                          </span>
-                        )}
                       </div>
                     );
                   })}
 
-                  {/* 4 Corner Resize Handles (Hidden while V2 is locked) */}
+                  {/* 4 Clean White Corner Handles */}
                   {!isEditingLockedV2 &&
                     (
                       [
-                        ['resize-nw', '-left-2 -top-2 cursor-nwse-resize'],
-                        ['resize-ne', '-right-2 -top-2 cursor-nesw-resize'],
-                        ['resize-sw', '-left-2 -bottom-2 cursor-nesw-resize'],
-                        ['resize-se', '-right-2 -bottom-2 cursor-nwse-resize'],
+                        ['resize-nw', '-left-1.5 -top-1.5 cursor-nwse-resize'],
+                        ['resize-ne', '-right-1.5 -top-1.5 cursor-nesw-resize'],
+                        ['resize-sw', '-left-1.5 -bottom-1.5 cursor-nesw-resize'],
+                        ['resize-se', '-right-1.5 -bottom-1.5 cursor-nwse-resize'],
                       ] as const
                     ).map(([handleMode, posClass]) => (
                       <div
@@ -558,21 +563,21 @@ export default function CropViewportModal({
                             origCrop: { ...activeCrop },
                           });
                         }}
-                        className={`absolute w-3.5 h-3.5 rounded-sm bg-studio-cyan border-2 border-slate-950 shadow ${posClass}`}
+                        className={`absolute w-3 h-3 rounded-full bg-white border border-black/40 shadow-md ${posClass}`}
                       />
                     ))}
                 </div>
               </div>
             </div>
 
-            {/* Smooth Round-Knob Timeline Scrubber Slider Inside Crop View */}
-            <div className="w-full max-w-2xl rounded-xl bg-studio-panel/95 border border-studio-border px-3.5 py-2.5 flex items-center gap-3 shrink-0 shadow-lg">
+            {/* Sleek Round-Knob Timeline Scrubber Bar */}
+            <div className="w-full max-w-2xl rounded-2xl bg-[#16161A]/95 border border-white/[0.08] px-3.5 py-2.5 flex items-center gap-3 shrink-0 shadow-apple-sm">
               <button
                 id="crop-scrubber-play-btn"
                 type="button"
                 onClick={onTogglePlay}
-                title={isPlaying ? 'Tạm dừng' : 'Phát thử để chọn khung dừng cuộn'}
-                className="w-8 h-8 rounded-full bg-studio-cyan hover:bg-[#2ee5e6] text-slate-950 flex items-center justify-center shrink-0 transition-colors shadow"
+                title={isPlaying ? 'Tạm dừng (Space)' : 'Phát thử để chọn khung dừng cuộn (Space)'}
+                className="w-8 h-8 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white flex items-center justify-center shrink-0 transition-colors"
               >
                 {isPlaying ? (
                   <Pause className="w-3.5 h-3.5 fill-current" />
@@ -581,10 +586,10 @@ export default function CropViewportModal({
                 )}
               </button>
 
-              <div className="flex-1 flex flex-col gap-1">
+              <div className="flex-1 flex flex-col gap-1 min-w-0">
                 <input
                   id="crop-timeline-scrubber"
-                  aria-label="Kéo tua thời gian trong khung cắt"
+                  aria-label="Tua thời gian để kiểm tra khung cắt"
                   type="range"
                   min={0}
                   max={Math.max(0.5, Number(programDuration.toFixed(2)))}
@@ -593,9 +598,11 @@ export default function CropViewportModal({
                   onChange={(e) => onSeek(Number(e.target.value))}
                   className="w-full studio-round-scrubber"
                 />
-                <div className="flex items-center justify-between text-[10px] text-slate-400">
-                  <span>Kéo nút tròn qua đoạn cuộn đầu video để căn khớp 5 hàng bài hát</span>
-                  <span className="font-mono text-studio-cyan font-semibold">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-white/50">
+                  <span className="truncate">
+                    Kéo qua đoạn cuộn đầu video để căn 5 bài hát khớp vào 5 hàng
+                  </span>
+                  <span className="font-mono tabular-nums text-white/90 shrink-0">
                     {formatTimecode(currentTime)} / {formatTimecode(programDuration)}
                   </span>
                 </div>
@@ -603,60 +610,62 @@ export default function CropViewportModal({
             </div>
           </div>
 
-          {/* Right: Aspect Presets, Red Safety Lock & Precision Controls */}
-          <div className="w-full lg:w-80 border-t lg:border-t-0 lg:border-l border-studio-border bg-studio-panel p-4 flex flex-col gap-3.5 overflow-y-auto shrink-0">
-            <div className="space-y-2">
-              <div className="text-xs font-semibold text-white flex items-center gap-1.5">
-                <Maximize2 className="w-3.5 h-3.5 text-studio-cyan" />
-                <span>Tỉ Lệ Khung Đầu Ra</span>
-              </div>
+          {/* Right Inspector: Grouped Cards + Prominent Red Safety Lock */}
+          <div className="w-full lg:w-[332px] border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#111114] p-4 flex flex-col gap-3.5 overflow-y-auto shrink-0">
+            {/* Aspect Ratio Card */}
+            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3 space-y-2.5">
+              <div className="text-[12.5px] font-semibold text-white">Tỉ lệ khung hình</div>
               <div className="grid grid-cols-3 gap-1.5">
-                {ASPECT_RATIO_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.preset}
-                    type="button"
-                    onClick={() => handlePresetClick(opt.preset)}
-                    className={`h-7 rounded border text-xs font-medium transition-colors ${
-                      aspectPreset === opt.preset
-                        ? 'bg-studio-cyan/15 border-studio-cyan text-studio-cyan font-semibold'
-                        : 'bg-studio-bg border-studio-border text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                {ASPECT_RATIO_OPTIONS.map((opt) => {
+                  const active = aspectPreset === opt.preset;
+                  return (
+                    <button
+                      key={opt.preset}
+                      type="button"
+                      onClick={() => handlePresetClick(opt.preset)}
+                      className={`h-8 rounded-lg text-[12px] font-medium transition-all ${
+                        active
+                          ? 'bg-[#0A84FF] text-white shadow-apple-sm'
+                          : 'bg-white/[0.045] hover:bg-white/[0.08] border border-white/[0.06] text-white/75 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
+
               {aspectPreset === 'custom' && (
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Tỉ lệ W</label>
+                    <label className="block text-[11px] text-white/50 mb-1">Ngang (W)</label>
                     <input
                       type="number"
                       min={2}
                       value={draftCustomW}
                       onChange={(e) => applyDraftCustomRatio(Number(e.target.value), draftCustomH)}
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      className="w-full h-8 px-2.5 text-xs font-mono tabular-nums apple-input"
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Tỉ lệ H</label>
+                    <label className="block text-[11px] text-white/50 mb-1">Dọc (H)</label>
                     <input
                       type="number"
                       min={2}
                       value={draftCustomH}
                       onChange={(e) => applyDraftCustomRatio(draftCustomW, Number(e.target.value))}
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      className="w-full h-8 px-2.5 text-xs font-mono tabular-nums apple-input"
                     />
                   </div>
                 </div>
               )}
             </div>
 
-            {/* PROMINENT VIDEO 02 RED SAFETY LOCK CARD */}
-            <div className="rounded-lg bg-rose-950/35 border border-rose-500/60 p-3 space-y-2">
+            {/* PROMINENT RED SAFETY LOCK FOR VIDEO 02 */}
+            <div className="rounded-xl bg-[#FF453A]/[0.08] border border-[#FF453A]/40 p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-rose-200">
-                  Khóa An Toàn Video 02
+                <span className="text-[12.5px] font-semibold text-white">
+                  Khóa an toàn Video 02
                 </span>
                 <button
                   id="crop-v2-red-safety-lock-btn"
@@ -667,7 +676,6 @@ export default function CropViewportModal({
                       if (nextUnlocked) {
                         setTargetTab('video02');
                       } else {
-                        // Re-locking mirrors V1 onto V2 cleanly
                         setDraftV2Crop(
                           mirrorCropBetweenSources(
                             draftV1Crop,
@@ -681,118 +689,105 @@ export default function CropViewportModal({
                       return nextUnlocked;
                     });
                   }}
-                  className={`h-7 px-2.5 rounded-md font-bold text-[11px] flex items-center gap-1.5 transition-all shadow ${
+                  className={`h-7 px-3 rounded-full font-semibold text-[11.5px] flex items-center gap-1.5 transition-all ${
                     isV2Unlocked
-                      ? 'bg-rose-600 hover:bg-rose-500 text-white ring-2 ring-rose-400'
-                      : 'bg-rose-600/25 hover:bg-rose-600/40 text-rose-100 border border-rose-500'
+                      ? 'bg-[#FF453A] hover:bg-[#FF5B52] text-white shadow-apple-sm'
+                      : 'bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] border border-[#FF453A]/60'
                   }`}
                 >
                   {isV2Unlocked ? (
                     <>
                       <Unlock className="w-3.5 h-3.5" />
-                      <span>Đang MỞ KHÓA</span>
+                      <span>Đang mở khóa</span>
                     </>
                   ) : (
                     <>
                       <Lock className="w-3.5 h-3.5" />
-                      <span>Đang KHÓA</span>
+                      <span>Đang khóa</span>
                     </>
                   )}
                 </button>
               </div>
-              <p className="text-[10px] text-rose-200/80 leading-relaxed">
+              <p className="text-[11px] text-white/65 leading-relaxed">
                 {isV2Unlocked
-                  ? 'Đang mở khóa chỉnh riêng Video 02. Khóa đỏ sẽ TỰ ĐỘNG KHÓA LẠI ngay khi bạn đóng cửa sổ Cài đặt.'
-                  : 'Video 02 tự động sao chép 100% khung 65:48 của Video 01 (Hàng 2/5 cố định ở 20%–40%). Bấm nút đỏ nếu cần chỉnh riêng Video 02.'}
+                  ? 'Đang mở khóa để chỉnh riêng Video 02. Sẽ tự động khóa lại khi đóng Cài đặt.'
+                  : 'Mặc định Video 02 tự khớp 100% khung 65:48 của Video 01. Bấm nút đỏ nếu cần chỉnh riêng.'}
               </p>
             </div>
 
-            {/* Real-time Coordinate Readout */}
-            <div className="rounded-lg bg-studio-bg border border-studio-border p-3 space-y-1.5 text-xs">
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Khổ khả dụng ({targetTab === 'video02' ? 'V2' : 'V1'} -1.58%)</span>
-                <span className="font-mono text-white">
+            {/* Crop Coordinates & Y Precision Slider */}
+            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3">
+              <div className="flex items-center justify-between text-[11.5px]">
+                <span className="text-white/55">
+                  Khổ khả dụng ({targetTab === 'video02' ? 'V2' : 'V1'})
+                </span>
+                <span className="font-mono tabular-nums text-white/90">
                   {usableSourceW} × {sourceH}px
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] pt-1 border-t border-studio-border/60">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">X:</span>
-                  <span className="text-studio-cyan">{activeCrop.x}px</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Y:</span>
-                  <span className="text-studio-cyan">{activeCrop.y}px</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">W:</span>
-                  <span className="text-studio-cyan">{activeCrop.width}px</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">H:</span>
-                  <span className="text-studio-cyan">{activeCrop.height}px</span>
-                </div>
-              </div>
-            </div>
 
-            {/* Precision Sliders */}
-            <div
-              className={`space-y-3 transition-opacity ${
-                isEditingLockedV2 ? 'opacity-45 pointer-events-none' : 'opacity-100'
-              }`}
-            >
-              <div className="text-xs font-semibold text-white flex items-center gap-1.5">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-studio-cyan" />
-                <span>Tinh Chỉnh Tọa Độ</span>
+              <div className="grid grid-cols-4 gap-1.5 text-[11px] font-mono tabular-nums">
+                {(
+                  [
+                    ['X', activeCrop.x],
+                    ['Y', activeCrop.y],
+                    ['W', activeCrop.width],
+                    ['H', activeCrop.height],
+                  ] as const
+                ).map(([axis, val]) => (
+                  <div
+                    key={axis}
+                    className="rounded-lg bg-white/[0.04] border border-white/[0.06] px-2 py-1.5 flex flex-col items-center"
+                  >
+                    <span className="text-[10px] text-white/40">{axis}</span>
+                    <span className="text-white/95 font-medium">{val}</span>
+                  </div>
+                ))}
               </div>
 
-              <div>
-                <div className="flex justify-between text-[11px] text-slate-300 mb-1">
-                  <span>Vị trí dọc khung cắt Y</span>
-                  <span className="font-mono text-studio-cyan">{activeCrop.y}px</span>
-                </div>
-                <input
-                  type="range"
-                  disabled={isEditingLockedV2}
-                  min={0}
-                  max={Math.max(1, sourceH - activeCrop.height)}
-                  value={activeCrop.y}
-                  onChange={(e) =>
-                    setActiveCrop({
-                      ...activeCrop,
-                      y: clamp(
-                        Number(e.target.value),
-                        0,
-                        Math.max(0, sourceH - activeCrop.height)
-                      ),
-                    })
-                  }
-                  className="w-full studio-slider"
-                />
-              </div>
+              <AppleSlider
+                label="Vị trí dọc Y"
+                disabled={isEditingLockedV2}
+                min={0}
+                max={Math.max(1, sourceH - activeCrop.height)}
+                step={1}
+                defaultValue={centeredDefaultY}
+                value={activeCrop.y}
+                formatValue={(v) => `${Math.round(v)}px`}
+                onChange={(yVal) =>
+                  setActiveCrop({
+                    ...activeCrop,
+                    y: clamp(yVal, 0, Math.max(0, sourceH - activeCrop.height)),
+                  })
+                }
+              />
 
               {targetTab === 'video02' && (
-                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-studio-border">
+                <div
+                  className={`grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.06] ${
+                    !isV2Unlocked ? 'opacity-40 pointer-events-none' : ''
+                  }`}
+                >
                   <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Bù lệch ΔX (px)</label>
+                    <label className="block text-[11px] text-white/50 mb-1">Bù lệch ΔX (px)</label>
                     <input
                       type="number"
                       disabled={!isV2Unlocked}
                       step={0.5}
                       value={draftOffX}
                       onChange={(e) => setDraftOffX(Number(e.target.value))}
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Bù lệch ΔY (px)</label>
+                    <label className="block text-[11px] text-white/50 mb-1">Bù lệch ΔY (px)</label>
                     <input
                       type="number"
                       disabled={!isV2Unlocked}
                       step={0.5}
                       value={draftOffY}
                       onChange={(e) => setDraftOffY(Number(e.target.value))}
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
                     />
                   </div>
                 </div>
@@ -802,12 +797,13 @@ export default function CropViewportModal({
                 type="button"
                 disabled={isEditingLockedV2}
                 onClick={() => {
-                  const ratio = getAspectRatioValue({
-                    ...config.render,
-                    aspectRatioPreset: aspectPreset,
-                    customRatioWidth: draftCustomW,
-                    customRatioHeight: draftCustomH,
-                  });
+                  const ratio =
+                    aspectPreset === 'custom'
+                      ? Math.max(2, draftCustomW) / Math.max(2, draftCustomH)
+                      : getAspectRatioValue({
+                          ...config.render,
+                          aspectRatioPreset: aspectPreset,
+                        });
                   const c1 = computeCenteredCropForRatio(
                     config.video01.sourceWidth,
                     config.video01.sourceHeight,
@@ -826,25 +822,26 @@ export default function CropViewportModal({
                   setDraftOffX(0);
                   setDraftOffY(0);
                 }}
-                className="w-full h-8 rounded-lg bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-300 flex items-center justify-center gap-1.5"
+                className="w-full h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] disabled:opacity-40 border border-white/[0.07] text-[12px] text-white/80 hover:text-white flex items-center justify-center gap-1.5 transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Căn giữa mặc định 65:48</span>
+                <span>Đặt lại căn giữa 65:48</span>
               </button>
             </div>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="h-14 px-4 border-t border-studio-border bg-studio-bg/90 flex items-center justify-between shrink-0">
-          <span className="text-xs text-slate-400 hidden sm:inline">
-            Kéo khung 65:48 sao cho 5 bài hát nằm gọn trong 5 hàng và bài đang phát nằm đúng <strong>Hàng 2/5</strong>.
+        <div className="h-14 px-5 border-t border-white/[0.08] bg-[#111114] flex items-center justify-between shrink-0">
+          <span className="text-[12px] text-white/50 hidden sm:inline">
+            Căn khung sao cho 5 bài hát nằm gọn trong 5 hàng và bài đang phát khớp vào{' '}
+            <strong className="text-white/85 font-medium">Hàng 2/5</strong>.
           </span>
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex items-center gap-2.5 ml-auto">
             <button
               type="button"
               onClick={onClose}
-              className="h-9 px-4 rounded-lg bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-medium text-slate-200"
+              className="h-9 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[12.5px] font-medium text-white/85 hover:text-white transition-colors"
             >
               Đóng
             </button>
@@ -867,10 +864,10 @@ export default function CropViewportModal({
                 });
                 onClose();
               }}
-              className="h-9 px-5 rounded-lg bg-studio-cyan hover:bg-[#2ae3e4] text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm transition-colors"
+              className="h-9 px-5 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] active:bg-[#0070E0] text-white font-semibold text-[12.5px] flex items-center gap-1.5 shadow-apple-sm transition-all"
             >
               <Check className="w-4 h-4" />
-              <span>Áp dụng → Vào Workspace</span>
+              <span>Áp dụng & Vào Workspace</span>
             </button>
           </div>
         </div>

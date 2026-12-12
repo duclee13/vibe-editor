@@ -23,9 +23,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Vibe Editor Studio — 4K 60-120fps Lyric Video & Spotify Rainy Cut',
+  title: 'Vibe Studio — Trình dựng Lyric Video & Spotify 4K 60–120fps',
   description:
-    'Trình dựng video âm nhạc & lyric kiểu CapCut Studio hỗ trợ Spotify Rainy Lyrics, Tap-to-Sync từng từ, căn khung 6.58:1 và xuất 4K 60fps-120fps qua GitHub Actions VM.',
+    'Trình dựng video âm nhạc chuẩn Studio hỗ trợ khung 65:48, dải nhạc Hàng 2/5, Rich Character Auto-Glow, Tap-to-Sync từng từ và xuất 4K 60–120fps.',
 };
 
 export default function RootLayout({
@@ -38,7 +38,7 @@ export default function RootLayout({
       lang="vi"
       className={`${inter.variable} ${montserrat.variable} ${jetbrainsMono.variable} dark`}
     >
-      <body className="font-sans bg-studio-bg text-slate-100 antialiased">
+      <body className="font-sans bg-studio-bg text-[#F4F4F6] antialiased">
         {children}
       </body>
     </html>

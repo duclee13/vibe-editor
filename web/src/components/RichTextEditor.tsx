@@ -212,8 +212,7 @@ function populateEditorDom(
     const family = span.fontFamily || baseStyle.fontFamily || 'Montserrat';
     const color = span.color || defaultLineColorHex || '#FFFFFF';
     const spanSize = span.fontSize && span.fontSize > 0 ? span.fontSize : baseSize;
-    // Scale relative font size gently inside compact inspector input (12px..22px)
-    const displayPx = Math.max(11, Math.min(24, Math.round(14 * (spanSize / 37))));
+    const displayPx = Math.max(12, Math.min(24, Math.round(14 * (spanSize / 37))));
 
     el.style.fontWeight = bold ? '800' : '500';
     el.style.fontStyle = italic ? 'italic' : 'normal';
@@ -233,10 +232,6 @@ function populateEditorDom(
   }
 }
 
-/**
- * WYSIWYG Rich Content Input Box with live Bold/Italic/Underline, per-character Color,
- * mixed Font Families, Vietnamese IME composition protection, and zero caret-jump.
- */
 export default function RichTextEditor({
   lineId,
   lineIndex,
@@ -255,7 +250,6 @@ export default function RichTextEditor({
 
   const currentSig = serializeSpansSignature(spans, baseStyle, defaultLineColorHex);
 
-  // Sync external span/style changes into DOM without disturbing active typing/IME caret
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
@@ -274,17 +268,20 @@ export default function RichTextEditor({
     }
 
     const hadFocus = document.activeElement === el;
-    const prevSel =
-      hadFocus
-        ? getSelectionCodePointRange(el)
-        : activeSelection && activeSelection.lineId === lineId
-          ? { start: activeSelection.start, end: activeSelection.end }
-          : null;
+    const prevSel = hadFocus
+      ? getSelectionCodePointRange(el)
+      : activeSelection && activeSelection.lineId === lineId
+        ? { start: activeSelection.start, end: activeSelection.end }
+        : null;
 
     populateEditorDom(el, spans, baseStyle, defaultLineColorHex);
     lastRenderedSigRef.current = currentSig;
 
-    if (prevSel && (hadFocus || (activeSelection && activeSelection.lineId === lineId && prevSel.end > prevSel.start))) {
+    if (
+      prevSel &&
+      (hadFocus ||
+        (activeSelection && activeSelection.lineId === lineId && prevSel.end > prevSel.start))
+    ) {
       restoreSelectionCodePointRange(el, prevSel.start, prevSel.end);
     }
   }, [activeSelection, baseStyle, currentSig, defaultLineColorHex, lineId, spans]);
@@ -321,16 +318,14 @@ export default function RichTextEditor({
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-[10px]">
-        <span className="text-slate-400 font-medium">
-          Dòng {lineIndex + 1}
-        </span>
+      <div className="flex items-center justify-between text-[10.5px]">
+        <span className="text-white/45 font-medium">Dòng {lineIndex + 1}</span>
         {isThisLineHighlighted ? (
-          <span className="px-1.5 py-0.2 rounded bg-studio-cyan/20 border border-studio-cyan/40 text-studio-cyan font-mono">
-            Đang chọn {activeSelection.end - activeSelection.start} ký tự
+          <span className="px-1.5 py-[0.5px] rounded-full bg-[#0A84FF]/20 text-[#0A84FF] font-mono tabular-nums">
+            Chọn {activeSelection.end - activeSelection.start} ký tự
           </span>
         ) : (
-          <span className="text-slate-500">Bôi đen chữ để chỉnh riêng từng ký tự</span>
+          <span className="text-white/35">Bôi đen để chỉnh riêng ký tự</span>
         )}
       </div>
 
@@ -370,10 +365,10 @@ export default function RichTextEditor({
           textAlign: baseStyle.align,
         }}
         data-placeholder={`Nhập nội dung dòng ${lineIndex + 1}...`}
-        className={`min-h-[38px] w-full rounded-lg bg-[#0b0c10] border px-2.5 py-2 leading-snug focus:outline-none transition-colors empty:before:content-[attr(data-placeholder)] empty:before:text-slate-600 empty:before:text-xs ${
+        className={`min-h-[40px] w-full rounded-[10px] bg-[#0B0B0E] border px-3 py-2 leading-snug focus:outline-none transition-all empty:before:content-[attr(data-placeholder)] empty:before:text-white/25 empty:before:text-xs ${
           isThisLineHighlighted
-            ? 'border-studio-cyan ring-1 ring-studio-cyan/40'
-            : 'border-studio-border focus:border-studio-cyan'
+            ? 'border-[#0A84FF] ring-2 ring-[#0A84FF]/25'
+            : 'border-white/[0.09] focus:border-[#0A84FF] focus:ring-2 focus:ring-[#0A84FF]/20'
         }`}
       />
     </div>

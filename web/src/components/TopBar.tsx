@@ -1,24 +1,20 @@
 'use client';
 
-import React, { useRef } from 'react';
+import React from 'react';
 import {
+  ChevronDown,
   Crop,
-  Download,
-  FileJson,
   Film,
-  FolderKanban,
   Layout,
-  Mic2,
   PanelLeft,
   PanelRight,
-  Plus,
   Redo2,
-  Sparkles,
+  Share,
   Undo2,
-  Upload,
 } from 'lucide-react';
 import { ProjectConfig } from '../../../shared/schema';
 import { StudioMainTab } from '@/lib/studio-types';
+import SegmentedControl from './ui/SegmentedControl';
 
 interface TopBarProps {
   config: ProjectConfig;
@@ -30,13 +26,7 @@ interface TopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onMainTabChange: (tab: StudioMainTab) => void;
-  onProjectNameChange: (name: string) => void;
   onOpenProjectDrawer: () => void;
-  onCreateNewProject: () => void;
-  onOpenTapSync: () => void;
-  onDownloadProjectJson: () => void;
-  onImportProjectJson: (file: File) => void;
-  onLoadSyntheticDemo: () => void;
   onOpenExportModal: () => void;
   onToggleTabletLeftDrawer: () => void;
   onToggleTabletRightDrawer: () => void;
@@ -52,81 +42,87 @@ export default function TopBar({
   onUndo,
   onRedo,
   onMainTabChange,
-  onProjectNameChange,
   onOpenProjectDrawer,
-  onCreateNewProject,
-  onOpenTapSync,
-  onDownloadProjectJson,
-  onImportProjectJson,
-  onLoadSyntheticDemo,
   onOpenExportModal,
   onToggleTabletLeftDrawer,
   onToggleTabletRightDrawer,
 }: TopBarProps) {
-  const importInputRef = useRef<HTMLInputElement | null>(null);
-
   return (
     <header
       id="studio-top-bar"
-      className="h-12 min-h-[48px] bg-studio-panel border-b border-studio-border px-2.5 sm:px-3 flex items-center justify-between gap-2 select-none shrink-0"
+      className="h-12 min-h-[48px] w-full max-w-full overflow-x-clip bg-[#111114]/95 backdrop-blur-xl border-b border-white/[0.08] px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2 select-none shrink-0 z-30"
     >
-      {/* Left: Brand + Projects Switcher + Inline Project Name + Undo/Redo */}
-      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+      {/* Left: Studio Brand + Compact Project Switcher Pill */}
+      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 sm:flex-1">
         <button
           id="tablet-left-drawer-btn"
           type="button"
           onClick={onToggleTabletLeftDrawer}
-          title="Mở bảng Media / Lyrics (Tablet)"
-          className="hidden md:flex xl:hidden w-7 h-7 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border items-center justify-center text-slate-200 shrink-0"
+          title="Mở bảng Media & Lyrics"
+          aria-label="Mở bảng Media & Lyrics"
+          className="hidden md:flex xl:hidden w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] items-center justify-center text-white/80 hover:text-white transition-colors shrink-0"
         >
-          <PanelLeft className="w-3.5 h-3.5" />
+          <PanelLeft className="w-4 h-4" />
         </button>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="w-7 h-7 rounded-md bg-studio-cyan/15 border border-studio-cyan/40 flex items-center justify-center text-studio-cyan">
-            <Film className="w-4 h-4" />
+        <div className="hidden sm:flex items-center gap-2 shrink-0">
+          <div className="w-7 h-7 rounded-[8px] bg-gradient-to-b from-[#2492FF] to-[#0A84FF] shadow-apple-sm flex items-center justify-center text-white">
+            <Film className="w-3.5 h-3.5" />
           </div>
-          <h1 className="text-xs sm:text-sm font-bold tracking-tight text-white hidden sm:block">
+          <span className="text-[13.5px] font-semibold tracking-[-0.015em] text-white/95 hidden md:inline">
             Vibe
-          </h1>
+          </span>
         </div>
 
         <button
           id="open-projects-drawer-btn"
           type="button"
           onClick={onOpenProjectDrawer}
-          title="Quản lý & chuyển đổi dự án"
-          className="h-7 px-2 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-200 flex items-center gap-1.5 shrink-0 transition-colors"
+          title="Quản lý, đổi tên hoặc tạo dự án mới"
+          className="group h-[30px] max-w-[104px] sm:max-w-[240px] pl-1.5 sm:pl-2.5 pr-1.5 sm:pr-2 rounded-full bg-white/[0.055] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] sm:text-[12.5px] text-white/90 flex items-center gap-1 sm:gap-1.5 min-w-0 transition-all"
         >
-          <FolderKanban className="w-3.5 h-3.5 text-studio-cyan" />
-          <span className="hidden 2xl:inline">Dự án</span>
-          <span className="px-1 rounded bg-studio-bg text-[10px] font-mono text-studio-cyan">
+          <span className="sm:hidden w-4 h-4 rounded-[5px] bg-gradient-to-b from-[#2492FF] to-[#0A84FF] flex items-center justify-center text-white shrink-0">
+            <Film className="w-2.5 h-2.5" />
+          </span>
+          <span className="truncate font-medium">
+            {config.projectName || 'Dự án Vibe'}
+          </span>
+          <span className="hidden xs:inline-block sm:inline-block px-1.5 py-[1px] rounded-full bg-white/[0.08] text-[10.5px] font-mono tabular-nums text-white/65 shrink-0">
             {projectCount}
           </span>
+          <ChevronDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-white/45 group-hover:text-white/80 shrink-0 transition-colors" />
         </button>
+      </div>
 
-        <button
-          id="quick-new-project-btn"
-          type="button"
-          onClick={onCreateNewProject}
-          title="Tạo dự án mới"
-          className="hidden sm:flex w-7 h-7 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border items-center justify-center text-slate-200 hover:text-studio-cyan shrink-0 transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
-
-        <input
-          id="project-name-input"
-          type="text"
-          value={config.projectName}
-          onChange={(e) => onProjectNameChange(e.target.value)}
-          placeholder="Tên dự án..."
-          aria-label="Tên dự án"
-          className="hidden sm:block h-7 min-w-[76px] max-w-[165px] w-full rounded-md bg-studio-surface/50 hover:bg-studio-surface focus:bg-studio-surface border border-studio-border/60 focus:border-studio-cyan px-2 text-xs font-medium text-slate-100 transition-colors focus:outline-none truncate"
+      {/* Center: Clean 2-Tab Apple Segmented Control (Workspace | Cài đặt) */}
+      <div className="shrink-0">
+        <SegmentedControl<StudioMainTab>
+          ariaLabel="Chế độ làm việc"
+          size="sm"
+          value={activeMainTab}
+          onChange={onMainTabChange}
+          options={[
+            {
+              value: 'workspace',
+              id: 'topbar-tab-workspace',
+              label: 'Workspace',
+              icon: <Layout className="w-3.5 h-3.5 hidden sm:block" />,
+              title: 'Không gian dựng chính',
+            },
+            {
+              value: 'settings',
+              id: 'topbar-tab-settings',
+              label: 'Cài đặt',
+              icon: <Crop className="w-3.5 h-3.5 hidden sm:block" />,
+              title: 'Căn khung 65:48 & Dải nhạc Hàng 2/5',
+            },
+          ]}
         />
+      </div>
 
-        {/* Visible Undo & Redo Controls */}
-        <div className="flex items-center bg-studio-bg rounded-md border border-studio-border p-0.5 gap-0.5 shrink-0">
+      {/* Right: Minimal Undo/Redo Pair + Single Refined Xuất Video Pill */}
+      <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 sm:flex-1">
+        <div className="flex items-center rounded-full bg-white/[0.05] border border-white/[0.08] p-[2px]">
           <button
             id="topbar-undo-btn"
             type="button"
@@ -134,10 +130,11 @@ export default function TopBar({
             onClick={onUndo}
             title="Hoàn tác (Ctrl+Z)"
             aria-label="Hoàn tác (Ctrl+Z)"
-            className="w-6 h-6 rounded flex items-center justify-center text-slate-200 hover:bg-studio-surface hover:text-studio-cyan disabled:opacity-30 disabled:pointer-events-none transition-colors"
+            className="w-6 sm:w-7 h-[26px] rounded-full flex items-center justify-center text-white/85 hover:bg-white/[0.09] hover:text-white disabled:opacity-25 disabled:pointer-events-none transition-colors"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
+          <div className="w-px h-3.5 bg-white/[0.08]" />
           <button
             id="topbar-redo-btn"
             type="button"
@@ -145,114 +142,25 @@ export default function TopBar({
             onClick={onRedo}
             title="Làm lại (Ctrl+Y / Ctrl+Shift+Z)"
             aria-label="Làm lại (Ctrl+Y / Ctrl+Shift+Z)"
-            className="w-6 h-6 rounded flex items-center justify-center text-slate-200 hover:bg-studio-surface hover:text-studio-cyan disabled:opacity-30 disabled:pointer-events-none transition-colors"
+            className="w-6 sm:w-7 h-[26px] rounded-full flex items-center justify-center text-white/85 hover:bg-white/[0.09] hover:text-white disabled:opacity-25 disabled:pointer-events-none transition-colors"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
         </div>
-      </div>
-
-      {/* Center: Streamlined 2-Tab Navigation (Workspace | Cài đặt) */}
-      <nav
-        aria-label="Chế độ chính"
-        className="flex items-center bg-studio-bg p-0.5 rounded-lg border border-studio-border gap-1 shrink-0"
-      >
-        <button
-          id="topbar-tab-workspace"
-          type="button"
-          onClick={() => onMainTabChange('workspace')}
-          className={`h-7 px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap ${
-            activeMainTab === 'workspace'
-              ? 'bg-studio-cyan text-slate-950 font-bold shadow-sm'
-              : 'text-slate-300 hover:text-white hover:bg-studio-surface'
-          }`}
-        >
-          <Layout className="w-3.5 h-3.5" />
-          <span>Workspace</span>
-        </button>
-
-        <button
-          id="topbar-tab-settings"
-          type="button"
-          onClick={() => onMainTabChange('settings')}
-          className={`h-7 px-3 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all whitespace-nowrap ${
-            activeMainTab === 'settings'
-              ? 'bg-studio-cyan text-slate-950 font-bold shadow-sm'
-              : 'text-slate-300 hover:text-white hover:bg-studio-surface'
-          }`}
-        >
-          <Crop className="w-3.5 h-3.5" />
-          <span>Cài đặt</span>
-        </button>
-      </nav>
-
-      {/* Right: Studio Actions */}
-      <div className="flex items-center justify-end gap-1 sm:gap-1.5 shrink-0 flex-1">
-        <button
-          id="load-demo-btn"
-          type="button"
-          onClick={onLoadSyntheticDemo}
-          title="Nạp nhạc nền & Spotify Demo tổng hợp"
-          className="hidden md:flex h-7 px-2 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-200 items-center gap-1 transition-colors"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-studio-spotify" />
-          <span className="hidden 2xl:inline">Demo</span>
-        </button>
-
-        <button
-          id="open-tapsync-btn"
-          type="button"
-          onClick={onOpenTapSync}
-          title="Mở trình gõ nhịp Tap-Sync Lyrics"
-          className="h-7 px-2 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-medium text-slate-100 flex items-center gap-1.5 transition-colors"
-        >
-          <Mic2 className="w-3.5 h-3.5 text-studio-cyan" />
-          <span className="hidden lg:inline">Tap-Sync</span>
-        </button>
-
-        <input
-          ref={importInputRef}
-          type="file"
-          accept=".json,application/json"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) onImportProjectJson(f);
-            e.target.value = '';
-          }}
-        />
-
-        <button
-          id="import-project-json-btn"
-          type="button"
-          onClick={() => importInputRef.current?.click()}
-          title="Mở file project.json"
-          className="hidden sm:flex h-7 px-2 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-300 hover:text-white items-center gap-1 transition-colors"
-        >
-          <Upload className="w-3.5 h-3.5" />
-        </button>
-
-        <button
-          id="download-project-json-btn"
-          type="button"
-          onClick={onDownloadProjectJson}
-          title="Tải cấu hình project.json"
-          className="hidden md:flex h-7 px-2 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs text-slate-200 items-center gap-1 transition-colors"
-        >
-          <FileJson className="w-3.5 h-3.5 text-amber-400" />
-          <span className="hidden 2xl:inline">JSON</span>
-        </button>
 
         <button
           id="open-export-4k-btn"
           type="button"
           onClick={onOpenExportModal}
-          className="h-7 px-2.5 sm:px-3 rounded-md bg-studio-cyan hover:bg-[#2be4e5] text-slate-950 font-bold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors shadow-sm"
+          title="Xuất video chất lượng cao (4K / 60–120fps)"
+          className="h-[30px] px-2.5 sm:px-3.5 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] active:bg-[#0070E0] text-white font-medium text-[12px] sm:text-[12.5px] tracking-[-0.01em] flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 shadow-apple-sm transition-all"
         >
-          <Download className="w-3.5 h-3.5 shrink-0" />
-          <span>Xuất 4K</span>
+          <Share className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Xuất<span className="hidden sm:inline"> Video</span>
+          </span>
           {activeExportCount > 0 && (
-            <span className="px-1 rounded-full bg-slate-950 text-studio-cyan text-[10px] font-mono">
+            <span className="px-1.5 py-[0.5px] rounded-full bg-black/30 text-white text-[10.5px] font-mono tabular-nums">
               {activeExportCount}
             </span>
           )}
@@ -262,10 +170,11 @@ export default function TopBar({
           id="tablet-right-drawer-btn"
           type="button"
           onClick={onToggleTabletRightDrawer}
-          title="Mở bảng Inspector (Tablet)"
-          className="hidden md:flex xl:hidden w-7 h-7 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border items-center justify-center text-slate-200 shrink-0"
+          title="Mở bảng Thuộc tính (Inspector)"
+          aria-label="Mở bảng Thuộc tính"
+          className="hidden md:flex xl:hidden w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] items-center justify-center text-white/80 hover:text-white transition-colors shrink-0"
         >
-          <PanelRight className="w-3.5 h-3.5" />
+          <PanelRight className="w-4 h-4" />
         </button>
       </div>
     </header>

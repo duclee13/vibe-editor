@@ -244,6 +244,8 @@ export default function VibeEditorStudio() {
   const fullscreenControllerRef = useRef<FullscreenController | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastFrameWallMsRef = useRef<number>(0);
+  const currentTimeRef = useRef<number>(0);
+  currentTimeRef.current = currentTime;
 
   // Batch Clipboard & Complete Undo/Redo History Stack
   const clipboardSegmentsRef = useRef<LyricSegment[]>([]);
@@ -739,6 +741,7 @@ export default function VibeEditorStudio() {
   const seekTo = useCallback(
     (time: number) => {
       const clamped = clamp(time, 0, timelineLimit);
+      currentTimeRef.current = clamped;
       setCurrentTime(clamped);
 
       const audio = bgmAudioRef.current;
@@ -801,9 +804,10 @@ export default function VibeEditorStudio() {
       return;
     }
 
-    let startAt = currentTime;
+    let startAt = currentTimeRef.current;
     if (startAt >= programDuration - 0.04) {
       startAt = 0;
+      currentTimeRef.current = 0;
       setCurrentTime(0);
     }
 
@@ -828,7 +832,6 @@ export default function VibeEditorStudio() {
     applyPreviewVolume,
     bgmUrl,
     config.bgm,
-    currentTime,
     ensureAudioGainGraph,
     isPlaying,
     pausePlayback,
@@ -843,11 +846,12 @@ export default function VibeEditorStudio() {
       const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastFrameWallMsRef.current) / 1000));
       lastFrameWallMsRef.current = nowMs;
 
+      const prevTime = currentTimeRef.current;
       const audio = bgmAudioRef.current;
       const bgmEff = getEffectiveBgmDuration(config.bgm);
       let nextTime: number;
 
-      if (audio && !audio.paused && audio.readyState >= 2 && currentTime < bgmEff - 0.02) {
+      if (audio && !audio.paused && audio.readyState >= 2 && prevTime < bgmEff - 0.02) {
         nextTime = Math.max(
           0,
           (audio.currentTime - config.bgm.trimStart) / Math.max(0.25, config.bgm.speed)
@@ -861,18 +865,20 @@ export default function VibeEditorStudio() {
         }
         applyPreviewVolume(fadeGain);
       } else {
-        if (audio && !audio.paused && currentTime >= bgmEff) {
+        if (audio && !audio.paused && prevTime >= bgmEff) {
           audio.pause();
         }
-        nextTime = currentTime + dtSec;
+        nextTime = prevTime + dtSec;
       }
 
       if (nextTime >= programDuration) {
+        currentTimeRef.current = programDuration;
         setCurrentTime(programDuration);
         pausePlayback();
         return;
       }
 
+      currentTimeRef.current = nextTime;
       setCurrentTime(nextTime);
       syncVideoElementsToTime(nextTime, true);
       rafIdRef.current = requestAnimationFrame(loop);
@@ -886,7 +892,6 @@ export default function VibeEditorStudio() {
   }, [
     applyPreviewVolume,
     config.bgm,
-    currentTime,
     isPlaying,
     pausePlayback,
     programDuration,
@@ -2680,9 +2685,11 @@ export default function VibeEditorStudio() {
   const rightInspectorEl = (
     <RightInspector
       config={config}
+      mediaStatus={mediaStatus}
       selectedItem={selectedItem}
       selectedSegmentIds={selectedSegmentIds}
       currentTime={currentTime}
+      programDuration={programDuration}
       onOpenCropWorkspace={(target) => openCropSettings(target)}
       onDeleteSelected={handleDeleteSelected}
       onSelectItem={handleSelectItem}
@@ -2690,6 +2697,9 @@ export default function VibeEditorStudio() {
         pausePlayback();
         setIsTapSyncOpen(true);
       }}
+      onUploadBgm={(f) => void handleUploadBgm(f)}
+      onUploadVideo01={handleUploadVideo01}
+      onUploadVideo02={handleUploadVideo02}
       onUploadCustomFont={handleUploadCustomFont}
       onUpdateConfig={updateConfig}
     />
@@ -2764,7 +2774,7 @@ export default function VibeEditorStudio() {
         className="hidden"
       />
 
-      {/* 1. Top Studio Navigation Bar (Undo/Redo + Workspace | Cài đặt) */}
+      {/* 1. Unified 48px macOS-Style TopBar */}
       <TopBar
         config={config}
         projectCount={projects.length}
@@ -2775,18 +2785,7 @@ export default function VibeEditorStudio() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onMainTabChange={handleMainTabChange}
-        onProjectNameChange={(projectName) =>
-          updateConfig((prev) => ({ ...prev, projectName }))
-        }
         onOpenProjectDrawer={() => setIsProjectDrawerOpen(true)}
-        onCreateNewProject={handleCreateNewProject}
-        onOpenTapSync={() => {
-          pausePlayback();
-          setIsTapSyncOpen(true);
-        }}
-        onDownloadProjectJson={handleDownloadProjectJson}
-        onImportProjectJson={(f) => void handleImportProjectJson(f)}
-        onLoadSyntheticDemo={() => void handleLoadSyntheticDemo()}
         onOpenExportModal={() => {
           pausePlayback();
           setIsExportOpen(true);
@@ -2807,10 +2806,10 @@ export default function VibeEditorStudio() {
 
         {tabletLeftOpen && (
           <div
-            className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/55"
+            className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/60 backdrop-blur-sm"
             onClick={() => setTabletLeftOpen(false)}
           >
-            <div className="w-80 h-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="w-[300px] h-full shadow-apple-sheet" onClick={(e) => e.stopPropagation()}>
               {leftPanelEl}
             </div>
           </div>
@@ -2844,25 +2843,25 @@ export default function VibeEditorStudio() {
 
         {tabletRightOpen && (
           <div
-            className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/55 justify-end"
+            className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/60 backdrop-blur-sm justify-end"
             onClick={() => setTabletRightOpen(false)}
           >
-            <div className="w-88 max-w-sm h-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="w-[340px] max-w-sm h-full shadow-apple-sheet" onClick={(e) => e.stopPropagation()}>
               {rightInspectorEl}
             </div>
           </div>
         )}
 
-        {/* Mobile (< 768px) Tabbed Bottom Control Drawer */}
-        <div className="flex md:hidden flex-1 min-h-0 flex-col overflow-hidden border-t border-studio-border">
-          <div className="h-9 bg-studio-panel border-b border-studio-border grid grid-cols-3 p-1 gap-1 shrink-0">
+        {/* Mobile (< 768px) Touch-Friendly (>=40px) Tabbed Bottom Control Drawer */}
+        <div className="flex md:hidden flex-1 min-h-0 flex-col overflow-hidden border-t border-white/[0.08]">
+          <div className="h-11 bg-[#111114] border-b border-white/[0.08] grid grid-cols-3 p-1 gap-1 shrink-0">
             <button
               type="button"
               onClick={() => setMobilePane('timeline')}
-              className={`rounded text-xs font-medium flex items-center justify-center gap-1 ${
+              className={`min-h-[36px] rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
                 mobilePane === 'timeline'
-                  ? 'bg-studio-cyan text-slate-950 font-bold'
-                  : 'text-slate-300'
+                  ? 'bg-[#2C2C33] text-white shadow-apple-pill'
+                  : 'text-white/55 hover:text-white'
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
@@ -2871,26 +2870,26 @@ export default function VibeEditorStudio() {
             <button
               type="button"
               onClick={() => setMobilePane('left')}
-              className={`rounded text-xs font-medium flex items-center justify-center gap-1 ${
+              className={`min-h-[36px] rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
                 mobilePane === 'left'
-                  ? 'bg-studio-cyan text-slate-950 font-bold'
-                  : 'text-slate-300'
+                  ? 'bg-[#2C2C33] text-white shadow-apple-pill'
+                  : 'text-white/55 hover:text-white'
               }`}
             >
               <FolderOpen className="w-3.5 h-3.5" />
-              <span>Media / Lyrics</span>
+              <span>Media</span>
             </button>
             <button
               type="button"
               onClick={() => setMobilePane('inspector')}
-              className={`rounded text-xs font-medium flex items-center justify-center gap-1 ${
+              className={`min-h-[36px] rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
                 mobilePane === 'inspector'
-                  ? 'bg-studio-cyan text-slate-950 font-bold'
-                  : 'text-slate-300'
+                  ? 'bg-[#2C2C33] text-white shadow-apple-pill'
+                  : 'text-white/55 hover:text-white'
               }`}
             >
               <Sliders className="w-3.5 h-3.5" />
-              <span>Inspector</span>
+              <span>Thuộc tính</span>
             </button>
           </div>
 
@@ -2938,6 +2937,8 @@ export default function VibeEditorStudio() {
         onRenameProject={handleRenameProject}
         onDuplicateProject={handleDuplicateProject}
         onDeleteProject={handleDeleteProject}
+        onDownloadProjectJson={handleDownloadProjectJson}
+        onImportProjectJson={(f) => void handleImportProjectJson(f)}
       />
 
       {/* 6. Dedicated Cài đặt (65:48 Crop + Row 2/5 Music Bar + Red Safety Lock + Scrubber) */}

@@ -6,9 +6,11 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   ArrowUp,
+  ClipboardPaste,
   Copy,
   Eye,
   EyeOff,
+  Files,
   GripHorizontal,
   GripVertical,
   Layers,
@@ -33,7 +35,6 @@ import {
 import { clamp } from '../../../shared/easing';
 import {
   collectTimelineSnapTargets,
-  compactLyricLanes,
   getSameLaneResizeBounds,
   hasLaneCollision,
   insertEmptyLyricLaneBelow,
@@ -45,6 +46,7 @@ import {
 } from '../../../shared/timeline-utils';
 import { SelectedTimelineItem, TrackVisibilityState } from '@/lib/studio-types';
 import { formatTimecode } from '@/lib/audio-utils';
+import AppleSlider from './ui/AppleSlider';
 
 const HOLD_ARM_MS = 200; // 0.2s press-and-hold protection for object move & layer reorder
 const OCCUPIED_INSERT_HOVER_MS = 750; // 0.75s hover on occupied slot -> auto-insert layer below
@@ -194,13 +196,11 @@ export default function TimelinePanel({
   const [occupiedHoverIndicator, setOccupiedHoverIndicator] =
     useState<OccupiedHoverIndicator | null>(null);
 
-  // Layer header vertical drag-reorder state (0.2s press-and-hold)
   const [layerDrag, setLayerDrag] = useState<{
     fromLane: number;
     overLane: number;
   } | null>(null);
 
-  // Smooth spawn animation staging for batch Ctrl+D / Ctrl+V
   const [stagedSpawnMap, setStagedSpawnMap] = useState<Map<string, SpawnAnimationOrigin>>(
     new Map()
   );
@@ -219,7 +219,6 @@ export default function TimelinePanel({
     return () => clearTimeout(timer);
   }, [spawnOrigins]);
 
-  // 0.2s hold timer for clip body move
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHoldRef = useRef<{
     target: ArmedClipKind;
@@ -230,7 +229,6 @@ export default function TimelinePanel({
     narrowToSegmentIdOnQuickClick?: string;
   } | null>(null);
 
-  // 0.2s hold timer for layer header depth reorder
   const layerHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingLayerHoldRef = useRef<{
     laneIdx: number;
@@ -238,7 +236,6 @@ export default function TimelinePanel({
     downY: number;
   } | null>(null);
 
-  // 0.75s hover timer over occupied slot -> auto-insert new layer below
   const occupiedHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const occupiedHoverAnchorRef = useRef<{
     laneIndex: number;
@@ -300,7 +297,6 @@ export default function TimelinePanel({
 
   const trackPixelWidth = Math.max(520, Math.round(timelineLimit * pxPerSec));
 
-  // Sync ruler scrollLeft strictly with tracks horizontal scroll (1:1 zero lag)
   const handleTracksScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     if (rulerScrollRef.current) {
       rulerScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
@@ -324,7 +320,7 @@ export default function TimelinePanel({
     const container = scrollContainerRef.current;
     if (!container) return;
 
-    const headerOffset = 152;
+    const headerOffset = 156;
     const viewLeft = container.scrollLeft;
     const viewWidth = Math.max(120, container.clientWidth - headerOffset);
 
@@ -369,7 +365,6 @@ export default function TimelinePanel({
     setHoldingLayerIndex(null);
   }, []);
 
-  // Build batch drag target for lyric clip
   const buildLyricBatchTarget = useCallback(
     (clickedSeg: LyricSegment, activeIds: string[]): ArmedClipKind => {
       const idSet = new Set(activeIds.includes(clickedSeg.id) ? activeIds : [clickedSeg.id]);
@@ -394,11 +389,7 @@ export default function TimelinePanel({
     [config.lyrics]
   );
 
-  // Clip body pointer down:
-  // - Ctrl/Cmd + Left-click => multi-select toggle (no drag)
-  // - Quick Left-click (<200ms) => select ONLY, never moves!
-  // - Left-click press-and-hold 200ms (0.2s) => arm single or batch drag
-  // - Right-click (button === 2) => arm immediate single or batch drag + free snap override
+  // 0.2s press-and-hold protection for clip body move (instant right-click free drag)
   const handleLyricClipPointerDown = useCallback(
     (e: React.PointerEvent, seg: LyricSegment) => {
       e.stopPropagation();
@@ -472,8 +463,7 @@ export default function TimelinePanel({
     ]
   );
 
-  // Edge / Resize Handle Pointer Down:
-  // SEPARATE from drag protection — responds INSTANTLY (0ms delay) on left-click AND right-click!
+  // Instant 0ms response for left & right trim/resize handles!
   const handleEdgePointerDown = useCallback(
     (e: React.PointerEvent, target: ArmedClipKind) => {
       e.stopPropagation();
@@ -493,7 +483,6 @@ export default function TimelinePanel({
         onSelectItem({ kind: 'bgm' });
       }
 
-      // 0ms immediate resize arming!
       setActiveClipDrag({
         target,
         armedClientX: e.clientX,
@@ -508,7 +497,7 @@ export default function TimelinePanel({
     [clearOccupiedHover, clearPendingHold, onSelectItem, onToggleSelectSegment]
   );
 
-  // Layer Header Pointer Down (0.2s press-and-hold to reorder depth; quick click <0.2s selects layer)
+  // 0.2s press-and-hold drag on layer header to reorder layer depth
   const handleLayerHeaderPointerDown = useCallback(
     (e: React.PointerEvent, laneIdx: number) => {
       e.stopPropagation();
@@ -541,7 +530,7 @@ export default function TimelinePanel({
     [clearPendingLayerHold]
   );
 
-  // Pre-arm jitter/quick-release guard (<200ms -> select only, zero movement) for both clips & layer headers
+  // Pre-arm jitter/quick-release guard (<200ms -> select only, zero movement)
   useEffect(() => {
     const onPreMove = (e: PointerEvent) => {
       const pending = pendingHoldRef.current;
@@ -622,18 +611,17 @@ export default function TimelinePanel({
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, [clientXToRawTime, config, onSeek, playheadScrub, pxPerSec, timelineLimit]);
 
-  // Schedule or clear the 0.75s auto-insert-layer-below timer while dragging over an occupied slot
+  // 0.75s hover on occupied slot -> auto-insert new layer directly below
   const updateOccupiedSlotHover = useCallback(
-    (
-      collision: OccupiedHoverIndicator | null,
-      clientX: number
-    ) => {
+    (collision: OccupiedHoverIndicator | null, clientX: number) => {
       if (!collision) {
         if (occupiedHoverAnchorRef.current || occupiedHoverTimerRef.current) {
           clearOccupiedHover();
@@ -673,7 +661,6 @@ export default function TimelinePanel({
         const draggedIds = new Set(liveDrag.target.items.map((it) => it.id));
         const hoveredLane = collision.laneIndex;
 
-        // Confirm the dragged items are still colliding on hoveredLane at fire time
         const stillColliding = liveDrag.target.items.some((it) => {
           const itemLane = Math.max(0, it.origLane + liveDrag.deltaLane);
           const itemStart = Math.max(0, it.origStart + liveDrag.deltaSec);
@@ -686,7 +673,6 @@ export default function TimelinePanel({
 
         if (!stillColliding) return;
 
-        // 1. Insert a brand-new empty layer directly BELOW hoveredLane (at hoveredLane + 1)
         onUpdateConfigRef.current((prev) => {
           const curCount = Math.max(
             1,
@@ -706,7 +692,6 @@ export default function TimelinePanel({
           };
         });
 
-        // 2. Smoothly slide the dragged object onto the newly inserted layer below!
         setActiveClipDrag((prev) => {
           if (!prev || prev.target.kind !== 'lyric-batch-move') return prev;
           return {
@@ -720,7 +705,7 @@ export default function TimelinePanel({
     [clearOccupiedHover]
   );
 
-  // Active Single / Batch Clip Drag Move, Strict Non-Overlapping Resize & Drop
+  // Active Single / Batch Clip Drag Move, Non-Overlapping Resize & Drop
   useEffect(() => {
     if (!activeClipDrag) return;
 
@@ -776,7 +761,6 @@ export default function TimelinePanel({
           Math.max(-minOrigLane, laneCount - maxOrigLane)
         );
 
-        // Detect collision on occupied lane to drive the 0.75s auto-insert-layer-below timer
         let foundCollision: OccupiedHoverIndicator | null = null;
         for (const it of t.items) {
           const candLane = Math.max(0, it.origLane + finalDeltaLane);
@@ -809,7 +793,6 @@ export default function TimelinePanel({
           excludeSegmentIds: t.segmentId,
           includePlayheadTime: currentTime,
         });
-        // Hard non-overlapping bounds against same-lane neighbors!
         const bounds = getSameLaneResizeBounds(
           config.lyrics,
           t.segmentId,
@@ -1044,9 +1027,11 @@ export default function TimelinePanel({
 
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
     return () => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
     };
   }, [
     activeClipDrag,
@@ -1076,11 +1061,16 @@ export default function TimelinePanel({
       }
       setLayerDrag(null);
     };
+    const onCancel = () => {
+      setLayerDrag(null);
+    };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
     };
   }, [laneCount, layerDrag, onReorderLayer]);
 
@@ -1094,9 +1084,11 @@ export default function TimelinePanel({
     const onUp = () => setIsResizingHeight(false);
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, [isResizingHeight, onTimelineHeightChange]);
 
@@ -1131,28 +1123,29 @@ export default function TimelinePanel({
       id="studio-timeline-panel"
       style={{ height: `${timelineHeight}px` }}
       onContextMenu={(e) => e.preventDefault()}
-      className="shrink-0 bg-studio-panel border-t border-studio-border flex flex-col select-none relative"
+      className="shrink-0 bg-[#111114] border-t border-white/[0.08] flex flex-col select-none relative"
     >
-      {/* Resizable Top Drag Handle (Desktop/Tablet) */}
+      {/* Resizable Top Splitter Handle */}
       <div
         onPointerDown={() => setIsResizingHeight(true)}
-        title="Kéo để thay đổi chiều cao vùng Timeline"
-        className="hidden md:flex h-1.5 w-full bg-studio-bg hover:bg-studio-cyan/40 cursor-row-resize items-center justify-center transition-colors shrink-0"
+        title="Kéo để thay đổi chiều cao Timeline"
+        className="hidden md:flex h-1.5 w-full bg-[#0D0D10] hover:bg-[#0A84FF]/35 cursor-row-resize items-center justify-center transition-colors shrink-0"
       >
-        <GripHorizontal className="w-3.5 h-2.5 text-slate-600" />
+        <GripHorizontal className="w-3.5 h-2.5 text-white/25" />
       </div>
 
-      {/* Timeline Toolbar */}
-      <div className="h-9 px-2.5 sm:px-3 border-b border-studio-border bg-studio-bg/85 flex items-center justify-between gap-1.5 text-xs overflow-x-auto shrink-0">
+      {/* Apple Timeline Control Strip */}
+      <div className="h-9 px-2.5 sm:px-3.5 border-b border-white/[0.08] bg-[#111114] flex items-center justify-between gap-2 text-xs overflow-x-auto shrink-0">
+        {/* Left Editing Actions */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             id="timeline-split-btn"
             type="button"
             onClick={onSplitAtPlayhead}
-            title="Tách đoạn tại Playhead (Ctrl+B)"
-            className="h-6 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-200 flex items-center gap-1"
+            title="Tách tại Playhead (Ctrl+B)"
+            className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1.5 transition-colors"
           >
-            <Scissors className="w-3 h-3 text-studio-cyan" />
+            <Scissors className="w-3 h-3 text-[#0A84FF]" />
             <span className="hidden sm:inline">Tách</span>
           </button>
 
@@ -1160,8 +1153,8 @@ export default function TimelinePanel({
             id="timeline-trim-left-btn"
             type="button"
             onClick={onTrimLeftAtPlayhead}
-            title="Trim đầu tới Playhead (Q)"
-            className="h-6 px-1.5 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-200 flex items-center gap-1"
+            title="Cắt đầu tới Playhead (Q)"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
           >
             <ArrowLeftToLine className="w-3 h-3" />
             <span className="hidden lg:inline">Q</span>
@@ -1171,42 +1164,44 @@ export default function TimelinePanel({
             id="timeline-trim-right-btn"
             type="button"
             onClick={onTrimRightAtPlayhead}
-            title="Trim cuối tới Playhead (W)"
-            className="h-6 px-1.5 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-200 flex items-center gap-1"
+            title="Cắt cuối tới Playhead (W)"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
           >
             <ArrowRightToLine className="w-3 h-3" />
             <span className="hidden lg:inline">W</span>
           </button>
 
-          <div className="w-px h-4 bg-studio-border mx-0.5" />
+          <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
 
           <button
             id="timeline-copy-btn"
             type="button"
             onClick={onCopySelected}
-            title="Sao chép (Ctrl+C)"
-            className="h-6 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 hover:text-white"
+            title="Sao chép đối tượng (Ctrl+C)"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
           >
-            Ctrl+C
+            <Copy className="w-3 h-3" />
+            <span className="hidden md:inline">Chép</span>
           </button>
           <button
             id="timeline-paste-btn"
             type="button"
             onClick={onPasteAtPlayhead}
             title="Dán tại Playhead (Ctrl+V)"
-            className="h-6 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 hover:text-white"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
           >
-            Ctrl+V
+            <ClipboardPaste className="w-3 h-3" />
+            <span className="hidden md:inline">Dán</span>
           </button>
           <button
             id="timeline-duplicate-btn"
             type="button"
             onClick={onDuplicateSelected}
             title="Nhân bản thẳng hàng xuống tầng mới (Ctrl+D)"
-            className="h-6 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-studio-cyan flex items-center gap-1"
+            className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1.5 transition-colors"
           >
-            <Copy className="w-3 h-3" />
-            <span>Ctrl+D</span>
+            <Files className="w-3 h-3 text-[#0A84FF]" />
+            <span className="hidden sm:inline">Nhân bản</span>
           </button>
 
           {selectedSegmentIds.length > 0 && (
@@ -1215,87 +1210,89 @@ export default function TimelinePanel({
               type="button"
               onClick={onDeleteSelected}
               title="Xóa đối tượng đang chọn (Delete / Backspace)"
-              className="h-6 px-2 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-[11px] text-rose-300 flex items-center gap-1"
+              className="h-7 px-2.5 rounded-lg bg-[#FF453A]/15 hover:bg-[#FF453A]/25 border border-[#FF453A]/35 text-[11.5px] text-[#FF6961] font-medium flex items-center gap-1 transition-colors"
             >
               <Trash2 className="w-3 h-3" />
-              <span>Xóa ({selectedSegmentIds.length})</span>
+              <span className="tabular-nums">Xóa ({selectedSegmentIds.length})</span>
             </button>
           )}
-
-          <span className="hidden 2xl:inline text-[10px] text-slate-500 ml-1">
-            Giữ 0.2s để di chuyển · Kéo mép để resize ngay · Đè lên clip 0.75s tự chèn Layer dưới
-          </span>
         </div>
 
-        {/* Right: Track Visibility + Zoom */}
-        <div className="flex items-center gap-1 shrink-0">
-          <button
-            id="toggle-lyrics-only-btn"
-            type="button"
-            onClick={toggleLyricsOnly}
-            className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 transition-colors ${
-              isLyricsOnly
-                ? 'bg-studio-cyan text-slate-950 border-studio-cyan font-bold'
-                : 'bg-studio-surface border-studio-border text-slate-300 hover:text-white'
-            }`}
-          >
-            {isLyricsOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-            <span>Chỉ hiện Lyrics</span>
-          </button>
-
-          {(
-            [
-              ['video02', 'V2'],
-              ['video01', 'V1'],
-              ['bgm', 'BGM'],
-            ] as const
-          ).map(([key, shortLbl]) => (
+        {/* Right: Apple Pill Track Filters + Tactile Zoom */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center rounded-full bg-white/[0.045] border border-white/[0.07] p-[2px] gap-[2px]">
             <button
-              key={key}
-              id={`toggle-track-${key}-btn`}
+              id="toggle-lyrics-only-btn"
               type="button"
-              onClick={() =>
-                onTrackVisibilityChange({
-                  ...trackVisibility,
-                  [key]: !trackVisibility[key],
-                })
-              }
-              className={`hidden sm:inline-flex h-6 px-1.5 rounded border text-[10px] font-mono items-center transition-colors ${
-                trackVisibility[key]
-                  ? 'bg-studio-surface border-studio-cyan/50 text-studio-cyan'
-                  : 'bg-studio-bg border-studio-border text-slate-500'
+              onClick={toggleLyricsOnly}
+              title="Ẩn các rãnh Video & BGM để tập trung dựng Lyrics"
+              className={`h-6 px-2.5 rounded-full text-[11px] font-medium flex items-center gap-1 transition-all ${
+                isLyricsOnly
+                  ? 'bg-[#0A84FF] text-white shadow-apple-sm'
+                  : 'text-white/65 hover:text-white'
               }`}
             >
-              {shortLbl}
+              {isLyricsOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+              <span>Chỉ hiện Lyrics</span>
             </button>
-          ))}
 
-          <div className="w-px h-4 bg-studio-border mx-0.5 hidden sm:block" />
+            {(
+              [
+                ['video02', 'V2'],
+                ['video01', 'V1'],
+                ['bgm', 'BGM'],
+              ] as const
+            ).map(([key, shortLbl]) => (
+              <button
+                key={key}
+                id={`toggle-track-${key}-btn`}
+                type="button"
+                onClick={() =>
+                  onTrackVisibilityChange({
+                    ...trackVisibility,
+                    [key]: !trackVisibility[key],
+                  })
+                }
+                title={`Bật / tắt hiển thị rãnh ${shortLbl}`}
+                className={`hidden sm:inline-flex h-6 px-2 rounded-full text-[10.5px] font-mono items-center transition-all ${
+                  trackVisibility[key]
+                    ? 'bg-white/[0.11] text-white font-medium'
+                    : 'text-white/35 hover:text-white/70'
+                }`}
+              >
+                {shortLbl}
+              </button>
+            ))}
+          </div>
+
+          <div className="w-px h-4 bg-white/[0.08] hidden sm:block" />
 
           <button
             type="button"
             onClick={() => onPxPerSecChange(clamp(Math.round(pxPerSec * 0.8), 14, 240))}
-            title="Thu nhỏ"
-            className="w-6 h-6 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border flex items-center justify-center text-slate-300"
+            title="Thu nhỏ Timeline"
+            className="w-6 h-6 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/65 hover:text-white transition-colors"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
 
-          <input
-            aria-label="Phóng đại Timeline"
-            type="range"
-            min={14}
-            max={240}
-            value={pxPerSec}
-            onChange={(e) => onPxPerSecChange(Number(e.target.value))}
-            className="w-16 sm:w-20 studio-slider hidden sm:block"
-          />
+          <div className="w-20 hidden sm:block">
+            <AppleSlider
+              ariaLabel="Phóng đại Timeline"
+              min={14}
+              max={240}
+              step={1}
+              defaultValue={48}
+              value={pxPerSec}
+              onChange={onPxPerSecChange}
+            />
+          </div>
 
           <button
             type="button"
             onClick={() => onPxPerSecChange(clamp(Math.round(pxPerSec * 1.25), 14, 240))}
-            title="Phóng to"
-            className="w-6 h-6 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border flex items-center justify-center text-slate-300"
+            title="Phóng to Timeline"
+            className="w-6 h-6 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/65 hover:text-white transition-colors"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
@@ -1304,38 +1301,38 @@ export default function TimelinePanel({
             id="timeline-fit-zoom-btn"
             type="button"
             onClick={fitTimelineToViewport}
-            title="Thu vừa toàn bộ nội dung (Shift + Z)"
-            className="h-6 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-200 flex items-center gap-1"
+            title="Thu vừa toàn bộ nội dung (Shift+Z)"
+            className="h-6 px-2 rounded-full bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
           >
-            <Maximize2 className="w-3 h-3 text-studio-cyan" />
-            <span className="hidden md:inline">Fit</span>
+            <Maximize2 className="w-3 h-3 text-[#0A84FF]" />
+            <span className="hidden md:inline">Vừa khung</span>
           </button>
         </div>
       </div>
 
       {/* ======================================================================== */}
-      {/* DEDICATED OPAQUE STICKY HEADER ROW (PHYSICALLY ABOVE ALL TRACK CLIPS!)    */}
+      {/* OPAQUE STICKY TIME RULER (PHYSICALLY ABOVE ALL TRACK CLIPS!)             */}
       {/* ======================================================================== */}
-      <div className="h-7 shrink-0 flex bg-[#0f1014] border-b border-studio-border relative z-40">
+      <div className="h-7 shrink-0 flex bg-[#0D0D10] border-b border-white/[0.08] relative z-40">
         {/* Left Corner Cell */}
-        <div className="w-36 sm:w-44 shrink-0 bg-studio-panel border-r border-studio-border px-2 flex items-center justify-between text-[10px] font-mono text-slate-400">
-          <span>LAYERS</span>
+        <div className="w-36 sm:w-44 shrink-0 bg-[#111114] border-r border-white/[0.08] px-2.5 flex items-center justify-between text-[10.5px] font-medium text-white/45">
+          <span>Lớp hiển thị</span>
           <button
             id="timeline-add-lane-btn"
             type="button"
             onClick={onAddLane}
             title="Thêm tầng Lyrics mới"
-            className="px-1.5 py-0.5 rounded bg-studio-surface hover:bg-studio-elevated text-studio-cyan flex items-center gap-0.5 text-[9px] font-semibold"
+            className="px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] text-white/85 hover:text-white flex items-center gap-0.5 text-[10px] font-medium transition-colors"
           >
-            <Plus className="w-2.5 h-2.5" />
-            Layer
+            <Plus className="w-2.5 h-2.5 text-[#0A84FF]" />
+            <span>Layer</span>
           </button>
         </div>
 
-        {/* Synchronized Horizontal Time Ruler Viewport */}
+        {/* Synchronized Horizontal Time Ruler */}
         <div
           ref={rulerScrollRef}
-          className="flex-1 overflow-x-hidden overflow-y-hidden bg-[#0f1014] relative"
+          className="flex-1 overflow-x-hidden overflow-y-hidden bg-[#0D0D10] relative"
         >
           <div
             id="timeline-ruler"
@@ -1368,37 +1365,35 @@ export default function TimelinePanel({
                 className="absolute top-0 bottom-0 flex flex-col justify-end pointer-events-none"
               >
                 {tick.major && (
-                  <span className="text-[10px] font-mono text-slate-300 pl-1 leading-none mb-0.5">
+                  <span className="text-[10px] font-mono tabular-nums text-white/50 pl-1 leading-none mb-0.5">
                     {formatTimecode(tick.sec).slice(0, 5)}
                   </span>
                 )}
                 <div
                   className={`w-px ${
-                    tick.major ? 'h-2.5 bg-slate-500' : 'h-1.5 bg-slate-700'
+                    tick.major ? 'h-2 bg-white/30' : 'h-1.5 bg-white/12'
                   }`}
                 />
               </div>
             ))}
 
-            {/* +30s headroom zone badge */}
             <div
-              style={{ left: `${lastObjectEnd * pxPerSec + 6}px` }}
-              className="absolute top-1 px-1.5 py-0.2 rounded bg-studio-surface/90 text-[8px] font-mono text-slate-400 pointer-events-none"
+              style={{ left: `${lastObjectEnd * pxPerSec + 8}px` }}
+              className="absolute top-1.5 px-1.5 py-[0.5px] rounded bg-white/[0.05] text-[9px] font-mono tabular-nums text-white/35 pointer-events-none"
             >
               +30s ({timelineLimit.toFixed(0)}s)
             </div>
 
-            {/* Snap Badge in Ruler */}
             {snapGuideTime !== null && (
               <div
                 style={{ left: `${snapGuideTime * pxPerSec}px` }}
-                className="absolute top-0.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-studio-cyan text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap shadow z-30 pointer-events-none"
+                className="absolute top-0.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-[#FFD60A] text-black font-mono tabular-nums text-[9.5px] font-bold whitespace-nowrap shadow z-30 pointer-events-none"
               >
                 {snapGuideTime.toFixed(2)}s
               </div>
             )}
 
-            {/* Playhead Top Diamond Handle (Strictly inside Ruler) */}
+            {/* Playhead Cap */}
             <div
               id="timeline-playhead-handle"
               style={{ left: `${playheadLeft}px` }}
@@ -1410,7 +1405,7 @@ export default function TimelinePanel({
               }}
               className="absolute top-0 bottom-0 w-4 -ml-2 cursor-ew-resize z-40 flex flex-col items-center justify-end group touch-none"
             >
-              <div className="w-3 h-3 bg-white rotate-45 rounded-[2px] border border-slate-900 shadow group-hover:bg-studio-cyan transition-colors mb-0.5" />
+              <div className="w-2.5 h-3.5 rounded-t-[3px] rounded-b-[6px] bg-white group-hover:bg-[#0A84FF] shadow transition-colors" />
             </div>
           </div>
         </div>
@@ -1446,18 +1441,18 @@ export default function TimelinePanel({
         onTouchEnd={() => {
           pinchRef.current = null;
         }}
-        className="flex-1 min-h-0 overflow-auto bg-[#12131a] relative"
+        className="flex-1 min-h-0 overflow-auto bg-[#0B0B0E] relative"
       >
         <div
           style={{ minWidth: `${trackPixelWidth + 176}px` }}
           className="min-h-full flex"
         >
           {/* Sticky Left Track / Layer Headers */}
-          <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-studio-panel border-r border-studio-border flex flex-col text-[11px]">
-            {/* Unified Lyrics Layers (0.2s Hold-and-Drag to Reorder Depth, Click to Select) */}
+          <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-[#111114] border-r border-white/[0.08] flex flex-col text-[11.5px]">
+            {/* Unified Lyrics Layers (Identical Type Icon, 0.2s Hold-Drag Reorder, Click Select All) */}
             <div
               style={{ height: `${lyricsSectionHeight}px` }}
-              className="border-b border-studio-border/70 flex flex-col shrink-0"
+              className="border-b border-white/[0.08] flex flex-col shrink-0"
             >
               {Array.from({ length: laneCount }).map((_, laneIdx) => {
                 const layerClips = config.lyrics.filter(
@@ -1484,32 +1479,30 @@ export default function TimelinePanel({
                       opacity: isDraggingThisLayer ? 0.55 : 1,
                     }}
                     onPointerDown={(e) => handleLayerHeaderPointerDown(e, laneIdx)}
-                    title="Nhấn chọn Layer · Giữ 0.2s và kéo lên/xuống để đổi thứ tự chiều sâu"
-                    className={`group px-1.5 border-b last:border-b-0 border-studio-border/40 flex items-center justify-between gap-1 touch-none transition-all ${
+                    title="Nhấn để chọn toàn bộ Layer · Giữ 0.2s và kéo lên/xuống để đổi thứ tự chiều sâu"
+                    className={`group px-2 border-b last:border-b-0 border-white/[0.05] flex items-center justify-between gap-1 touch-none transition-all ${
                       isDraggingThisLayer
-                        ? 'cursor-grabbing bg-studio-cyan/20 border-l-2 border-l-studio-cyan text-white ring-1 ring-inset ring-studio-cyan'
+                        ? 'cursor-grabbing bg-[#0A84FF]/18 border-l-2 border-l-[#0A84FF] text-white'
                         : isHoldingThisLayer
-                          ? 'cursor-grab bg-studio-cyan/15 text-white ring-1 ring-inset ring-studio-cyan/60'
+                          ? 'cursor-grab bg-white/[0.08] text-white'
                           : isLayerHighlighted
-                            ? 'cursor-pointer bg-studio-cyan/15 border-l-2 border-l-studio-cyan text-white'
-                            : 'cursor-pointer text-rose-200 hover:bg-studio-surface/60'
+                            ? 'cursor-pointer bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
+                            : 'cursor-pointer text-white/75 hover:bg-white/[0.04]'
                     } ${
                       isDragOver
-                        ? 'ring-2 ring-inset ring-studio-cyan bg-studio-cyan/15'
+                        ? 'ring-1 ring-inset ring-[#0A84FF] bg-[#0A84FF]/12'
                         : ''
                     }`}
                   >
-                    <div className="flex items-center gap-1 min-w-0">
-                      <span className="p-0.5 text-slate-500 group-hover:text-studio-cyan shrink-0">
-                        <GripVertical className="w-3 h-3" />
-                      </span>
-                      <Type className="w-3 h-3 text-studio-crimson shrink-0" />
-                      <span className="truncate font-medium text-[10px]">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <GripVertical className="w-3 h-3 text-white/30 group-hover:text-white/70 shrink-0" />
+                      {/* IDENTICAL Type Icon across ALL Lyrics Layers */}
+                      <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />
+                      <span className="truncate font-medium text-[11px] tabular-nums">
                         Lyrics L{laneIdx + 1}
                       </span>
                     </div>
 
-                    {/* Hover Controls: ↑ / ↓ Reorder Depth + Delete Layer */}
                     <div
                       className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
                       onPointerDown={(e) => e.stopPropagation()}
@@ -1519,8 +1512,8 @@ export default function TimelinePanel({
                         type="button"
                         disabled={laneIdx === 0}
                         onClick={() => onReorderLayer(laneIdx, laneIdx - 1)}
-                        title="Đưa lên trên (hiển thị đè lên lớp dưới)"
-                        className="p-0.5 rounded hover:bg-studio-elevated text-slate-400 hover:text-studio-cyan disabled:opacity-25"
+                        title="Đưa lên trên"
+                        className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-white disabled:opacity-20"
                       >
                         <ArrowUp className="w-2.5 h-2.5" />
                       </button>
@@ -1529,7 +1522,7 @@ export default function TimelinePanel({
                         disabled={laneIdx === laneCount - 1}
                         onClick={() => onReorderLayer(laneIdx, laneIdx + 1)}
                         title="Đưa xuống dưới"
-                        className="p-0.5 rounded hover:bg-studio-elevated text-slate-400 hover:text-studio-cyan disabled:opacity-25"
+                        className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-white disabled:opacity-20"
                       >
                         <ArrowDown className="w-2.5 h-2.5" />
                       </button>
@@ -1537,8 +1530,8 @@ export default function TimelinePanel({
                         <button
                           type="button"
                           onClick={() => onDeleteLayer(laneIdx)}
-                          title="Xóa lớp này và toàn bộ chữ trong lớp"
-                          className="p-0.5 rounded hover:bg-studio-elevated text-slate-400 hover:text-rose-400"
+                          title="Xóa Layer này"
+                          className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-[#FF453A]"
                         >
                           <Trash2 className="w-2.5 h-2.5" />
                         </button>
@@ -1552,47 +1545,47 @@ export default function TimelinePanel({
             {trackVisibility.video02 && (
               <div
                 onClick={() => onSelectItem({ kind: 'video02' })}
-                className={`h-9 border-b border-studio-border/60 px-2 flex items-center gap-1.5 text-emerald-300 cursor-pointer hover:bg-studio-surface/50 shrink-0 ${
+                className={`h-9 border-b border-white/[0.07] px-2.5 flex items-center gap-2 text-white/80 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
                   selectedItem.kind === 'video02'
-                    ? 'bg-studio-cyan/10 border-l-2 border-l-studio-cyan'
+                    ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
                     : ''
                 }`}
               >
-                <Video className="w-3.5 h-3.5 text-studio-spotify shrink-0" />
-                <span className="truncate font-medium text-[10px]">Video 02 (Hàng 2/5)</span>
+                <Video className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                <span className="truncate font-medium text-[11px]">Video 02 (Hàng 2/5)</span>
               </div>
             )}
 
             {trackVisibility.video01 && (
               <div
                 onClick={() => onSelectItem({ kind: 'video01' })}
-                className={`h-9 border-b border-studio-border/60 px-2 flex items-center gap-1.5 text-blue-300 cursor-pointer hover:bg-studio-surface/50 shrink-0 ${
+                className={`h-9 border-b border-white/[0.07] px-2.5 flex items-center gap-2 text-white/80 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
                   selectedItem.kind === 'video01'
-                    ? 'bg-studio-cyan/10 border-l-2 border-l-studio-cyan'
+                    ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
                     : ''
                 }`}
               >
-                <Video className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                <span className="truncate font-medium text-[10px]">Video 01 (65:48)</span>
+                <Video className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />
+                <span className="truncate font-medium text-[11px]">Video 01 (65:48)</span>
               </div>
             )}
 
             {trackVisibility.bgm && (
               <div
                 onClick={() => onSelectItem({ kind: 'bgm' })}
-                className={`h-12 px-2 flex items-center gap-1.5 text-studio-cyan cursor-pointer hover:bg-studio-surface/50 shrink-0 ${
+                className={`h-12 px-2.5 flex items-center gap-2 text-white/80 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
                   selectedItem.kind === 'bgm'
-                    ? 'bg-studio-cyan/10 border-l-2 border-l-studio-cyan'
+                    ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
                     : ''
                 }`}
               >
-                <Music className="w-3.5 h-3.5 text-studio-cyan shrink-0" />
-                <span className="truncate font-medium text-[10px]">BGM Audio</span>
+                <Music className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />
+                <span className="truncate font-medium text-[11px]">Nhạc nền BGM</span>
               </div>
             )}
           </div>
 
-          {/* Right Tracks Time Canvas */}
+          {/* Right Tracks Canvas */}
           <div
             ref={tracksAreaRef}
             style={{ width: `${trackPixelWidth}px` }}
@@ -1608,7 +1601,7 @@ export default function TimelinePanel({
                   onSeek(clientXToRawTime(e.clientX));
                 }
               }}
-              className="border-b border-studio-border/60 relative shrink-0"
+              className="border-b border-white/[0.08] relative shrink-0"
             >
               {Array.from({ length: laneCount }).map((_, idx) => {
                 const isLayerDropTarget =
@@ -1623,40 +1616,40 @@ export default function TimelinePanel({
                       top: `${idx * LANE_ROW_HEIGHT}px`,
                       height: `${LANE_ROW_HEIGHT}px`,
                     }}
-                    className={`absolute inset-x-0 border-b last:border-b-0 border-studio-border/30 pointer-events-none transition-colors ${
+                    className={`absolute inset-x-0 border-b last:border-b-0 border-white/[0.04] pointer-events-none transition-colors ${
                       isLayerDropTarget
-                        ? 'bg-studio-cyan/12 border-b-studio-cyan'
+                        ? 'bg-[#0A84FF]/12 border-b-[#0A84FF]'
                         : selectedLayerIndex === idx
-                          ? 'bg-studio-cyan/[0.04]'
+                          ? 'bg-white/[0.03]'
                           : ''
                     }`}
                   />
                 );
               })}
 
-              {/* 0.75s Occupied Slot Auto-Insert Layer Below Visual Indicator */}
+              {/* 0.75s Occupied-Hover Insertion Line Showing Where New Layer Spawns Directly Below */}
               {occupiedHoverIndicator && (
                 <div
                   style={{
                     left: `${occupiedHoverIndicator.startTime * pxPerSec}px`,
-                    top: `${(occupiedHoverIndicator.laneIndex + 1) * LANE_ROW_HEIGHT - 4}px`,
+                    top: `${(occupiedHoverIndicator.laneIndex + 1) * LANE_ROW_HEIGHT - 3}px`,
                     width: `${Math.max(
-                      110,
+                      120,
                       (occupiedHoverIndicator.endTime - occupiedHoverIndicator.startTime) *
                         pxPerSec
                     )}px`,
                   }}
-                  className="absolute h-2 z-30 pointer-events-none flex items-center"
+                  className="absolute h-1.5 z-30 pointer-events-none flex items-center"
                 >
-                  <div className="w-full h-[3px] rounded-full bg-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.9)] animate-pulse" />
-                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-semibold text-[9px] whitespace-nowrap shadow flex items-center gap-1">
+                  <div className="w-full h-[2px] rounded-full bg-[#0A84FF] shadow-[0_0_8px_#0A84FF] animate-pulse" />
+                  <span className="ml-2 px-2 py-0.5 rounded-full bg-[#0A84FF] text-white font-medium text-[10px] whitespace-nowrap shadow-md flex items-center gap-1">
                     <Layers className="w-2.5 h-2.5" />
-                    Giữ 0.75s → Chèn Layer dưới
+                    <span>Giữ 0.75s → Chèn Layer dưới</span>
                   </span>
                 </div>
               )}
 
-              {/* Lyric Segment Clips */}
+              {/* Lyric Clip Capsules */}
               {config.lyrics.map((seg) => {
                 const isBatchDraggingThis =
                   activeClipDrag?.target.kind === 'lyric-batch-move' &&
@@ -1722,19 +1715,19 @@ export default function TimelinePanel({
                       zIndex: isDraggingThis ? 15 : isSel ? 10 : 5,
                     }}
                     onPointerDown={(e) => handleLyricClipPointerDown(e, seg)}
-                    className={`absolute rounded-md border px-2.5 flex items-center overflow-hidden touch-none ${
+                    className={`group/clip absolute rounded-[8px] border px-2.5 flex items-center overflow-hidden touch-none ${
                       isDraggingThis
-                        ? 'cursor-grabbing bg-rose-600/60 border-studio-cyan ring-2 ring-studio-cyan shadow-xl'
+                        ? 'cursor-grabbing bg-[#0A84FF]/35 border-white ring-2 ring-[#0A84FF] shadow-xl'
                         : isHoldingThis
-                          ? 'cursor-grab bg-rose-600/45 border-studio-cyan ring-1 ring-studio-cyan/70'
+                          ? 'cursor-grab bg-[#0A84FF]/28 border-white/80 ring-1 ring-[#0A84FF]'
                           : isSel
-                            ? 'cursor-pointer bg-rose-600/40 border-studio-cyan ring-1 ring-studio-cyan/70'
-                            : 'cursor-pointer bg-rose-900/40 border-rose-500/50 hover:border-rose-400'
+                            ? 'cursor-pointer bg-[#1E3A5F]/85 border-white/95 ring-1 ring-[#0A84FF]/80 shadow-md'
+                            : 'cursor-pointer bg-[#23232B] border-white/[0.12] hover:bg-[#2A2A34] hover:border-white/[0.24]'
                     }`}
                   >
-                    {/* Instant 0ms Left Resize Handle */}
+                    {/* Instant 0ms Left Trim Handle */}
                     <div
-                      title="Kéo để chỉnh thời điểm bắt đầu (0ms tức thì)"
+                      title="Kéo để chỉnh điểm bắt đầu (0ms tức thì)"
                       onPointerDown={(e) =>
                         handleEdgePointerDown(e, {
                           kind: 'lyric-start',
@@ -1744,14 +1737,22 @@ export default function TimelinePanel({
                           origLane: seg.laneIndex ?? 0,
                         })
                       }
-                      className="absolute left-0 top-0 bottom-0 w-2.5 z-10 bg-rose-400/50 hover:bg-studio-cyan cursor-ew-resize"
+                      className="absolute left-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize transition-colors"
+                    >
+                      <span className="w-[2px] h-3 rounded-full bg-white/40 group-hover/clip:bg-white/80" />
+                    </div>
+
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0 mr-1.5 pointer-events-none"
+                      style={{ backgroundColor: seg.accentColor || '#D93838' }}
                     />
-                    <span className="text-[10px] font-medium text-rose-100 truncate pointer-events-none">
+                    <span className="text-[11px] font-medium text-white/95 truncate pointer-events-none">
                       {seg.lines.map((l) => l.text).join(' / ')}
                     </span>
-                    {/* Instant 0ms Right Resize Handle */}
+
+                    {/* Instant 0ms Right Trim Handle */}
                     <div
-                      title="Kéo để chỉnh thời điểm kết thúc (0ms tức thì)"
+                      title="Kéo để chỉnh điểm kết thúc (0ms tức thì)"
                       onPointerDown={(e) =>
                         handleEdgePointerDown(e, {
                           kind: 'lyric-end',
@@ -1761,8 +1762,10 @@ export default function TimelinePanel({
                           origLane: seg.laneIndex ?? 0,
                         })
                       }
-                      className="absolute right-0 top-0 bottom-0 w-2.5 z-10 bg-rose-400/50 hover:bg-studio-cyan cursor-ew-resize"
-                    />
+                      className="absolute right-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize transition-colors"
+                    >
+                      <span className="w-[2px] h-3 rounded-full bg-white/40 group-hover/clip:bg-white/80" />
+                    </div>
                   </div>
                 );
               })}
@@ -1776,7 +1779,7 @@ export default function TimelinePanel({
                     onSeek(clientXToRawTime(e.clientX));
                   }
                 }}
-                className="h-9 border-b border-studio-border/50 relative shrink-0"
+                className="h-9 border-b border-white/[0.06] relative shrink-0"
               >
                 <div
                   style={{
@@ -1795,10 +1798,10 @@ export default function TimelinePanel({
                     e.stopPropagation();
                     onSelectItem({ kind: 'video02' });
                   }}
-                  className={`absolute top-1 bottom-1 rounded-md border px-2.5 flex items-center justify-between overflow-hidden ${
+                  className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between overflow-hidden cursor-pointer ${
                     selectedItem.kind === 'video02'
-                      ? 'bg-emerald-600/35 border-studio-cyan ring-1 ring-studio-cyan/50'
-                      : 'bg-emerald-900/35 border-studio-spotify/60 hover:border-studio-spotify'
+                      ? 'bg-[#153824] border-white/90 ring-1 ring-[#30D158]/70'
+                      : 'bg-[#122B1D]/85 border-[#30D158]/35 hover:border-[#30D158]/65'
                   }`}
                 >
                   <div
@@ -1808,13 +1811,15 @@ export default function TimelinePanel({
                         origActivateAt: config.activeBar.activateAt,
                       })
                     }
-                    title="Kéo mốc kích hoạt Thanh Nhạc & Blur"
-                    className="absolute left-0 top-0 bottom-0 w-2.5 z-10 bg-studio-spotify/70 hover:bg-studio-cyan cursor-ew-resize"
-                  />
-                  <span className="text-[10px] font-medium text-emerald-100 truncate pointer-events-none pl-1">
-                    Hàng 2/5 ({config.video02.fileName}) + Blur σ={config.activeBar.blurStrength}
+                    title="Kéo mốc kích hoạt Dải nhạc Hàng 2/5 & Làm mờ nền"
+                    className="absolute left-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
+                  >
+                    <span className="w-[2px] h-3 rounded-full bg-[#30D158]" />
+                  </div>
+                  <span className="text-[11px] font-medium text-white/90 truncate pointer-events-none pl-1">
+                    Hàng 2/5 · {config.video02.fileName} (σ={config.activeBar.blurStrength})
                   </span>
-                  <span className="text-[9px] font-mono text-emerald-300 pointer-events-none">
+                  <span className="text-[10px] font-mono tabular-nums text-[#30D158] pointer-events-none">
                     {config.activeBar.activateAt.toFixed(2)}s
                   </span>
                 </div>
@@ -1829,7 +1834,7 @@ export default function TimelinePanel({
                     onSeek(clientXToRawTime(e.clientX));
                   }
                 }}
-                className="h-9 border-b border-studio-border/50 relative shrink-0"
+                className="h-9 border-b border-white/[0.06] relative shrink-0"
               >
                 <div
                   style={{
@@ -1843,15 +1848,14 @@ export default function TimelinePanel({
                     e.stopPropagation();
                     onSelectItem({ kind: 'video01' });
                   }}
-                  className={`absolute top-1 bottom-1 rounded-md border px-2 flex items-center justify-between overflow-hidden ${
+                  className={`absolute top-1 bottom-1 rounded-[8px] border px-2.5 flex items-center justify-between overflow-hidden cursor-pointer ${
                     selectedItem.kind === 'video01'
-                      ? 'bg-blue-600/35 border-studio-cyan ring-1 ring-studio-cyan/50'
-                      : 'bg-blue-900/35 border-blue-500/50 hover:border-blue-400'
+                      ? 'bg-[#172B46] border-white/90 ring-1 ring-[#0A84FF]/70'
+                      : 'bg-[#142238]/85 border-[#0A84FF]/35 hover:border-[#0A84FF]/65'
                   }`}
                 >
-                  <span className="text-[10px] font-medium text-blue-100 truncate pointer-events-none">
-                    {config.video01.fileName} ({config.video01.speed.toFixed(2)}x ·{' '}
-                    {config.render.aspectRatioPreset} · -1.58%)
+                  <span className="text-[11px] font-medium text-white/90 truncate pointer-events-none tabular-nums">
+                    {config.video01.fileName} · {config.video01.speed.toFixed(2)}×
                   </span>
                   <div
                     onPointerDown={(e) =>
@@ -1861,8 +1865,10 @@ export default function TimelinePanel({
                       })
                     }
                     title="Kéo để cắt điểm kết thúc Video 01"
-                    className="absolute right-0 top-0 bottom-0 w-2.5 z-10 bg-blue-400/60 hover:bg-studio-cyan cursor-ew-resize"
-                  />
+                    className="absolute right-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize"
+                  >
+                    <span className="w-[2px] h-3 rounded-full bg-[#0A84FF]" />
+                  </div>
                 </div>
 
                 {v1EffDur < lastObjectEnd - 0.05 && (
@@ -1871,11 +1877,9 @@ export default function TimelinePanel({
                       left: `${v1EffDur * pxPerSec}px`,
                       width: `${(lastObjectEnd - v1EffDur) * pxPerSec}px`,
                     }}
-                    className="absolute top-1.5 bottom-1.5 rounded-r border border-dashed border-blue-400/40 bg-blue-950/20 px-2 flex items-center overflow-hidden pointer-events-none"
+                    className="absolute top-1.5 bottom-1.5 rounded-r-[6px] border border-dashed border-white/[0.12] bg-white/[0.02] px-2 flex items-center overflow-hidden pointer-events-none"
                   >
-                    <span className="text-[9px] font-mono text-blue-300/75 truncate">
-                      Giữ khung cuối
-                    </span>
+                    <span className="text-[10px] text-white/40 truncate">Giữ khung cuối</span>
                   </div>
                 )}
               </div>
@@ -1903,18 +1907,18 @@ export default function TimelinePanel({
                     e.stopPropagation();
                     onSelectItem({ kind: 'bgm' });
                   }}
-                  className={`absolute top-1 bottom-1 rounded-md border px-2 flex flex-col justify-between overflow-hidden ${
+                  className={`absolute top-1 bottom-1 rounded-[8px] border px-2.5 flex flex-col justify-between overflow-hidden cursor-pointer ${
                     selectedItem.kind === 'bgm'
-                      ? 'bg-cyan-900/35 border-studio-cyan ring-1 ring-studio-cyan/50'
-                      : 'bg-cyan-950/40 border-studio-cyan/40 hover:border-studio-cyan/80'
+                      ? 'bg-[#132C3D] border-white/90 ring-1 ring-[#0A84FF]/70'
+                      : 'bg-[#102330]/90 border-[#0A84FF]/30 hover:border-[#0A84FF]/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between text-[9px] text-cyan-200/90 z-10 pointer-events-none pt-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-white/80 z-10 pointer-events-none pt-0.5 tabular-nums">
                     <span className="truncate font-medium">
-                      {config.bgm.fileName} ({config.bgm.speed.toFixed(2)}x ·{' '}
+                      {config.bgm.fileName} ({config.bgm.speed.toFixed(2)}× ·{' '}
                       {Math.round(config.bgm.volume * 100)}%)
                     </span>
-                    <span className="font-mono">{bgmEffDur.toFixed(2)}s</span>
+                    <span className="font-mono text-white/55">{bgmEffDur.toFixed(2)}s</span>
                   </div>
 
                   <div className="h-5 w-full flex items-end gap-[1.5px] pb-0.5 pointer-events-none">
@@ -1922,7 +1926,7 @@ export default function TimelinePanel({
                       <div
                         key={idx}
                         style={{ height: `${Math.round(peak * 100)}%` }}
-                        className="flex-1 min-w-[1px] bg-studio-cyan/70 rounded-t-[1px]"
+                        className="flex-1 min-w-[1px] bg-[#0A84FF]/70 rounded-t-[1px]"
                       />
                     ))}
                   </div>
@@ -1935,22 +1939,24 @@ export default function TimelinePanel({
                       })
                     }
                     title="Kéo để cắt điểm kết thúc BGM"
-                    className="absolute right-0 top-0 bottom-0 w-2.5 bg-studio-cyan/70 hover:bg-white cursor-ew-resize z-20"
-                  />
+                    className="absolute right-0 top-0 bottom-0 w-2.5 hover:bg-[#0A84FF]/50 flex items-center justify-center cursor-ew-resize z-20"
+                  >
+                    <span className="w-[2px] h-4 rounded-full bg-white/60" />
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* Magnetic Snap Vertical Line inside Tracks Area */}
+            {/* Snap Guide Vertical Line */}
             {snapGuideTime !== null && (
               <div
                 id="timeline-magnetic-snap-guide"
                 style={{ left: `${snapGuideTime * pxPerSec}px` }}
-                className="absolute top-0 bottom-0 w-[1.5px] bg-studio-cyan shadow-[0_0_10px_#00d2d3] z-20 pointer-events-none"
+                className="absolute top-0 bottom-0 w-[1px] bg-[#FFD60A] z-20 pointer-events-none"
               />
             )}
 
-            {/* Playhead Vertical Line strictly inside Tracks Area */}
+            {/* Crisp White Playhead Line */}
             <div
               id="timeline-playhead"
               style={{ left: `${playheadLeft}px` }}
@@ -1962,9 +1968,9 @@ export default function TimelinePanel({
               }}
               className="absolute top-0 bottom-0 w-3 -ml-1.5 cursor-ew-resize z-[25] flex justify-center touch-none"
             >
-              <div className="w-[1.5px] h-full bg-white shadow-[0_0_6px_rgba(255,255,255,0.8)]" />
+              <div className="w-[1.5px] h-full bg-white shadow-[0_0_6px_rgba(255,255,255,0.6)]" />
               {playheadScrub?.rightClickFree && (
-                <div className="absolute top-1 left-2 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap shadow">
+                <div className="absolute top-1 left-2 px-1.5 py-0.5 rounded bg-[#FFD60A] text-black font-mono text-[9px] font-bold whitespace-nowrap shadow">
                   TỰ DO
                 </div>
               )}

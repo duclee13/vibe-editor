@@ -8,7 +8,6 @@ import {
   FileDown,
   FileUp,
   FolderOpen,
-  Gauge,
   Layers,
   Loader2,
   Mic2,
@@ -47,6 +46,10 @@ import {
   SelectedTimelineItem,
 } from '@/lib/studio-types';
 import { formatTimecode } from '@/lib/audio-utils';
+import AppleSlider from './ui/AppleSlider';
+import AppleSwitch from './ui/AppleSwitch';
+import DisclosureSection from './ui/DisclosureSection';
+import SegmentedControl from './ui/SegmentedControl';
 
 interface LeftPanelProps {
   config: ProjectConfig;
@@ -203,7 +206,7 @@ export default function LeftPanel({
         }
       }
     } catch {
-      alert('File JSON Lyrics không hợp lệ.');
+      alert('Tệp JSON Lyrics không hợp lệ.');
     }
   };
 
@@ -242,8 +245,11 @@ export default function LeftPanel({
     }));
   };
 
-  const fileInputs = (
-    <>
+  return (
+    <aside
+      id="studio-left-panel"
+      className="w-full xl:w-[288px] 2xl:w-[308px] shrink-0 bg-[#111114] border-r border-white/[0.08] flex flex-col min-h-0 h-full select-none"
+    >
       <input
         ref={bgmInputRef}
         type="file"
@@ -288,94 +294,73 @@ export default function LeftPanel({
           e.target.value = '';
         }}
       />
-    </>
-  );
 
-  return (
-    <aside
-      id="studio-left-panel"
-      className="w-full xl:w-72 2xl:w-80 shrink-0 bg-studio-panel border-r border-studio-border flex flex-col min-h-0 h-full"
-    >
-      {fileInputs}
-
-      {/* Clean 3-Tab Header: Media | Lyrics | Theme */}
-      <div className="h-10 border-b border-studio-border grid grid-cols-3 p-1 gap-1 bg-studio-bg/60 shrink-0">
-        <button
-          id="left-tab-media"
-          type="button"
-          onClick={() => onTabChange('media')}
-          className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'media'
-              ? 'bg-studio-surface text-studio-cyan border border-studio-border'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <FolderOpen className="w-3.5 h-3.5" />
-          <span>Media</span>
-        </button>
-        <button
-          id="left-tab-lyrics"
-          type="button"
-          onClick={() => onTabChange('lyrics')}
-          className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'lyrics'
-              ? 'bg-studio-surface text-studio-cyan border border-studio-border'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Type className="w-3.5 h-3.5" />
-          <span>Lyrics ({config.lyrics.length})</span>
-        </button>
-        <button
-          id="left-tab-effects"
-          type="button"
-          onClick={() => onTabChange('effects')}
-          className={`rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors ${
-            activeTab === 'effects'
-              ? 'bg-studio-surface text-studio-cyan border border-studio-border'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Wand2 className="w-3.5 h-3.5" />
-          <span>Theme</span>
-        </button>
+      {/* Apple Segmented Header */}
+      <div className="px-3 py-2 border-b border-white/[0.08] shrink-0">
+        <SegmentedControl<LeftPanelTab>
+          ariaLabel="Danh mục nguồn & giao diện"
+          fullWidth
+          size="xs"
+          value={activeTab}
+          onChange={onTabChange}
+          options={[
+            {
+              value: 'media',
+              id: 'left-tab-media',
+              label: 'Media',
+              icon: <FolderOpen className="w-3 h-3" />,
+            },
+            {
+              value: 'lyrics',
+              id: 'left-tab-lyrics',
+              label: `Lyrics (${config.lyrics.length})`,
+              icon: <Type className="w-3 h-3" />,
+            },
+            {
+              value: 'effects',
+              id: 'left-tab-effects',
+              label: 'Giao diện',
+              icon: <Wand2 className="w-3 h-3" />,
+            },
+          ]}
+        />
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {/* ================= TAB 1: MEDIA (BGM + VIDEO 01 + VIDEO 02) ================= */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+        {/* ================= TAB 1: MEDIA ================= */}
         {activeTab === 'media' && (
           <>
-            {/* BGM Import Card (Accepts .mp3/.wav/.m4a AND .mp4/.mov/.webm) */}
+            {/* BGM Card */}
             <div
               onClick={() => onSelectItem({ kind: 'bgm' })}
-              className={`rounded-lg border p-3 transition-all cursor-pointer ${
+              className={`rounded-xl border p-3 transition-all cursor-pointer ${
                 selectedItem.kind === 'bgm'
-                  ? 'bg-studio-surface border-studio-cyan'
-                  : 'bg-studio-surface/60 border-studio-border hover:border-slate-600'
+                  ? 'bg-[#1C1C21] border-[#0A84FF]/80 ring-1 ring-[#0A84FF]/25'
+                  : 'bg-[#16161A] border-white/[0.07] hover:border-white/[0.15]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-8 h-8 rounded-md bg-studio-cyan/15 text-studio-cyan flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-[9px] bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
                     <FileAudio className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white truncate">
-                      1. Nhạc nền (BGM)
+                    <div className="text-[12.5px] font-semibold text-white truncate">
+                      Nhạc nền (BGM)
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
-                      {mediaStatus.bgmLoaded ? config.bgm.fileName : 'Lofi Synth Demo (Sẵn sàng)'}
+                    <div className="text-[11px] text-white/50 truncate">
+                      {mediaStatus.bgmLoaded ? config.bgm.fileName : 'Bản mẫu Synth'}
                     </div>
                   </div>
                 </div>
-                <span className="px-1.5 py-0.5 rounded bg-studio-bg text-[10px] font-mono text-studio-cyan shrink-0">
+                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] text-[10.5px] font-mono tabular-nums text-white/80 shrink-0">
                   {getEffectiveBgmDuration(config.bgm).toFixed(1)}s
                 </span>
               </div>
 
               {bgmExtractingStatus && (
-                <div className="mt-2 px-2 py-1.5 rounded bg-studio-cyan/10 border border-studio-cyan/30 flex items-center gap-1.5 text-[11px] text-studio-cyan">
+                <div className="mt-2.5 px-2.5 py-1.5 rounded-lg bg-[#0A84FF]/12 border border-[#0A84FF]/30 flex items-center gap-2 text-[11px] text-[#0A84FF]">
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                   <span className="truncate">{bgmExtractingStatus}</span>
                 </div>
@@ -389,92 +374,91 @@ export default function LeftPanel({
                   e.stopPropagation();
                   bgmInputRef.current?.click();
                 }}
-                className="mt-2.5 w-full h-7 rounded bg-studio-elevated hover:bg-studio-border disabled:opacity-50 text-xs font-medium text-slate-100 transition-colors"
+                className="mt-2.5 w-full h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] disabled:opacity-50 border border-white/[0.07] text-[12px] font-medium text-white/90 transition-colors"
               >
                 {mediaStatus.bgmLoaded
-                  ? 'Đổi BGM (.mp3 / .wav / .mp4)'
-                  : 'Tải BGM (.mp3 / .wav / .mp4)'}
+                  ? 'Thay đổi BGM (.mp3 / .mp4)'
+                  : 'Chọn BGM (.mp3 / .wav / .mp4)'}
               </button>
+
+              {/* Inline Speed (atempo) */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="mt-3 pt-2.5 border-t border-white/[0.06] space-y-2"
+              >
+                <AppleSlider
+                  label="Tốc độ nhạc (atempo)"
+                  min={0.5}
+                  max={2}
+                  step={0.05}
+                  defaultValue={1}
+                  value={config.bgm.speed}
+                  formatValue={(v) => `${v.toFixed(2)}×`}
+                  onChange={(spd) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      bgm: { ...prev.bgm, speed: spd },
+                    }))
+                  }
+                />
+                <div className="grid grid-cols-5 gap-1">
+                  {BGM_SPEED_PRESETS.map((spd) => {
+                    const active = Math.abs(config.bgm.speed - spd) < 0.01;
+                    return (
+                      <button
+                        key={spd}
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            bgm: { ...prev.bgm, speed: spd },
+                          }))
+                        }
+                        className={`h-6 rounded-md text-[10.5px] font-mono tabular-nums transition-colors ${
+                          active
+                            ? 'bg-[#0A84FF] text-white font-semibold'
+                            : 'bg-white/[0.04] hover:bg-white/[0.08] text-white/60 hover:text-white'
+                        }`}
+                      >
+                        {spd}×
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
-            {/* BGM Audio Speed (atempo) Dedicated Control */}
-            <div className="rounded-lg bg-studio-surface/70 border border-studio-border p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-                  <Gauge className="w-3.5 h-3.5 text-studio-cyan" />
-                  Tốc độ BGM (atempo)
-                </span>
-                <span className="text-xs font-mono text-studio-cyan font-semibold">
-                  {config.bgm.speed.toFixed(2)}x
-                </span>
-              </div>
-              <div className="grid grid-cols-5 gap-1">
-                {BGM_SPEED_PRESETS.map((spd) => (
-                  <button
-                    key={spd}
-                    type="button"
-                    onClick={() =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        bgm: { ...prev.bgm, speed: spd },
-                      }))
-                    }
-                    className={`h-6 rounded text-[11px] font-mono border transition-colors ${
-                      Math.abs(config.bgm.speed - spd) < 0.01
-                        ? 'bg-studio-cyan text-slate-950 border-studio-cyan font-bold'
-                        : 'bg-studio-bg border-studio-border text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    {spd}x
-                  </button>
-                ))}
-              </div>
-              <input
-                type="range"
-                min={0.5}
-                max={2.0}
-                step={0.05}
-                value={config.bgm.speed}
-                onChange={(e) =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    bgm: { ...prev.bgm, speed: Number(e.target.value) },
-                  }))
-                }
-                className="w-full studio-slider"
-              />
-            </div>
-
-            {/* Video 01 Import Card */}
+            {/* Video 01 Card */}
             <div
               onClick={() => onSelectItem({ kind: 'video01' })}
-              className={`rounded-lg border p-3 transition-all cursor-pointer ${
+              className={`rounded-xl border p-3 transition-all cursor-pointer ${
                 selectedItem.kind === 'video01'
-                  ? 'bg-studio-surface border-studio-cyan'
-                  : 'bg-studio-surface/60 border-studio-border hover:border-slate-600'
+                  ? 'bg-[#1C1C21] border-[#0A84FF]/80 ring-1 ring-[#0A84FF]/25'
+                  : 'bg-[#16161A] border-white/[0.07] hover:border-white/[0.15]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-8 h-8 rounded-md bg-blue-500/15 text-blue-400 flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-[9px] bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
                     <Video className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white truncate">
-                      2. Video 01 (Nền 65:48 · -1.58%)
+                    <div className="text-[12.5px] font-semibold text-white truncate">
+                      Video 01 (Nền 65:48)
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
+                    <div className="text-[11px] text-white/50 truncate">
                       {mediaStatus.video01Loaded
                         ? `${config.video01.fileName} (${config.video01.sourceWidth}×${config.video01.sourceHeight})`
-                        : 'Mô phỏng cuộn Spotify tối'}
+                        : 'Mô phỏng danh sách nhạc'}
                     </div>
                   </div>
                 </div>
-                <span className="px-1.5 py-0.5 rounded bg-studio-bg text-[10px] font-mono text-blue-400 shrink-0">
+                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] text-[10.5px] font-mono tabular-nums text-white/80 shrink-0">
                   {config.video01.duration.toFixed(1)}s
                 </span>
               </div>
-              <div className="mt-2.5 flex flex-col gap-1.5">
+
+              <div className="mt-2.5 grid grid-cols-2 gap-1.5">
                 <button
                   id="upload-video01-btn"
                   type="button"
@@ -482,9 +466,9 @@ export default function LeftPanel({
                     e.stopPropagation();
                     v1InputRef.current?.click();
                   }}
-                  className="w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
+                  className="h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[12px] font-medium text-white/90 transition-colors"
                 >
-                  {mediaStatus.video01Loaded ? 'Đổi Video 01' : 'Tải lên Video 01 (.mp4 / .mov)'}
+                  {mediaStatus.video01Loaded ? 'Đổi tệp' : 'Chọn tệp'}
                 </button>
                 <button
                   id="left-v1-crop-viewport-btn"
@@ -493,41 +477,42 @@ export default function LeftPanel({
                     e.stopPropagation();
                     onOpenCropWorkspace('video01');
                   }}
-                  className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-cyan/40 text-xs font-medium text-studio-cyan flex items-center justify-center gap-1.5 transition-colors"
+                  className="h-8 rounded-lg bg-[#0A84FF]/14 hover:bg-[#0A84FF]/22 border border-[#0A84FF]/30 text-[12px] font-medium text-[#0A84FF] flex items-center justify-center gap-1.5 transition-colors"
                 >
-                  <Crop className="w-3 h-3" />
-                  <span>Cài đặt Khung 65:48 / Crop</span>
+                  <Crop className="w-3.5 h-3.5" />
+                  <span>Căn khung</span>
                 </button>
               </div>
             </div>
 
-            {/* Video 02 Import Card */}
+            {/* Video 02 Card */}
             <div
               onClick={() => onSelectItem({ kind: 'video02' })}
-              className={`rounded-lg border p-3 transition-all cursor-pointer ${
+              className={`rounded-xl border p-3 transition-all cursor-pointer ${
                 selectedItem.kind === 'video02'
-                  ? 'bg-studio-surface border-studio-cyan'
-                  : 'bg-studio-surface/60 border-studio-border hover:border-slate-600'
+                  ? 'bg-[#1C1C21] border-[#0A84FF]/80 ring-1 ring-[#0A84FF]/25'
+                  : 'bg-[#16161A] border-white/[0.07] hover:border-white/[0.15]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-8 h-8 rounded-md bg-studio-spotify/15 text-studio-spotify flex items-center justify-center shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-[9px] bg-[#30D158]/15 text-[#30D158] flex items-center justify-center shrink-0">
                     <Video className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white truncate">
-                      3. Video 02 (Thanh nhạc Hàng 2/5)
+                    <div className="text-[12.5px] font-semibold text-white truncate">
+                      Video 02 (Hàng 2/5)
                     </div>
-                    <div className="text-[11px] text-slate-400 truncate">
+                    <div className="text-[11px] text-white/50 truncate">
                       {mediaStatus.video02Loaded
                         ? config.video02.fileName
-                        : 'Mô phỏng sóng nhạc #1DB954'}
+                        : 'Dải sóng nhạc đang phát'}
                     </div>
                   </div>
                 </div>
               </div>
-              <div className="mt-2.5 flex flex-col gap-1.5">
+
+              <div className="mt-2.5 grid grid-cols-2 gap-1.5">
                 <button
                   id="upload-video02-btn"
                   type="button"
@@ -535,9 +520,9 @@ export default function LeftPanel({
                     e.stopPropagation();
                     v2InputRef.current?.click();
                   }}
-                  className="w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
+                  className="h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[12px] font-medium text-white/90 transition-colors"
                 >
-                  {mediaStatus.video02Loaded ? 'Đổi Video 02' : 'Tải lên Video 02 (.mp4 / .mov)'}
+                  {mediaStatus.video02Loaded ? 'Đổi tệp' : 'Chọn tệp'}
                 </button>
                 <button
                   id="left-v2-crop-viewport-btn"
@@ -546,10 +531,10 @@ export default function LeftPanel({
                     e.stopPropagation();
                     onOpenCropWorkspace('video02');
                   }}
-                  className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-spotify/40 text-xs font-medium text-studio-spotify flex items-center justify-center gap-1.5 transition-colors"
+                  className="h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[12px] font-medium text-white/85 flex items-center justify-center gap-1.5 transition-colors"
                 >
-                  <Crop className="w-3 h-3" />
-                  <span>Mở Cài đặt Video 02 (Khoá Đỏ)</span>
+                  <Crop className="w-3.5 h-3.5 text-[#FF453A]" />
+                  <span>Khóa V2</span>
                 </button>
               </div>
             </div>
@@ -557,15 +542,15 @@ export default function LeftPanel({
             <button
               type="button"
               onClick={onLoadSyntheticDemo}
-              className="w-full h-7 rounded bg-studio-bg hover:bg-studio-surface border border-studio-border text-[11px] text-slate-400 hover:text-studio-cyan flex items-center justify-center gap-1.5 transition-colors"
+              className="w-full h-8 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.06] text-[11.5px] text-white/55 hover:text-white flex items-center justify-center gap-1.5 transition-colors"
             >
-              <Sparkles className="w-3 h-3" />
-              <span>Nạp mẫu Demo tổng hợp</span>
+              <Sparkles className="w-3.5 h-3.5 text-[#0A84FF]" />
+              <span>Nạp bản mẫu Demo</span>
             </button>
           </>
         )}
 
-        {/* ================= TAB 2: MULTI-LANE LYRICS & TAP-SYNC ================= */}
+        {/* ================= TAB 2: LYRICS ================= */}
         {activeTab === 'lyrics' && (
           <>
             <div className="flex items-center gap-1.5">
@@ -573,17 +558,17 @@ export default function LeftPanel({
                 id="left-open-tapsync-btn"
                 type="button"
                 onClick={onOpenTapSync}
-                className="flex-1 h-8 rounded-md bg-studio-cyan text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 hover:bg-[#2ae3e4] transition-colors"
+                className="flex-1 h-8 rounded-lg bg-[#0A84FF] hover:bg-[#2994FF] text-white font-semibold text-[12px] flex items-center justify-center gap-1.5 shadow-apple-sm transition-colors"
               >
                 <Mic2 className="w-3.5 h-3.5" />
-                <span>Tap-Sync Nhịp</span>
+                <span>Tap-Sync</span>
               </button>
               <button
                 id="add-lyric-segment-btn"
                 type="button"
                 onClick={handleAddSegment}
                 title="Thêm đoạn lời mới"
-                className="h-8 px-2.5 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-medium text-white flex items-center gap-1"
+                className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[12px] font-medium text-white flex items-center gap-1 transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Đoạn</span>
@@ -592,34 +577,34 @@ export default function LeftPanel({
                 id="left-add-lane-btn"
                 type="button"
                 onClick={onAddPersistentLane}
-                title="Thêm 1 tầng Depth Lane mới cho Lyrics"
-                className="h-8 px-2 rounded-md bg-studio-surface hover:bg-studio-elevated border border-studio-border text-xs font-medium text-studio-cyan flex items-center gap-1"
+                title="Thêm 1 tầng Layer mới cho Lyrics"
+                className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[12px] font-medium text-white/85 flex items-center gap-1 transition-colors"
               >
-                <Layers className="w-3.5 h-3.5" />
-                <span>+Lane</span>
+                <Layers className="w-3.5 h-3.5 text-[#0A84FF]" />
+                <span>+Layer</span>
               </button>
             </div>
 
-            <div className="flex items-center justify-between gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => lyricsImportRef.current?.click()}
-                className="flex-1 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 flex items-center justify-center gap-1"
+                className="h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-[11.5px] text-white/75 hover:text-white flex items-center justify-center gap-1.5 transition-colors"
               >
                 <FileUp className="w-3 h-3" />
-                <span>Import JSON</span>
+                <span>Nhập JSON</span>
               </button>
               <button
                 type="button"
                 onClick={handleExportLyricsJson}
-                className="flex-1 h-7 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 flex items-center justify-center gap-1"
+                className="h-7 rounded-lg bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.07] text-[11.5px] text-white/75 hover:text-white flex items-center justify-center gap-1.5 transition-colors"
               >
                 <FileDown className="w-3 h-3" />
-                <span>Export JSON</span>
+                <span>Xuất JSON</span>
               </button>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {config.lyrics.map((seg, idx) => {
                 const isSelected = selectedSegmentIds.includes(seg.id);
                 const isPlayingNow =
@@ -634,26 +619,31 @@ export default function LeftPanel({
                         onSeek(seg.startTime + 0.15);
                       }
                     }}
-                    className={`rounded-lg border p-2.5 cursor-pointer transition-all ${
+                    className={`rounded-xl border p-2.5 cursor-pointer transition-all ${
                       isSelected
-                        ? 'bg-studio-surface border-studio-cyan'
-                        : isPlayingNow
-                          ? 'bg-studio-surface/90 border-studio-crimson/70'
-                          : 'bg-studio-surface/50 border-studio-border hover:border-slate-600'
+                        ? 'bg-[#1C1C21] border-[#0A84FF]/80 ring-1 ring-[#0A84FF]/25'
+                        : 'bg-[#16161A] border-white/[0.07] hover:border-white/[0.15]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 mb-1.5">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-studio-bg text-slate-300">
+                        {isPlayingNow && (
+                          <span
+                            title="Đang phát tại Playhead"
+                            className="w-1.5 h-1.5 rounded-full bg-[#30D158] shrink-0"
+                          />
+                        )}
+                        <span className="text-[10.5px] font-mono tabular-nums text-white/50">
                           #{idx + 1}
                         </span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-studio-cyan/15 text-studio-cyan">
+                        <span className="text-[10px] font-mono tabular-nums px-1.5 py-[0.5px] rounded bg-white/[0.07] text-white/80">
                           L{(seg.laneIndex ?? 0) + 1}
                         </span>
-                        <span className="text-[10px] font-mono text-slate-300 truncate">
-                          {formatTimecode(seg.startTime)}→{formatTimecode(seg.endTime)}
+                        <span className="text-[10.5px] font-mono tabular-nums text-white/55 truncate">
+                          {formatTimecode(seg.startTime)}–{formatTimecode(seg.endTime)}
                         </span>
                       </div>
+
                       <div className="flex items-center gap-0.5 shrink-0">
                         <span
                           className="w-2.5 h-2.5 rounded-full border border-white/25 mr-0.5"
@@ -661,12 +651,12 @@ export default function LeftPanel({
                         />
                         <button
                           type="button"
-                          title="Nhân bản xuống Lane mới (Ctrl+D)"
+                          title="Nhân bản xuống Layer mới (Ctrl+D)"
                           onClick={(e) => {
                             e.stopPropagation();
                             onDuplicateSegmentById(seg.id);
                           }}
-                          className="p-1 text-slate-400 hover:text-white"
+                          className="p-1 rounded hover:bg-white/[0.08] text-white/45 hover:text-white transition-colors"
                         >
                           <Copy className="w-3 h-3" />
                         </button>
@@ -677,7 +667,7 @@ export default function LeftPanel({
                             e.stopPropagation();
                             handleDeleteSegment(seg.id);
                           }}
-                          className="p-1 text-slate-400 hover:text-rose-400"
+                          className="p-1 rounded hover:bg-white/[0.08] text-white/45 hover:text-[#FF453A] transition-colors"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -690,20 +680,16 @@ export default function LeftPanel({
                         return (
                           <div
                             key={ln.id}
-                            className="text-xs font-medium text-slate-100 truncate flex items-center justify-between gap-1"
+                            className="text-xs text-white/90 truncate flex items-center justify-between gap-1.5"
                           >
-                            <span className="truncate font-montserrat text-[11px]">
+                            <span className="truncate font-montserrat text-[11.5px]">
                               {ln.text || `(Dòng ${lIdx + 1} trống)`}
                             </span>
-                            <span
-                              className={`text-[9px] px-1 rounded shrink-0 ${
-                                hasTapped
-                                  ? 'bg-emerald-500/15 text-emerald-300'
-                                  : 'bg-slate-700/60 text-slate-300'
-                              }`}
-                            >
-                              {hasTapped ? 'Tap' : 'Auto'}
-                            </span>
+                            {hasTapped && (
+                              <span className="text-[9.5px] px-1.5 rounded-full bg-[#30D158]/15 text-[#30D158] shrink-0">
+                                Tap
+                              </span>
+                            )}
                           </div>
                         );
                       })}
@@ -713,49 +699,52 @@ export default function LeftPanel({
               })}
 
               {config.lyrics.length === 0 && (
-                <div className="text-center py-8 text-xs text-slate-400 border border-dashed border-studio-border rounded-lg">
-                  Chưa có đoạn Lyrics nào. Bấm <strong>Tap-Sync Nhịp</strong> hoặc{' '}
-                  <strong>+ Đoạn</strong>.
+                <div className="text-center py-8 px-3 text-[12px] text-white/45 border border-dashed border-white/[0.1] rounded-xl">
+                  Chưa có đoạn Lyrics nào. Nhấn <strong className="text-white/80">Tap-Sync</strong> hoặc{' '}
+                  <strong className="text-white/80">+ Đoạn</strong>.
                 </div>
               )}
             </div>
           </>
         )}
 
-        {/* ================= TAB 3: THEME, HEADER, ASPECT RATIO & ATMOSPHERE ================= */}
+        {/* ================= TAB 3: THEME & HEADER ================= */}
         {activeTab === 'effects' && (
           <>
-            {/* Aspect Ratio Visual Cards */}
-            <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold text-white">Tỉ Lệ Khung Hình Đầu Ra</div>
+            <DisclosureSection
+              title="Tỉ lệ khung hình"
+              defaultOpen
+              rightSlot={
                 <button
                   type="button"
                   onClick={() => onOpenCropWorkspace('video01')}
-                  className="text-[11px] text-studio-cyan hover:underline flex items-center gap-1"
+                  className="text-[11px] text-[#0A84FF] hover:underline flex items-center gap-1"
                 >
                   <Crop className="w-3 h-3" />
-                  <span>Cài đặt Crop</span>
+                  <span>Căn khung</span>
                 </button>
-              </div>
+              }
+            >
               <div className="grid grid-cols-2 gap-1.5">
                 {ASPECT_RATIO_OPTIONS.map((opt) => {
-                  const active = config.render.aspectRatioPreset === opt.preset;
+                  const active =
+                    config.render.aspectRatioPreset === opt.preset ||
+                    (config.render.aspectRatioPreset === '780:576' && opt.preset === '65:48');
                   return (
                     <button
                       key={opt.preset}
                       type="button"
                       onClick={() => applyAspectPreset(opt.preset)}
-                      className={`p-2 rounded-md border text-left transition-all ${
+                      className={`p-2 rounded-lg border text-left transition-all ${
                         active
-                          ? 'bg-studio-cyan/15 border-studio-cyan text-white'
-                          : 'bg-studio-bg border-studio-border text-slate-300 hover:border-slate-500'
+                          ? 'bg-[#0A84FF]/15 border-[#0A84FF] text-white'
+                          : 'bg-white/[0.035] border-white/[0.06] text-white/75 hover:border-white/[0.15]'
                       }`}
                     >
-                      <div className="text-xs font-bold font-mono text-studio-cyan">
+                      <div className="text-[12px] font-semibold font-mono tabular-nums text-white">
                         {opt.label}
                       </div>
-                      <div className="text-[10px] text-slate-400 truncate">{opt.hint}</div>
+                      <div className="text-[10.5px] text-white/45 truncate">{opt.hint}</div>
                     </button>
                   );
                 })}
@@ -764,7 +753,7 @@ export default function LeftPanel({
               {config.render.aspectRatioPreset === 'custom' && (
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Ngang (W)</label>
+                    <label className="block text-[11px] text-white/50 mb-1">Ngang (W)</label>
                     <input
                       type="number"
                       min={2}
@@ -798,11 +787,11 @@ export default function LeftPanel({
                           };
                         });
                       }}
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Dọc (H)</label>
+                    <label className="block text-[11px] text-white/50 mb-1">Dọc (H)</label>
                     <input
                       type="number"
                       min={2}
@@ -836,168 +825,143 @@ export default function LeftPanel({
                           };
                         });
                       }}
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
                     />
                   </div>
                 </div>
               )}
-            </div>
+            </DisclosureSection>
 
-            {/* Header Title, Artist Name & Rotating Star Overlay */}
-            <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <Star className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Tiêu đề Bài Hát & Sao Xoay ★</span>
-                </div>
-                <input
-                  type="checkbox"
+            <DisclosureSection
+              title="Tiêu đề & Sao xoay ★"
+              icon={<Star className="w-3.5 h-3.5" />}
+              defaultOpen
+              rightSlot={
+                <AppleSwitch
                   checked={config.header.enabled}
-                  onChange={(e) =>
+                  onChange={(checked) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
-                      header: { ...prev.header, enabled: e.target.checked },
+                      header: { ...prev.header, enabled: checked },
                     }))
                   }
-                  className="accent-studio-cyan w-3.5 h-3.5 cursor-pointer"
+                />
+              }
+            >
+              <div className={!config.header.enabled ? 'opacity-40 pointer-events-none space-y-2.5' : 'space-y-2.5'}>
+                <div>
+                  <label className="block text-[11px] text-white/50 mb-1">Tên bài hát</label>
+                  <input
+                    type="text"
+                    value={config.header.songTitle}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, songTitle: e.target.value },
+                      }))
+                    }
+                    placeholder="Nhập tiêu đề bài hát..."
+                    className="w-full h-8 px-2.5 text-xs apple-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-white/50 mb-1">Nghệ sĩ</label>
+                  <input
+                    type="text"
+                    value={config.header.artistName}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, artistName: e.target.value },
+                      }))
+                    }
+                    placeholder="Tên ca sĩ / tác giả..."
+                    className="w-full h-8 px-2.5 text-xs apple-input"
+                  />
+                </div>
+                <AppleSlider
+                  label="Vị trí dọc Y"
+                  min={0.04}
+                  max={0.22}
+                  step={0.005}
+                  defaultValue={0.08}
+                  value={config.header.yNormalized ?? 0.08}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(yVal) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: { ...prev.header, yNormalized: yVal },
+                    }))
+                  }
+                />
+                <AppleSlider
+                  label="Tốc độ sao xoay ★"
+                  min={0}
+                  max={3}
+                  step={0.1}
+                  defaultValue={0.5}
+                  value={config.header.starRotationSpeed}
+                  formatValue={(v) => `${v.toFixed(1)}×`}
+                  onChange={(spd) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: {
+                        ...prev.header,
+                        showStar: spd > 0,
+                        starRotationSpeed: spd,
+                      },
+                    }))
+                  }
                 />
               </div>
+            </DisclosureSection>
 
-              {config.header.enabled && (
-                <div className="space-y-2 pt-1">
-                  <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Tên bài hát</label>
-                    <input
-                      type="text"
-                      value={config.header.songTitle}
-                      onChange={(e) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          header: { ...prev.header, songTitle: e.target.value },
-                        }))
-                      }
-                      placeholder="Nhập tiêu đề bài hát..."
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Nghệ sĩ</label>
-                    <input
-                      type="text"
-                      value={config.header.artistName}
-                      onChange={(e) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          header: { ...prev.header, artistName: e.target.value },
-                        }))
-                      }
-                      placeholder="Tên ca sĩ / tác giả..."
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs text-white"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-1">
-                        Vị trí Y ({Math.round((config.header.yNormalized ?? 0.08) * 100)}%)
-                      </label>
-                      <input
-                        type="range"
-                        min={0.04}
-                        max={0.22}
-                        step={0.005}
-                        value={config.header.yNormalized ?? 0.08}
-                        onChange={(e) =>
-                          onUpdateConfig((prev) => ({
-                            ...prev,
-                            header: { ...prev.header, yNormalized: Number(e.target.value) },
-                          }))
-                        }
-                        className="w-full studio-slider"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-1">
-                        Tốc độ ★ ({config.header.starRotationSpeed.toFixed(1)}x)
-                      </label>
-                      <input
-                        type="range"
-                        min={0}
-                        max={3}
-                        step={0.1}
-                        value={config.header.starRotationSpeed}
-                        onChange={(e) =>
-                          onUpdateConfig((prev) => ({
-                            ...prev,
-                            header: {
-                              ...prev.header,
-                              showStar: Number(e.target.value) > 0,
-                              starRotationSpeed: Number(e.target.value),
-                            },
-                          }))
-                        }
-                        className="w-full studio-slider"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Global Accent Mood Palettes */}
-            <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2">
-              <div className="text-xs font-semibold text-white">
-                Bảng Màu Nhấn Chủ Đạo (Áp Toàn Bài)
-              </div>
+            <DisclosureSection title="Bảng màu nhấn toàn bài" defaultOpen>
               <div className="grid grid-cols-2 gap-1.5">
                 {ACCENT_COLOR_PRESETS.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
                     onClick={() => applyGlobalAccentColor(preset.hex)}
-                    className="p-2 rounded-md bg-studio-bg hover:bg-studio-elevated border border-studio-border text-left flex items-center gap-2 transition-colors"
+                    className="p-2 rounded-lg bg-white/[0.035] hover:bg-white/[0.08] border border-white/[0.06] text-left flex items-center gap-2 transition-colors"
                   >
                     <span
                       className="w-3.5 h-3.5 rounded-full shrink-0 border border-white/25"
                       style={{ backgroundColor: preset.hex }}
                     />
                     <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-white truncate">
+                      <div className="text-[11.5px] font-medium text-white truncate">
                         {preset.label}
                       </div>
-                      <div className="text-[9px] text-slate-400 truncate">{preset.mood}</div>
+                      <div className="text-[10px] text-white/45 truncate">{preset.mood}</div>
                     </div>
                   </button>
                 ))}
               </div>
-            </div>
+            </DisclosureSection>
 
-            {/* Atmosphere Presets: Light Slash & Outro */}
-            <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
+            <DisclosureSection
+              title="Ánh sáng Intro & Kết bài"
+              icon={<Sparkles className="w-3.5 h-3.5" />}
+              defaultOpen={false}
+            >
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
-                  <span>Tia Sáng Chéo Intro (Light Slash)</span>
-                </div>
-                <input
-                  type="checkbox"
+                <span className="text-[12px] text-white/80">Tia sáng chéo Intro</span>
+                <AppleSwitch
                   checked={config.atmosphere.lightSlashEnabled}
-                  onChange={(e) =>
+                  onChange={(checked) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
-                      atmosphere: {
-                        ...prev.atmosphere,
-                        lightSlashEnabled: e.target.checked,
-                      },
+                      atmosphere: { ...prev.atmosphere, lightSlashEnabled: checked },
                     }))
                   }
-                  className="accent-studio-cyan w-3.5 h-3.5 cursor-pointer"
                 />
               </div>
 
               {config.atmosphere.lightSlashEnabled && (
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Mốc quét (s)</label>
+                    <label className="block text-[11px] text-white/50 mb-1">Mốc quét (s)</label>
                     <input
                       type="number"
                       step={0.05}
@@ -1012,11 +976,11 @@ export default function LeftPanel({
                           },
                         }))
                       }
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Thời lượng (s)</label>
+                    <label className="block text-[11px] text-white/50 mb-1">Thời lượng (s)</label>
                     <input
                       type="number"
                       step={0.05}
@@ -1032,59 +996,54 @@ export default function LeftPanel({
                           },
                         }))
                       }
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
                     />
                   </div>
                 </div>
               )}
 
-              <div className="pt-2 border-t border-studio-border space-y-2">
-                <div className="text-xs font-semibold text-white">Kết Bài (Outro)</div>
-                <select
-                  value={config.atmosphere.outroMode}
-                  onChange={(e) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      atmosphere: {
-                        ...prev.atmosphere,
-                        outroMode: e.target.value as ProjectConfig['atmosphere']['outroMode'],
-                      },
-                    }))
-                  }
-                  className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs text-white"
-                >
-                  <option value="unblur-then-fade">
-                    Unblur lộ danh sách Spotify → Fade đen
-                  </option>
-                  <option value="fade-to-black">Fade to Black trực tiếp</option>
-                </select>
+              <div className="pt-2 border-t border-white/[0.06] space-y-2.5">
                 <div>
-                  <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                    <span>Thời lượng Outro</span>
-                    <span className="font-mono text-studio-cyan">
-                      {config.atmosphere.outroDuration.toFixed(1)}s
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.3}
-                    max={4}
-                    step={0.1}
-                    value={config.atmosphere.outroDuration}
+                  <label className="block text-[11px] text-white/50 mb-1">Kiểu kết bài (Outro)</label>
+                  <select
+                    value={config.atmosphere.outroMode}
                     onChange={(e) =>
                       onUpdateConfig((prev) => ({
                         ...prev,
                         atmosphere: {
                           ...prev.atmosphere,
-                          outroDuration: Number(e.target.value),
+                          outroMode: e.target.value as ProjectConfig['atmosphere']['outroMode'],
                         },
                       }))
                     }
-                    className="w-full studio-slider"
-                  />
+                    className="w-full h-8 px-2 text-xs apple-input"
+                  >
+                    <option value="unblur-then-fade" className="bg-[#18181C]">
+                      Hiện rõ nền → Tối dần
+                    </option>
+                    <option value="fade-to-black" className="bg-[#18181C]">
+                      Tối dần trực tiếp
+                    </option>
+                  </select>
                 </div>
+
+                <AppleSlider
+                  label="Thời lượng Outro"
+                  min={0.3}
+                  max={4}
+                  step={0.1}
+                  defaultValue={1.6}
+                  value={config.atmosphere.outroDuration}
+                  formatValue={(v) => `${v.toFixed(1)}s`}
+                  onChange={(dur) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      atmosphere: { ...prev.atmosphere, outroDuration: dur },
+                    }))
+                  }
+                />
               </div>
-            </div>
+            </DisclosureSection>
           </>
         )}
       </div>
