@@ -76,12 +76,16 @@ jobs:
           npm --prefix renderer run typecheck
           npm --prefix renderer run build
 
-      - name: Fetch official Montserrat TTF fonts
+      - name: Verify bundled Montserrat TTF fonts
         run: |
           mkdir -p renderer/fonts
           BASE_URL="https://raw.githubusercontent.com/JulietaUla/Montserrat/master/fonts/ttf"
           for FONT in Montserrat-ExtraBold.ttf Montserrat-Bold.ttf Montserrat-SemiBold.ttf; do
-            curl -fsSL "${BASE_URL}/${FONT}" -o "renderer/fonts/${FONT}"
+            TARGET="renderer/fonts/${FONT}"
+            if [ ! -f "${TARGET}" ] || [ "$(wc -c < "${TARGET}")" -lt 10000 ]; then
+              echo "Downloading missing font ${FONT}..."
+              curl -fsSL "${BASE_URL}/${FONT}" -o "${TARGET}"
+            fi
           done
           ls -lh renderer/fonts
 

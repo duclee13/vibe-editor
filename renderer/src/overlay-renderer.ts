@@ -3,40 +3,101 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import { ProjectConfig } from '../../shared/schema';
-import { OverlayCanvasContext, renderOverlayFrame } from '../../shared/overlay-engine';
+import {
+  OverlayCanvasContext,
+  OverlayFontFamilies,
+  renderOverlayFrame,
+} from '../../shared/overlay-engine';
 import { ensureMontserratFonts, REQUIRED_FONTS } from './fetch-fonts';
 
-let fontsRegistered = false;
+export interface ResolvedRendererFontFamilies extends Required<OverlayFontFamilies> {
+  primary: string;
+}
 
-export async function registerRendererFonts(fontsDir: string): Promise<string> {
-  if (fontsRegistered) {
-    return '"Montserrat", sans-serif';
+let cachedFontFamilies: ResolvedRendererFontFamilies | null = null;
+
+function resolveFontsDirectory(preferredDir: string): string {
+  const candidates = [
+    preferredDir,
+    path.resolve(__dirname, '..', '..', '..', 'fonts'),
+    path.resolve(__dirname, '..', 'fonts'),
+    path.resolve(process.cwd(), 'renderer', 'fonts'),
+    path.resolve(process.cwd(), 'fonts'),
+  ];
+  for (const dir of candidates) {
+    if (
+      REQUIRED_FONTS.every((file) => {
+        const p = path.join(dir, file);
+        return fs.existsSync(p) && fs.statSync(p).size >= 10_000;
+      })
+    ) {
+      return dir;
+    }
+  }
+  return preferredDir;
+}
+
+function buildResolvedFontFamilies(): ResolvedRendererFontFamilies {
+  const hasSemiBold = GlobalFonts.has('MontserratSemiBold');
+  const hasBold = GlobalFonts.has('MontserratBold');
+  const hasExtraBold = GlobalFonts.has('MontserratExtraBold');
+  return {
+    primary: '"Montserrat", sans-serif',
+    semiBold: hasSemiBold ? '"MontserratSemiBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
+    bold: hasBold ? '"MontserratBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
+    extraBold: hasExtraBold ? '"MontserratExtraBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
+  };
+}
+
+export async function registerRendererFontFamilies(
+  fontsDir: string
+): Promise<ResolvedRendererFontFamilies> {
+  if (cachedFontFamilies) {
+    return cachedFontFamilies;
   }
 
-  try {
-    await ensureMontserratFonts(fontsDir);
-  } catch (err) {
-    console.warn(
-      '[overlay-renderer] Warning: Failed to auto-download Montserrat fonts, checking local files:',
-      err instanceof Error ? err.message : String(err)
-    );
+  const resolvedDir = resolveFontsDirectory(fontsDir);
+  const missingLocal = REQUIRED_FONTS.some((file) => {
+    const p = path.join(resolvedDir, file);
+    return !fs.existsSync(p) || fs.statSync(p).size < 10_000;
+  });
+
+  if (missingLocal) {
+    try {
+      await ensureMontserratFonts(resolvedDir);
+    } catch (err) {
+      console.warn(
+        '[overlay-renderer] Warning: Failed to auto-download Montserrat fonts, checking local files:',
+        err instanceof Error ? err.message : String(err)
+      );
+    }
   }
+
+  const aliasMap: Record<string, string> = {
+    'Montserrat-SemiBold.ttf': 'MontserratSemiBold',
+    'Montserrat-Bold.ttf': 'MontserratBold',
+    'Montserrat-ExtraBold.ttf': 'MontserratExtraBold',
+  };
 
   let registeredCount = 0;
   for (const fontFile of REQUIRED_FONTS) {
-    const candidate = path.join(fontsDir, fontFile);
+    const candidate = path.join(resolvedDir, fontFile);
     if (fs.existsSync(candidate)) {
-      const ok = GlobalFonts.registerFromPath(candidate, 'Montserrat');
-      if (ok) {
+      const alias = aliasMap[fontFile];
+      const okAlias = alias ? GlobalFonts.registerFromPath(candidate, alias) : false;
+      const okBase = GlobalFonts.registerFromPath(candidate, 'Montserrat');
+      if (okAlias || okBase) {
         registeredCount++;
       }
     }
   }
 
   if (registeredCount > 0) {
-    fontsRegistered = true;
-    console.log(`[overlay-renderer] Registered ${registeredCount} Montserrat font weights with Skia.`);
-    return '"Montserrat", sans-serif';
+    cachedFontFamilies = buildResolvedFontFamilies();
+    console.log(
+      `[overlay-renderer] Registered ${registeredCount} Montserrat font weights with Skia from ${resolvedDir}.`
+    );
+    return cachedFontFamilies;
   }
 
   // Fallback to system bold sans-serif if running completely offline without cached TTFs
@@ -47,13 +108,28 @@ export async function registerRendererFonts(fontsDir: string): Promise<string> {
   for (const sysFont of systemFallbacks) {
     if (fs.existsSync(sysFont)) {
       GlobalFonts.registerFromPath(sysFont, 'Montserrat');
-      fontsRegistered = true;
+      cachedFontFamilies = {
+        primary: '"Montserrat", sans-serif',
+        semiBold: '"Montserrat", sans-serif',
+        bold: '"Montserrat", sans-serif',
+        extraBold: '"Montserrat", sans-serif',
+      };
       console.warn(`[overlay-renderer] Using system fallback font: ${sysFont}`);
-      return '"Montserrat", sans-serif';
+      return cachedFontFamilies;
     }
   }
 
-  return 'sans-serif';
+  return {
+    primary: 'sans-serif',
+    semiBold: 'sans-serif',
+    bold: 'sans-serif',
+    extraBold: 'sans-serif',
+  };
+}
+
+export async function registerRendererFonts(fontsDir: string): Promise<string> {
+  const families = await registerRendererFontFamilies(fontsDir);
+  return families.primary;
 }
 
 function writeChunkWithBackpressure(stream: Writable, chunk: Buffer): Promise<void> {
@@ -101,7 +177,7 @@ export interface StreamOverlayOptions {
 export async function streamOverlayFramesToPipe(options: StreamOverlayOptions): Promise<void> {
   const { width, height, fps, totalDuration, config, fontsDir, targetStream, onProgress } = options;
 
-  const fontFamily = await registerRendererFonts(fontsDir);
+  const fontFamilies = await registerRendererFontFamilies(fontsDir);
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   const overlayCtx = ctx as unknown as OverlayCanvasContext;
@@ -114,7 +190,12 @@ export async function streamOverlayFramesToPipe(options: StreamOverlayOptions): 
     const timeSec = frame / fps;
 
     renderOverlayFrame(overlayCtx, width, height, timeSec, config, {
-      fontFamily,
+      fontFamily: fontFamilies.primary,
+      fontFamilies: {
+        semiBold: fontFamilies.semiBold,
+        bold: fontFamilies.bold,
+        extraBold: fontFamilies.extraBold,
+      },
       clearCanvas: true,
       // FFmpeg filtergraph applies final video fade-to-black natively on the composite stream
       applyBlackFadeInCanvas: false,

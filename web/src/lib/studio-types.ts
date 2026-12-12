@@ -61,5 +61,17 @@ export interface BackgroundExportJob {
     sizeMb: number;
     downloadUrl: string;
   }>;
+  pendingAssetFiles?: Array<{
+    slot: 'video01' | 'video02' | 'bgm';
+    label: string;
+    requiredFileName: string;
+    sizeMb?: number;
+    reason: 'missing' | 'too-large' | 'upload-failed';
+  }>;
+  resolvedMediaUrls?: {
+    video01Url?: string;
+    video02Url?: string;
+    bgmUrl?: string;
+  };
   error?: string;
 }

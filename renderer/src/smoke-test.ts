@@ -19,7 +19,7 @@ import { runHybridRenderPipeline } from './ffmpeg-pipeline';
  */
 async function runSmokeTest(): Promise<void> {
   const workDir = path.resolve(__dirname, '..', '..', '..', 'tmp', 'smoke-test');
-  const fontsDir = path.resolve(__dirname, '..', '..', 'fonts');
+  const fontsDir = path.resolve(__dirname, '..', '..', '..', 'fonts');
   fs.mkdirSync(workDir, { recursive: true });
 
   const v1Path = path.join(workDir, 'video01.mp4');
@@ -142,8 +142,8 @@ async function runSmokeTest(): Promise<void> {
       sourceWidth: 1080,
       sourceHeight: 1920,
       duration: 2.0,
-      trimStart: 0,
-      trimEnd: 2.0,
+      trimStart: 0.2,
+      trimEnd: 1.8,
       speed: 1,
       crop,
     },

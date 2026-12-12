@@ -1,17 +1,20 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { upload as uploadToVercelBlob } from '@vercel/blob/client';
 import { FolderOpen, Layers, Sliders } from 'lucide-react';
 import {
   LyricSegment,
   ProjectConfig,
   computeCenteredCropForRatio,
   computeTimelineLimit,
+  computeVideo02SourceTime,
   createDefaultProjectConfig,
   getAspectRatioValue,
   getEffectiveBgmDuration,
   getProgramDuration,
   normalizeProjectConfig,
+  resolveVideo02LoopWindow,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import {
@@ -20,12 +23,22 @@ import {
   deleteLyricLayer,
   reorderLyricLayer,
   resolveNonOverlappingLane,
+  trimLyricSegmentLeft,
 } from '../../../shared/timeline-utils';
 import {
   createFallbackPeaks,
   createSyntheticDemoBgmWavBlob,
   extractAudioWaveform,
 } from '@/lib/audio-utils';
+import {
+  MediaSlot,
+  copyProjectMedia,
+  deleteAllProjectMedia,
+  deleteProjectMediaSlot,
+  listProjectIdsWithMedia,
+  loadProjectMedia,
+  saveProjectMedia,
+} from '@/lib/media-storage';
 import {
   BackgroundExportJob,
   CropWorkspaceTarget,
@@ -57,6 +70,8 @@ import ProjectManagerDrawer from './ProjectManagerDrawer';
 import BackgroundExportWidget from './BackgroundExportWidget';
 import StartupMediaPicker, { StartupMediaSelection } from './StartupMediaPicker';
 
+const MAX_SERVERLESS_UPLOAD_BYTES = 4 * 1024 * 1024;
+
 export default function VibeEditorStudio() {
   const [projects, setProjects] = useState<SavedProjectRecord[]>(() => [
     {
@@ -66,6 +81,7 @@ export default function VibeEditorStudio() {
     },
   ]);
   const [activeProjectId, setActiveProjectId] = useState<string>('proj-initial');
+  const [savedMediaProjectIds, setSavedMediaProjectIds] = useState<Set<string>>(() => new Set());
   const [storageHydrated, setStorageHydrated] = useState<boolean>(false);
   const [hadSavedProjects, setHadSavedProjects] = useState<boolean>(false);
   const [showStartupPicker, setShowStartupPicker] = useState<boolean>(true);
@@ -129,6 +145,17 @@ export default function VibeEditorStudio() {
   const bgmFileRef = useRef<File | null>(null);
   const video01FileRef = useRef<File | null>(null);
   const video02FileRef = useRef<File | null>(null);
+  const activeObjectUrlsRef = useRef<{
+    bgm: string | null;
+    video01: string | null;
+    video02: string | null;
+  }>({ bgm: null, video01: null, video02: null });
+  const mediaLoadSeqRef = useRef<number>(0);
+
+  // WebAudio GainNode graph for true 0% - 200% BGM preview amplification
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
 
   const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
   const video01Ref = useRef<HTMLVideoElement | null>(null);
@@ -146,7 +173,95 @@ export default function VibeEditorStudio() {
   const programDuration = useMemo(() => getProgramDuration(config), [config]);
   const timelineLimit = useMemo(() => computeTimelineLimit(config), [config]);
 
-  // Hydrate saved multi-projects, viewport media query & background export jobs
+  const setSlotObjectUrl = useCallback((slot: MediaSlot, nextUrl: string | null) => {
+    const prevUrl = activeObjectUrlsRef.current[slot];
+    if (prevUrl && prevUrl !== nextUrl) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    activeObjectUrlsRef.current[slot] = nextUrl;
+    if (slot === 'bgm') setBgmUrl(nextUrl);
+    else if (slot === 'video01') setVideo01Url(nextUrl);
+    else setVideo02Url(nextUrl);
+  }, []);
+
+  const refreshSavedMediaIndex = useCallback(async () => {
+    const ids = await listProjectIdsWithMedia();
+    setSavedMediaProjectIds(ids);
+  }, []);
+
+  const revokeAndClearActiveMedia = useCallback(() => {
+    mediaLoadSeqRef.current += 1;
+    bgmFileRef.current = null;
+    video01FileRef.current = null;
+    video02FileRef.current = null;
+    setSlotObjectUrl('bgm', null);
+    setSlotObjectUrl('video01', null);
+    setSlotObjectUrl('video02', null);
+    setWaveformPeaks(createFallbackPeaks(220));
+    setMediaStatus({
+      bgmLoaded: false,
+      video01Loaded: false,
+      video02Loaded: false,
+      isSyntheticDemo: false,
+    });
+  }, [setSlotObjectUrl]);
+
+  const restoreProjectMediaFromDb = useCallback(
+    async (projectId: string, opts?: { isInitialHydration?: boolean }) => {
+      revokeAndClearActiveMedia();
+      const seq = mediaLoadSeqRef.current;
+
+      const dbMedia = await loadProjectMedia(projectId);
+      if (seq !== mediaLoadSeqRef.current) return;
+
+      const hasBgm = Boolean(dbMedia.bgm);
+      const hasV1 = Boolean(dbMedia.video01);
+      const hasV2 = Boolean(dbMedia.video02);
+
+      let nextBgmUrl: string | null = null;
+      let nextV1Url: string | null = null;
+      let nextV2Url: string | null = null;
+
+      if (dbMedia.bgm) {
+        bgmFileRef.current = dbMedia.bgm;
+        nextBgmUrl = URL.createObjectURL(dbMedia.bgm);
+        setSlotObjectUrl('bgm', nextBgmUrl);
+        void extractAudioWaveform(dbMedia.bgm, 220).then((res) => {
+          if (seq === mediaLoadSeqRef.current) {
+            setWaveformPeaks(res.peaks);
+          }
+        });
+      }
+
+      if (dbMedia.video01) {
+        video01FileRef.current = dbMedia.video01;
+        nextV1Url = URL.createObjectURL(dbMedia.video01);
+        setSlotObjectUrl('video01', nextV1Url);
+      }
+
+      if (dbMedia.video02) {
+        video02FileRef.current = dbMedia.video02;
+        nextV2Url = URL.createObjectURL(dbMedia.video02);
+        setSlotObjectUrl('video02', nextV2Url);
+      }
+
+      setMediaStatus({
+        bgmLoaded: hasBgm,
+        video01Loaded: hasV1,
+        video02Loaded: hasV2,
+        isSyntheticDemo: false,
+      });
+
+      if (opts?.isInitialHydration) {
+        setShowStartupPicker(!(hasBgm || hasV1));
+      }
+
+      void refreshSavedMediaIndex();
+    },
+    [refreshSavedMediaIndex, revokeAndClearActiveMedia, setSlotObjectUrl]
+  );
+
+  // Hydrate saved multi-projects, IndexedDB media, viewport media query & background export jobs
   useEffect(() => {
     const loaded = loadProjectsFromStorage();
     setProjects(loaded.projects);
@@ -169,6 +284,7 @@ export default function VibeEditorStudio() {
         setSelectedItem({ kind: 'none' });
         setSelectedSegmentIds([]);
       }
+      void restoreProjectMediaFromDb(activeRec.id, { isInitialHydration: true });
     }
 
     const savedJobs = loadExportQueueFromStorage();
@@ -180,6 +296,19 @@ export default function VibeEditorStudio() {
     const onMqlChange = (ev: MediaQueryListEvent) => setIsMobileViewport(ev.matches);
     mql.addEventListener('change', onMqlChange);
     return () => mql.removeEventListener('change', onMqlChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Revoke all active ObjectURLs and close WebAudio context on unmount
+  useEffect(() => {
+    return () => {
+      if (activeObjectUrlsRef.current.bgm) URL.revokeObjectURL(activeObjectUrlsRef.current.bgm);
+      if (activeObjectUrlsRef.current.video01) URL.revokeObjectURL(activeObjectUrlsRef.current.video01);
+      if (activeObjectUrlsRef.current.video02) URL.revokeObjectURL(activeObjectUrlsRef.current.video02);
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        void audioCtxRef.current.close().catch(() => {});
+      }
+    };
   }, []);
 
   // Persist active config into projects array & localStorage
@@ -240,26 +369,54 @@ export default function VibeEditorStudio() {
     });
   }, []);
 
-  // Initialize built-in synthetic demo BGM WAV on mount
-  useEffect(() => {
-    const wavBlob = createSyntheticDemoBgmWavBlob(18);
-    const url = URL.createObjectURL(wavBlob);
-    setBgmUrl(url);
-    void extractAudioWaveform(wavBlob, 220).then((res) => {
-      setWaveformPeaks(res.peaks);
-    });
-    return () => {
-      URL.revokeObjectURL(url);
-    };
+  const ensureAudioGainGraph = useCallback(() => {
+    const audio = bgmAudioRef.current;
+    if (!audio || typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtx();
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+      if (!audioSourceRef.current && audioCtxRef.current) {
+        audioSourceRef.current = audioCtxRef.current.createMediaElementSource(audio);
+        gainNodeRef.current = audioCtxRef.current.createGain();
+        audioSourceRef.current.connect(gainNodeRef.current);
+        gainNodeRef.current.connect(audioCtxRef.current.destination);
+        audio.volume = 1;
+      }
+    } catch {
+      // Fallback to native HTMLAudioElement volume if WebAudio is blocked
+    }
   }, []);
 
-  // Keep preview audio mute & volume live-synced (never interrupts playback)
+  const applyPreviewVolume = useCallback(
+    (fadeGain = 1) => {
+      const audio = bgmAudioRef.current;
+      if (!audio) return;
+      const targetGain = isPreviewMuted ? 0 : clamp(config.bgm.volume * fadeGain, 0, 3);
+      if (gainNodeRef.current && audioCtxRef.current) {
+        gainNodeRef.current.gain.value = targetGain;
+        audio.muted = isPreviewMuted;
+        audio.volume = 1;
+      } else {
+        audio.muted = isPreviewMuted;
+        audio.volume = clamp(targetGain, 0, 1);
+      }
+    },
+    [config.bgm.volume, isPreviewMuted]
+  );
+
+  // Keep preview audio mute & true 0-200% GainNode volume live-synced (never interrupts playback)
   useEffect(() => {
-    const audio = bgmAudioRef.current;
-    if (!audio) return;
-    audio.muted = isPreviewMuted;
-    audio.volume = clamp(config.bgm.volume, 0, 1);
-  }, [config.bgm.volume, isPreviewMuted]);
+    applyPreviewVolume(1);
+  }, [applyPreviewVolume]);
 
   // ================= SELECTION HELPERS =================
   const handleSelectItem = useCallback((item: SelectedTimelineItem) => {
@@ -353,12 +510,18 @@ export default function VibeEditorStudio() {
       const v2 = video02Ref.current;
       if (v2 && mediaStatus.video02Loaded && v2.readyState >= 1) {
         const v2Dur = Math.max(0.2, v2.duration || config.video02.duration || 5);
-        const startOff = clamp(config.activeBar.video2StartTime, 0, Math.max(0, v2Dur - 0.05));
-        const activeElapsed = Math.max(0, timelineTime - config.activeBar.activateAt);
-        const targetV2 = (startOff + activeElapsed * config.video02.speed) % v2Dur;
+        const win = resolveVideo02LoopWindow(config.video02, config.activeBar, v2Dur);
+        const targetV2 = computeVideo02SourceTime(
+          timelineTime,
+          config.video02,
+          config.activeBar,
+          v2Dur
+        );
 
-        v2.playbackRate = clamp(config.video02.speed, 0.25, 4);
-        if (Math.abs(v2.currentTime - targetV2) > (playing ? 0.25 : 0.03)) {
+        v2.playbackRate = clamp(win.speed, 0.25, 4);
+        const outOfTrimBounds =
+          v2.currentTime < win.trimStart - 0.04 || v2.currentTime >= win.trimEnd - 0.04;
+        if (outOfTrimBounds || Math.abs(v2.currentTime - targetV2) > (playing ? 0.2 : 0.03)) {
           v2.currentTime = targetV2;
         }
         if (playing && timelineTime >= config.activeBar.activateAt - 0.1) {
@@ -369,13 +532,11 @@ export default function VibeEditorStudio() {
       }
     },
     [
-      config.activeBar.activateAt,
-      config.activeBar.video2StartTime,
+      config.activeBar,
       config.video01.speed,
       config.video01.trimEnd,
       config.video01.trimStart,
-      config.video02.duration,
-      config.video02.speed,
+      config.video02,
       mediaStatus.video01Loaded,
       mediaStatus.video02Loaded,
     ]
@@ -429,6 +590,8 @@ export default function VibeEditorStudio() {
     const audio = bgmAudioRef.current;
     const bgmEff = getEffectiveBgmDuration(config.bgm);
     if (audio && bgmUrl && startAt < bgmEff) {
+      ensureAudioGainGraph();
+      applyPreviewVolume(1);
       audio.playbackRate = clamp(config.bgm.speed || 1, 0.25, 4);
       try {
         audio.currentTime = config.bgm.trimStart + startAt * config.bgm.speed;
@@ -442,9 +605,11 @@ export default function VibeEditorStudio() {
     lastFrameWallMsRef.current = performance.now();
     setIsPlaying(true);
   }, [
+    applyPreviewVolume,
     bgmUrl,
     config.bgm,
     currentTime,
+    ensureAudioGainGraph,
     isPlaying,
     pausePlayback,
     programDuration,
@@ -474,7 +639,7 @@ export default function VibeEditorStudio() {
         if (config.bgm.fadeOut > 0.01 && nextTime > bgmEff - config.bgm.fadeOut) {
           fadeGain *= clamp((bgmEff - nextTime) / config.bgm.fadeOut, 0, 1);
         }
-        audio.volume = clamp(config.bgm.volume * fadeGain, 0, 1);
+        applyPreviewVolume(fadeGain);
       } else {
         if (audio && !audio.paused && currentTime >= bgmEff) {
           audio.pause();
@@ -499,6 +664,7 @@ export default function VibeEditorStudio() {
       if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
     };
   }, [
+    applyPreviewVolume,
     config.bgm,
     currentTime,
     isPlaying,
@@ -803,7 +969,7 @@ export default function VibeEditorStudio() {
         ...prev,
         lyrics: prev.lyrics.map((s) =>
           s.id === selectedItem.segmentId && t < s.endTime - 0.25
-            ? { ...s, startTime: t }
+            ? trimLyricSegmentLeft(s, t)
             : s
         ),
       }));
@@ -1051,15 +1217,17 @@ export default function VibeEditorStudio() {
   // ================= MULTI-PROJECT & STARTUP MEDIA PICKER ACTIONS =================
   const handleCreateNewProject = useCallback(() => {
     pausePlayback();
+    revokeAndClearActiveMedia();
     setIsFullscreen(false);
     setIsProjectDrawerOpen(false);
     setStartupPickerMode('new-project');
     setShowStartupPicker(true);
-  }, [pausePlayback]);
+  }, [pausePlayback, revokeAndClearActiveMedia]);
 
   const handleStartFromMediaPicker = useCallback(
     (selection: StartupMediaSelection) => {
       pausePlayback();
+      mediaLoadSeqRef.current += 1;
 
       // Store raw Files for seamless background 1-click export
       bgmFileRef.current = selection.bgmFile;
@@ -1069,18 +1237,13 @@ export default function VibeEditorStudio() {
         (selection.reuseVideo01AsVideo02 ? selection.video01File : null);
       video02FileRef.current = effectiveV2File;
 
-      // Replace previous Object URLs safely
-      if (bgmUrl) URL.revokeObjectURL(bgmUrl);
-      if (video01Url) URL.revokeObjectURL(video01Url);
-      if (video02Url) URL.revokeObjectURL(video02Url);
-
       const nextBgmUrl = URL.createObjectURL(selection.bgmFile);
       const nextV1Url = URL.createObjectURL(selection.video01File);
       const nextV2Url = effectiveV2File ? URL.createObjectURL(effectiveV2File) : null;
 
-      setBgmUrl(nextBgmUrl);
-      setVideo01Url(nextV1Url);
-      setVideo02Url(nextV2Url);
+      setSlotObjectUrl('bgm', nextBgmUrl);
+      setSlotObjectUrl('video01', nextV1Url);
+      setSlotObjectUrl('video02', nextV2Url);
       setWaveformPeaks(
         selection.bgmPeaks.length > 0 ? selection.bgmPeaks : createFallbackPeaks(220)
       );
@@ -1138,6 +1301,7 @@ export default function VibeEditorStudio() {
         };
       };
 
+      let targetProjectId = activeProjectId;
       if (startupPickerMode === 'new-project') {
         const blank = createBlankNewProject(projects.length);
         const populatedConfig = applyMediaToConfig(blank.config);
@@ -1145,6 +1309,7 @@ export default function VibeEditorStudio() {
           ...blank,
           config: populatedConfig,
         };
+        targetProjectId = newRec.id;
         const nextList = [newRec, ...projects];
         setProjects(nextList);
         setActiveProjectId(newRec.id);
@@ -1161,6 +1326,28 @@ export default function VibeEditorStudio() {
       } else {
         setConfig((prev) => applyMediaToConfig(prev));
       }
+
+      // Persist media blobs strictly under targetProjectId in IndexedDB
+      void (async () => {
+        await Promise.all([
+          saveProjectMedia(targetProjectId, 'bgm', selection.bgmFile, selection.bgmFile.name),
+          saveProjectMedia(
+            targetProjectId,
+            'video01',
+            selection.video01File,
+            selection.video01File.name
+          ),
+          effectiveV2File
+            ? saveProjectMedia(
+                targetProjectId,
+                'video02',
+                effectiveV2File,
+                effectiveV2File.name
+              )
+            : deleteProjectMediaSlot(targetProjectId, 'video02'),
+        ]);
+        await refreshSavedMediaIndex();
+      })();
 
       setMediaStatus({
         bgmLoaded: true,
@@ -1182,15 +1369,32 @@ export default function VibeEditorStudio() {
         fitZoomHandlerRef.current?.();
       }, 120);
     },
-    [bgmUrl, pausePlayback, projects, startupPickerMode, video01Url, video02Url]
+    [
+      activeProjectId,
+      pausePlayback,
+      projects,
+      refreshSavedMediaIndex,
+      setSlotObjectUrl,
+      startupPickerMode,
+    ]
   );
 
   const handleOpenSavedProjectsFromPicker = useCallback(() => {
     setShowStartupPicker(false);
+    if (!bgmUrl && !video01Url) {
+      void restoreProjectMediaFromDb(activeProjectId);
+    }
     if (startupPickerMode === 'new-project' || projects.length > 1) {
       setIsProjectDrawerOpen(true);
     }
-  }, [projects.length, startupPickerMode]);
+  }, [
+    activeProjectId,
+    bgmUrl,
+    projects.length,
+    restoreProjectMediaFromDb,
+    startupPickerMode,
+    video01Url,
+  ]);
 
   const handleSwitchProject = useCallback(
     (projectId: string) => {
@@ -1211,8 +1415,10 @@ export default function VibeEditorStudio() {
         setSelectedItem({ kind: 'none' });
         setSelectedSegmentIds([]);
       }
+      setShowStartupPicker(false);
+      void restoreProjectMediaFromDb(target.id);
     },
-    [pausePlayback, projects]
+    [pausePlayback, projects, restoreProjectMediaFromDb]
   );
 
   const handleRenameProject = useCallback(
@@ -1247,8 +1453,12 @@ export default function VibeEditorStudio() {
       setActiveProjectId(dup.id);
       setConfig(dup.config);
       saveProjectsToStorage(next, dup.id);
+      void (async () => {
+        await copyProjectMedia(projectId, dup.id);
+        await restoreProjectMediaFromDb(dup.id);
+      })();
     },
-    [projects]
+    [projects, restoreProjectMediaFromDb]
   );
 
   const handleDeleteProject = useCallback(
@@ -1256,16 +1466,19 @@ export default function VibeEditorStudio() {
       if (projects.length <= 1) return;
       const remaining = projects.filter((p) => p.id !== projectId);
       setProjects(remaining);
+      void deleteAllProjectMedia(projectId).then(() => refreshSavedMediaIndex());
+
       if (activeProjectId === projectId) {
         const fallback = remaining[0];
         setActiveProjectId(fallback.id);
         setConfig(fallback.config);
         saveProjectsToStorage(remaining, fallback.id);
+        void restoreProjectMediaFromDb(fallback.id);
       } else {
         saveProjectsToStorage(remaining, activeProjectId);
       }
     },
-    [activeProjectId, projects]
+    [activeProjectId, projects, refreshSavedMediaIndex, restoreProjectMediaFromDb]
   );
 
   // ================= 1-CLICK BACKGROUND AUTO-UPLOAD EXPORT ENGINE =================
@@ -1373,6 +1586,11 @@ export default function VibeEditorStudio() {
       const v2File = video02FileRef.current;
       const bgmFile = bgmFileRef.current;
 
+      // Normalize canonical filenames in project.json so Release assets & render-4k.yml match 100%
+      projectSnapshot.video01.fileName = 'video01.mp4';
+      projectSnapshot.video02.fileName = 'video02.mp4';
+      projectSnapshot.bgm.fileName = 'bgm.mp3';
+
       const newJob: BackgroundExportJob = {
         id: localJobId,
         jobTag: '',
@@ -1456,51 +1674,157 @@ export default function VibeEditorStudio() {
             return;
           }
 
-          // Step 2: Automatically upload loaded local media files behind the scenes!
-          const uploads: Array<{ label: string; fileName: string; file: File | null; url?: string }> =
-            [
-              {
-                label: 'Video 01',
-                fileName: projectSnapshot.video01.fileName || 'video01.mp4',
-                file: v1File,
-                url: urls.video01Url,
-              },
-              {
-                label: 'Video 02',
-                fileName: projectSnapshot.video02.fileName || 'video02.mp4',
-                file: v2File,
-                url: urls.video02Url,
-              },
-              {
-                label: 'BGM',
-                fileName: projectSnapshot.bgm.fileName || 'bgm.mp3',
-                file: bgmFile,
-                url: urls.bgmUrl,
-              },
-            ];
+          // Step 2: Smart upload (<=4MB via /api/github/upload-asset, >4MB via Vercel Blob or guided Release attachment)
+          const uploads: Array<{
+            slot: 'video01' | 'video02' | 'bgm';
+            label: string;
+            fileName: string;
+            file: File | null;
+            url?: string;
+          }> = [
+            {
+              slot: 'video01',
+              label: 'Video 01',
+              fileName: 'video01.mp4',
+              file: v1File,
+              url: urls.video01Url,
+            },
+            {
+              slot: 'video02',
+              label: 'Video 02',
+              fileName: 'video02.mp4',
+              file: v2File,
+              url: urls.video02Url,
+            },
+            {
+              slot: 'bgm',
+              label: 'BGM',
+              fileName: 'bgm.mp3',
+              file: bgmFile,
+              url: urls.bgmUrl,
+            },
+          ];
 
-          const missingLocal = uploads.filter((u) => !u.file && !u.url);
-          if (missingLocal.length > 0 || !releaseId) {
-            setExportJobs((prev) =>
-              prev.map((j) =>
-                j.id === localJobId
-                  ? {
-                      ...j,
-                      jobTag,
-                      releaseId,
-                      releaseHtmlUrl: relJson.releaseHtmlUrl,
-                      editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
-                      phase: 'awaiting-assets',
-                      stepDetail: `Chưa có tệp gốc (${missingLocal.map((m) => m.label).join(', ')}). Tải tệp lên rồi nhấn Tiếp tục xuất.`,
-                    }
-                  : j
-              )
-            );
-            return;
+          const resolvedUrls: { video01Url?: string; video02Url?: string; bgmUrl?: string } = {
+            video01Url: urls.video01Url,
+            video02Url: urls.video02Url,
+            bgmUrl: urls.bgmUrl,
+          };
+
+          const hasLargeLocalFile = uploads.some(
+            (u) => !u.url && u.file && u.file.size > MAX_SERVERLESS_UPLOAD_BYTES
+          );
+
+          let blobUploadAvailable = false;
+          if (hasLargeLocalFile) {
+            try {
+              const probeRes = await fetch('/api/blob/upload', { cache: 'no-store' });
+              const probeJson = (await probeRes.json()) as { configured?: boolean };
+              blobUploadAvailable = Boolean(probeJson.configured);
+            } catch {
+              blobUploadAvailable = false;
+            }
           }
 
+          const pendingAssets: NonNullable<BackgroundExportJob['pendingAssetFiles']> = [];
+
           for (const item of uploads) {
-            if (!item.file || item.url) continue;
+            if (item.url) continue;
+
+            if (!item.file) {
+              pendingAssets.push({
+                slot: item.slot,
+                label: item.label,
+                requiredFileName: item.fileName,
+                reason: 'missing',
+              });
+              continue;
+            }
+
+            // Deduplicate if Video 02 reuses the exact same File instance as Video 01
+            if (item.slot === 'video02' && v1File && item.file === v1File) {
+              if (resolvedUrls.video01Url) {
+                resolvedUrls.video02Url = resolvedUrls.video01Url;
+                continue;
+              }
+              if (pendingAssets.some((p) => p.slot === 'video01')) {
+                pendingAssets.push({
+                  slot: 'video02',
+                  label: item.label,
+                  requiredFileName: item.fileName,
+                  sizeMb: Number((item.file.size / (1024 * 1024)).toFixed(1)),
+                  reason: 'too-large',
+                });
+                continue;
+              }
+            }
+
+            const fileSizeMb = Number((item.file.size / (1024 * 1024)).toFixed(1));
+
+            if (item.file.size > MAX_SERVERLESS_UPLOAD_BYTES) {
+              if (!blobUploadAvailable) {
+                pendingAssets.push({
+                  slot: item.slot,
+                  label: item.label,
+                  requiredFileName: item.fileName,
+                  sizeMb: fileSizeMb,
+                  reason: 'too-large',
+                });
+                continue;
+              }
+
+              setExportJobs((prev) =>
+                prev.map((j) =>
+                  j.id === localJobId
+                    ? {
+                        ...j,
+                        jobTag,
+                        releaseId,
+                        releaseHtmlUrl: relJson.releaseHtmlUrl,
+                        editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
+                        phase: 'uploading-media',
+                        stepDetail: `Đang tải thẳng ${item.label} (${fileSizeMb} MB) lên Cloud...`,
+                      }
+                    : j
+                )
+              );
+
+              try {
+                const blobRes = await uploadToVercelBlob(
+                  `vibe-jobs/${jobTag}/${item.fileName}`,
+                  item.file,
+                  {
+                    access: 'public',
+                    handleUploadUrl: '/api/blob/upload',
+                    multipart: true,
+                  }
+                );
+                if (item.slot === 'video01') resolvedUrls.video01Url = blobRes.url;
+                if (item.slot === 'video02') resolvedUrls.video02Url = blobRes.url;
+                if (item.slot === 'bgm') resolvedUrls.bgmUrl = blobRes.url;
+                continue;
+              } catch {
+                pendingAssets.push({
+                  slot: item.slot,
+                  label: item.label,
+                  requiredFileName: item.fileName,
+                  sizeMb: fileSizeMb,
+                  reason: 'upload-failed',
+                });
+                continue;
+              }
+            }
+
+            if (!releaseId) {
+              pendingAssets.push({
+                slot: item.slot,
+                label: item.label,
+                requiredFileName: item.fileName,
+                sizeMb: fileSizeMb,
+                reason: 'upload-failed',
+              });
+              continue;
+            }
 
             setExportJobs((prev) =>
               prev.map((j) =>
@@ -1512,10 +1836,7 @@ export default function VibeEditorStudio() {
                       releaseHtmlUrl: relJson.releaseHtmlUrl,
                       editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
                       phase: 'uploading-media',
-                      stepDetail: `Đang tự động tải ${item.label} (${(
-                        item.file!.size /
-                        (1024 * 1024)
-                      ).toFixed(1)} MB)...`,
+                      stepDetail: `Đang tự động tải ${item.label} (${fileSizeMb} MB)...`,
                     }
                   : j
               )
@@ -1535,43 +1856,47 @@ export default function VibeEditorStudio() {
             );
 
             if (upRes.status === 413) {
-              setExportJobs((prev) =>
-                prev.map((j) =>
-                  j.id === localJobId
-                    ? {
-                        ...j,
-                        jobTag,
-                        releaseId,
-                        releaseHtmlUrl: relJson.releaseHtmlUrl,
-                        editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
-                        phase: 'awaiting-assets',
-                        stepDetail: `${item.label} vượt giới hạn 4.5MB — bấm nút bên dưới để đính kèm trực tiếp rồi Tiếp tục xuất.`,
-                      }
-                    : j
-                )
-              );
-              return;
+              pendingAssets.push({
+                slot: item.slot,
+                label: item.label,
+                requiredFileName: item.fileName,
+                sizeMb: fileSizeMb,
+                reason: 'too-large',
+              });
+              continue;
             }
 
             const upJson = await safeParseApiJson<{ ok: boolean; error?: string }>(upRes);
             if (!upJson.ok) {
-              setExportJobs((prev) =>
-                prev.map((j) =>
-                  j.id === localJobId
-                    ? {
-                        ...j,
-                        jobTag,
-                        releaseId,
-                        releaseHtmlUrl: relJson.releaseHtmlUrl,
-                        editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
-                        phase: 'awaiting-assets',
-                        stepDetail: `Không tự tải được ${item.label}. Đính kèm thủ công rồi bấm Tiếp tục xuất.`,
-                      }
-                    : j
-                )
-              );
-              return;
+              pendingAssets.push({
+                slot: item.slot,
+                label: item.label,
+                requiredFileName: item.fileName,
+                sizeMb: fileSizeMb,
+                reason: 'upload-failed',
+              });
             }
+          }
+
+          if (pendingAssets.length > 0) {
+            setExportJobs((prev) =>
+              prev.map((j) =>
+                j.id === localJobId
+                  ? {
+                      ...j,
+                      jobTag,
+                      releaseId,
+                      releaseHtmlUrl: relJson.releaseHtmlUrl,
+                      editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
+                      pendingAssetFiles: pendingAssets,
+                      resolvedMediaUrls: resolvedUrls,
+                      phase: 'awaiting-assets',
+                      stepDetail: `Cần đính kèm ${pendingAssets.length} tệp >4MB hoặc còn thiếu lên GitHub Release rồi bấm Chạy Render.`,
+                    }
+                  : j
+              )
+            );
+            return;
           }
 
           // Step 3: Auto-dispatch render workflow immediately!
@@ -1582,6 +1907,7 @@ export default function VibeEditorStudio() {
                     ...j,
                     jobTag,
                     releaseId,
+                    resolvedMediaUrls: resolvedUrls,
                     phase: 'dispatching',
                     stepDetail: 'Đang bắt đầu xuất video...',
                   }
@@ -1595,9 +1921,9 @@ export default function VibeEditorStudio() {
             body: JSON.stringify({
               action: 'dispatch',
               jobTag,
-              video01Url: urls.video01Url,
-              video02Url: urls.video02Url,
-              bgmUrl: urls.bgmUrl,
+              video01Url: resolvedUrls.video01Url,
+              video02Url: resolvedUrls.video02Url,
+              bgmUrl: resolvedUrls.bgmUrl,
               resolution: projectSnapshot.render.resolution,
               fps: String(projectSnapshot.render.fps),
             }),
@@ -1675,6 +2001,9 @@ export default function VibeEditorStudio() {
           body: JSON.stringify({
             action: 'dispatch',
             jobTag: target.jobTag,
+            video01Url: target.resolvedMediaUrls?.video01Url,
+            video02Url: target.resolvedMediaUrls?.video02Url,
+            bgmUrl: target.resolvedMediaUrls?.bgmUrl,
             resolution: target.resolution,
             fps: String(target.fps),
           }),
@@ -1730,9 +2059,12 @@ export default function VibeEditorStudio() {
   const handleUploadBgm = async (file: File) => {
     pausePlayback();
     bgmFileRef.current = file;
-    if (bgmUrl) URL.revokeObjectURL(bgmUrl);
     const nextUrl = URL.createObjectURL(file);
-    setBgmUrl(nextUrl);
+    setSlotObjectUrl('bgm', nextUrl);
+
+    void saveProjectMedia(activeProjectId, 'bgm', file, file.name).then(() =>
+      refreshSavedMediaIndex()
+    );
 
     const decoded = await extractAudioWaveform(file, 220);
     setWaveformPeaks(decoded.peaks);
@@ -1756,9 +2088,12 @@ export default function VibeEditorStudio() {
   const handleUploadVideo01 = (file: File) => {
     pausePlayback();
     video01FileRef.current = file;
-    if (video01Url) URL.revokeObjectURL(video01Url);
     const nextUrl = URL.createObjectURL(file);
-    setVideo01Url(nextUrl);
+    setSlotObjectUrl('video01', nextUrl);
+
+    void saveProjectMedia(activeProjectId, 'video01', file, file.name).then(() =>
+      refreshSavedMediaIndex()
+    );
 
     const probeEl = document.createElement('video');
     probeEl.preload = 'metadata';
@@ -1805,9 +2140,12 @@ export default function VibeEditorStudio() {
   const handleUploadVideo02 = (file: File) => {
     pausePlayback();
     video02FileRef.current = file;
-    if (video02Url) URL.revokeObjectURL(video02Url);
     const nextUrl = URL.createObjectURL(file);
-    setVideo02Url(nextUrl);
+    setSlotObjectUrl('video02', nextUrl);
+
+    void saveProjectMedia(activeProjectId, 'video02', file, file.name).then(() =>
+      refreshSavedMediaIndex()
+    );
 
     const probeEl = document.createElement('video');
     probeEl.preload = 'metadata';
@@ -1870,23 +2208,16 @@ export default function VibeEditorStudio() {
 
   const handleLoadSyntheticDemo = async () => {
     pausePlayback();
-    bgmFileRef.current = null;
-    video01FileRef.current = null;
-    video02FileRef.current = null;
+    revokeAndClearActiveMedia();
 
     const defaultCfg = createDefaultProjectConfig(
       config.projectName || 'Cơn Mưa Ngang Qua - Vibe Cut'
     );
     setConfig(defaultCfg);
-    if (video01Url) URL.revokeObjectURL(video01Url);
-    if (video02Url) URL.revokeObjectURL(video02Url);
-    setVideo01Url(null);
-    setVideo02Url(null);
 
-    if (bgmUrl) URL.revokeObjectURL(bgmUrl);
     const wavBlob = createSyntheticDemoBgmWavBlob(18);
     const nextBgmUrl = URL.createObjectURL(wavBlob);
-    setBgmUrl(nextBgmUrl);
+    setSlotObjectUrl('bgm', nextBgmUrl);
     const decoded = await extractAudioWaveform(wavBlob, 220);
     setWaveformPeaks(decoded.peaks);
 
@@ -2068,7 +2399,6 @@ export default function VibeEditorStudio() {
         src={video02Url ?? undefined}
         muted
         playsInline
-        loop
         preload="auto"
         onLoadedData={() => setMediaFrameTick((n) => n + 1)}
         onSeeked={() => setMediaFrameTick((n) => n + 1)}
@@ -2255,6 +2585,7 @@ export default function VibeEditorStudio() {
         isOpen={isProjectDrawerOpen}
         projects={projects}
         activeProjectId={activeProjectId}
+        savedMediaProjectIds={savedMediaProjectIds}
         onClose={() => setIsProjectDrawerOpen(false)}
         onCreateNewProject={handleCreateNewProject}
         onSwitchProject={handleSwitchProject}
@@ -2274,7 +2605,18 @@ export default function VibeEditorStudio() {
         onApply={(patch) => {
           updateConfig((prev) => ({
             ...prev,
-            render: { ...prev.render, aspectRatioPreset: patch.aspectRatioPreset },
+            render: {
+              ...prev.render,
+              aspectRatioPreset: patch.aspectRatioPreset,
+              ...(patch.aspectRatioPreset === 'custom' &&
+              patch.customRatioWidth &&
+              patch.customRatioHeight
+                ? {
+                    customRatioWidth: patch.customRatioWidth,
+                    customRatioHeight: patch.customRatioHeight,
+                  }
+                : {}),
+            },
             video01: { ...prev.video01, crop: patch.video01Crop },
             video02: { ...prev.video02, crop: patch.video02Crop },
             activeBar: {

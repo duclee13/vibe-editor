@@ -17,6 +17,8 @@ import {
   ProjectConfig,
   computeCenteredCropForRatio,
   getAspectRatioValue,
+  normalizeCustomAspectDimensions,
+  roundEven,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import {
@@ -34,6 +36,8 @@ interface CropViewportModalProps {
   onClose: () => void;
   onApply: (patch: {
     aspectRatioPreset: AspectRatioPreset;
+    customRatioWidth?: number;
+    customRatioHeight?: number;
     video01Crop: CropRect;
     video02Crop: CropRect;
     yNormalized: number;
@@ -64,6 +68,12 @@ export default function CropViewportModal({
   const [aspectPreset, setAspectPreset] = useState<AspectRatioPreset>(
     config.render.aspectRatioPreset
   );
+  const [draftCustomW, setDraftCustomW] = useState<number>(
+    config.render.customRatioWidth ?? roundEven(config.video01.crop.width || 780)
+  );
+  const [draftCustomH, setDraftCustomH] = useState<number>(
+    config.render.customRatioHeight ?? roundEven(config.video01.crop.height || 576)
+  );
   const [draftV1Crop, setDraftV1Crop] = useState<CropRect>(config.video01.crop);
   const [draftV2Crop, setDraftV2Crop] = useState<CropRect>(config.video02.crop);
   const [draftYNorm, setDraftYNorm] = useState<number>(config.activeBar.yNormalized);
@@ -89,6 +99,12 @@ export default function CropViewportModal({
     if (!isOpen) return;
     setTargetTab(initialTarget);
     setAspectPreset(config.render.aspectRatioPreset);
+    setDraftCustomW(
+      config.render.customRatioWidth ?? roundEven(config.video01.crop.width || 780)
+    );
+    setDraftCustomH(
+      config.render.customRatioHeight ?? roundEven(config.video01.crop.height || 576)
+    );
     setDraftV1Crop({ ...config.video01.crop });
     setDraftV2Crop({ ...config.video02.crop });
     setDraftYNorm(config.activeBar.yNormalized);
@@ -99,6 +115,8 @@ export default function CropViewportModal({
     config.activeBar.video2OffsetY,
     config.activeBar.yNormalized,
     config.render.aspectRatioPreset,
+    config.render.customRatioHeight,
+    config.render.customRatioWidth,
     config.video01.crop,
     config.video02.crop,
     initialTarget,
@@ -282,12 +300,19 @@ export default function CropViewportModal({
         newY = bottomEdge - newH;
       }
 
+      const nextW = Math.round(clamp(newW, 96, sourceW));
+      const nextH = Math.round(clamp(newH, 96, sourceH));
       setActiveCrop({
         x: Math.round(clamp(newX, 0, Math.max(0, sourceW - 96))),
         y: Math.round(clamp(newY, 0, Math.max(0, sourceH - 96))),
-        width: Math.round(clamp(newW, 96, sourceW)),
-        height: Math.round(clamp(newH, 96, sourceH)),
+        width: nextW,
+        height: nextH,
       });
+      if (aspectPreset === 'custom') {
+        const normalized = normalizeCustomAspectDimensions(nextW, nextH);
+        setDraftCustomW(normalized.customRatioWidth);
+        setDraftCustomH(normalized.customRatioHeight);
+      }
     };
 
     const onUp = () => setDragState(null);
@@ -314,6 +339,15 @@ export default function CropViewportModal({
 
   const handlePresetClick = (preset: AspectRatioPreset) => {
     setAspectPreset(preset);
+    if (preset === 'custom') {
+      const normalized = normalizeCustomAspectDimensions(
+        draftV1Crop.width || draftCustomW,
+        draftV1Crop.height || draftCustomH
+      );
+      setDraftCustomW(normalized.customRatioWidth);
+      setDraftCustomH(normalized.customRatioHeight);
+      return;
+    }
     const ratio = getAspectRatioValue({ ...config.render, aspectRatioPreset: preset });
     const c1 = computeCenteredCropForRatio(
       config.video01.sourceWidth,
@@ -327,6 +361,20 @@ export default function CropViewportModal({
     );
     setDraftV1Crop(c1);
     setDraftV2Crop(c2);
+  };
+
+  const applyDraftCustomRatio = (nextW: number, nextH: number) => {
+    const safeW = Math.max(2, Math.round(Number.isFinite(nextW) ? nextW : 780));
+    const safeH = Math.max(2, Math.round(Number.isFinite(nextH) ? nextH : 576));
+    setDraftCustomW(safeW);
+    setDraftCustomH(safeH);
+    const ratio = safeW / safeH;
+    setDraftV1Crop(
+      computeCenteredCropForRatio(config.video01.sourceWidth, config.video01.sourceHeight, ratio)
+    );
+    setDraftV2Crop(
+      computeCenteredCropForRatio(config.video02.sourceWidth, config.video02.sourceHeight, ratio)
+    );
   };
 
   return (
@@ -509,6 +557,30 @@ export default function CropViewportModal({
                   </button>
                 ))}
               </div>
+              {aspectPreset === 'custom' && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">Tỉ lệ W</label>
+                    <input
+                      type="number"
+                      min={2}
+                      value={draftCustomW}
+                      onChange={(e) => applyDraftCustomRatio(Number(e.target.value), draftCustomH)}
+                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">Tỉ lệ H</label>
+                    <input
+                      type="number"
+                      min={2}
+                      value={draftCustomH}
+                      onChange={(e) => applyDraftCustomRatio(draftCustomW, Number(e.target.value))}
+                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Real-time Coordinate Readout */}
@@ -625,6 +697,8 @@ export default function CropViewportModal({
                   const ratio = getAspectRatioValue({
                     ...config.render,
                     aspectRatioPreset: aspectPreset,
+                    customRatioWidth: draftCustomW,
+                    customRatioHeight: draftCustomH,
                   });
                   setDraftV1Crop(
                     computeCenteredCropForRatio(
@@ -669,8 +743,13 @@ export default function CropViewportModal({
               id="crop-viewport-apply-btn"
               type="button"
               onClick={() => {
+                const customDims =
+                  aspectPreset === 'custom'
+                    ? normalizeCustomAspectDimensions(draftV1Crop.width, draftV1Crop.height)
+                    : {};
                 onApply({
                   aspectRatioPreset: aspectPreset,
+                  ...customDims,
                   video01Crop: draftV1Crop,
                   video02Crop: draftV2Crop,
                   yNormalized: draftYNorm,

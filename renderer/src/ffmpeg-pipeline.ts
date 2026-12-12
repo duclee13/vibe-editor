@@ -9,6 +9,7 @@ import {
   getOutputDimensions,
   getProgramDuration,
   normalizeProjectConfig,
+  resolveVideo02LoopWindow,
   roundEven,
 } from '../../shared/schema';
 import {
@@ -180,7 +181,7 @@ export async function runHybridRenderPipeline(
   const { width: outW, height: outH, scale1080 } = getOutputDimensions(config.render);
   const fps = config.render.fps || 60;
 
-  // Clamp BGM trim to actual audio duration if needed
+  // Clamp BGM & Video 01 trim to actual probed durations BEFORE computing getProgramDuration
   const bgmTrimStart = clamp(config.bgm.trimStart || 0, 0, Math.max(0, bgmProbeDur - 0.05));
   const bgmTrimEndRaw =
     config.bgm.trimEnd && config.bgm.trimEnd > bgmTrimStart
@@ -195,6 +196,20 @@ export async function runHybridRenderPipeline(
     speed: bgmSpeed,
   });
 
+  const v1Start = clamp(config.video01.trimStart || 0, 0, Math.max(0, v1Probe.duration - 0.05));
+  const v1EndRaw =
+    config.video01.trimEnd && config.video01.trimEnd > v1Start
+      ? Math.min(config.video01.trimEnd, v1Probe.duration)
+      : v1Probe.duration;
+  const v1End = Math.max(v1Start + 0.05, v1EndRaw);
+  const v1Speed = clamp(config.video01.speed || 1, 0.25, 4.0);
+  const v1EffDur = getEffectiveVideoDuration({
+    ...config.video01,
+    trimStart: v1Start,
+    trimEnd: v1End,
+    speed: v1Speed,
+  });
+
   const baseConfig: ProjectConfig = {
     ...config,
     bgm: {
@@ -202,6 +217,12 @@ export async function runHybridRenderPipeline(
       trimStart: bgmTrimStart,
       trimEnd: clampedBgmEnd,
       speed: bgmSpeed,
+    },
+    video01: {
+      ...config.video01,
+      trimStart: v1Start,
+      trimEnd: v1End,
+      speed: v1Speed,
     },
   };
 
@@ -220,19 +241,7 @@ export async function runHybridRenderPipeline(
   const blurSigma = clamp((config.activeBar.blurStrength || 26) * scale1080, 0.5, 250);
   const dimOpacity = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
 
-  // Video 01 trim, speed, crop, and clone-last-frame pad calculation
-  const v1Start = clamp(config.video01.trimStart || 0, 0, Math.max(0, v1Probe.duration - 0.05));
-  const v1End =
-    config.video01.trimEnd && config.video01.trimEnd > v1Start
-      ? Math.min(config.video01.trimEnd, v1Probe.duration)
-      : v1Probe.duration;
-  const v1Speed = clamp(config.video01.speed || 1, 0.25, 4.0);
-  const v1EffDur = getEffectiveVideoDuration({
-    ...config.video01,
-    trimStart: v1Start,
-    trimEnd: Math.max(v1Start + 0.05, v1End),
-    speed: v1Speed,
-  });
+  // Video 01 clone-last-frame pad & crop calculation
   const v1PadDur = Math.max(0.5, totalDur - v1EffDur + 1.0);
   const crop1 = resolveSafeCrop(
     config.video01.crop,
@@ -262,11 +271,17 @@ export async function runHybridRenderPipeline(
   const barCropX = safetyPad - offsetXPx;
   const barCropY = safetyPad + barRect.y - offsetYPx;
 
-  const v2Speed = clamp(config.video02.speed || 1, 0.25, 4.0);
-  const v2StartOffset = clamp(
-    config.activeBar.video2StartTime ?? config.video02.trimStart ?? 0,
-    0,
-    Math.max(0, v2Probe.duration - 0.05)
+  const v2Win = resolveVideo02LoopWindow(config.video02, config.activeBar, v2Probe.duration);
+  const activeNeededSec = Math.max(1 / fps, totalDur - activateAt);
+  const phaseEff = v2Win.initialPhaseOffset / v2Win.speed;
+  const totalNeededFromLoop = activeNeededSec + phaseEff;
+  const extraLoops =
+    totalNeededFromLoop > v2Win.effectiveLoopDuration + 1e-3
+      ? Math.ceil(totalNeededFromLoop / v2Win.effectiveLoopDuration) - 1
+      : 0;
+  const loopBufferFrames = Math.min(
+    32767,
+    Math.max(2, Math.ceil(v2Win.effectiveLoopDuration * fps) + Math.ceil(fps))
   );
 
   const hasUnblurOutro =
@@ -325,10 +340,15 @@ export async function runHybridRenderPipeline(
 
     `[v1_base][v1_blurred]overlay=0:0:format=auto:shortest=1[v1_bg]`,
 
-    // 3. Video 02 looped active bar (6.58:1) with identical crop & scale + ±X/±Y pixel offset
-    `[1:v]setpts=(PTS-STARTPTS)/${v2Speed.toFixed(5)},` +
-      `crop=w=${crop2.w}:h=${crop2.h}:x=${crop2.x}:y=${crop2.y},` +
-      `scale=${outW}:${outH}:flags=lanczos,fps=${fps},format=yuv420p,` +
+    // 3. Video 02 filter-trimmed & frame-accurately looped active bar (6.58:1) with identical crop & scale + ±X/±Y pixel offset
+    `[1:v]trim=start=${v2Win.trimStart.toFixed(4)}:end=${v2Win.trimEnd.toFixed(4)},` +
+      `setpts=(PTS-STARTPTS)/${v2Win.speed.toFixed(5)},fps=${fps},` +
+      `crop=w=${crop2.w}:h=${crop2.h}:x=${crop2.x}:y=${crop2.y},format=yuv420p,` +
+      (extraLoops > 0
+        ? `loop=loop=${extraLoops}:size=${loopBufferFrames}:start=0,setpts=N/(${fps}*TB),`
+        : '') +
+      `trim=start=${phaseEff.toFixed(4)}:duration=${activeNeededSec.toFixed(4)},setpts=PTS-STARTPTS,` +
+      `scale=${outW}:${outH}:flags=lanczos,` +
       `pad=w=${outW + safetyPad * 2}:h=${outH + safetyPad * 2}:x=${safetyPad}:y=${safetyPad}:color=#121212,` +
       `crop=w=${barRect.width}:h=${barRect.height}:x=${barCropX}:y=${barCropY},` +
       (activateAt > 0.001
@@ -358,10 +378,6 @@ export async function runHybridRenderPipeline(
     '-y',
     '-i',
     video01Path,
-    '-stream_loop',
-    '-1',
-    '-ss',
-    v2StartOffset.toFixed(4),
     '-i',
     video02Path,
     '-i',

@@ -209,27 +209,50 @@ export default function BackgroundExportWidget({
 
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                 {job.phase === 'awaiting-assets' && (
-                  <>
-                    {job.editReleaseUrl && (
-                      <a
-                        href={job.editReleaseUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="h-7 px-2.5 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-200 inline-flex items-center gap-1"
+                  <div className="w-full rounded-md bg-amber-500/10 border border-amber-500/30 p-2 space-y-2">
+                    <div className="text-[10px] text-amber-200 leading-relaxed">
+                      Kéo thả các tệp sau vào mục <strong>Attach binaries</strong> trên GitHub Release (giữ đúng tên file):
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {(job.pendingAssetFiles && job.pendingAssetFiles.length > 0
+                        ? job.pendingAssetFiles
+                        : [
+                            { label: 'Video 01', requiredFileName: 'video01.mp4' },
+                            { label: 'Video 02', requiredFileName: 'video02.mp4' },
+                            { label: 'BGM', requiredFileName: 'bgm.mp3' },
+                          ]
+                      ).map((item) => (
+                        <span
+                          key={item.requiredFileName}
+                          className="px-1.5 py-0.5 rounded bg-studio-bg border border-studio-border text-[10px] font-mono text-studio-cyan"
+                        >
+                          {item.requiredFileName}
+                          {'sizeMb' in item && item.sizeMb ? ` · ${item.sizeMb.toFixed(1)} MB` : ''}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(job.editReleaseUrl || job.releaseHtmlUrl) && (
+                        <a
+                          href={job.editReleaseUrl || job.releaseHtmlUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="h-7 px-2.5 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-200 inline-flex items-center gap-1"
+                        >
+                          <span>Mở GitHub Release</span>
+                          <ExternalLink className="w-3 h-3 text-studio-cyan" />
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDispatchAwaitingJob(job.id)}
+                        className="flex-1 h-7 px-2.5 rounded bg-studio-cyan hover:bg-[#2ae3e4] text-slate-950 font-bold text-[11px] inline-flex items-center justify-center gap-1"
                       >
-                        <span>Tải file lớn (&gt;4.5MB)</span>
-                        <ExternalLink className="w-3 h-3 text-studio-cyan" />
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onDispatchAwaitingJob(job.id)}
-                      className="h-7 px-2.5 rounded bg-studio-cyan hover:bg-[#2ae3e4] text-slate-950 font-bold text-[11px] inline-flex items-center gap-1"
-                    >
-                      <Play className="w-3 h-3 fill-current" />
-                      <span>Tiếp tục xuất</span>
-                    </button>
-                  </>
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>Đã đính kèm xong → Chạy Render</span>
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {job.phase === 'completed' && (

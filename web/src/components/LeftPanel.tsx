@@ -30,6 +30,7 @@ import {
   createDefaultLyricLine,
   getAspectRatioValue,
   getEffectiveBgmDuration,
+  normalizeCustomAspectDimensions,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import { compactLyricLanes } from '../../../shared/timeline-utils';
@@ -599,17 +600,39 @@ export default function LeftPanel({
                     <label className="block text-[10px] text-slate-400 mb-1">Ngang (W)</label>
                     <input
                       type="number"
-                      min={1}
+                      min={2}
                       value={config.render.customRatioWidth ?? 780}
-                      onChange={(e) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          render: {
+                      onChange={(e) => {
+                        const w = Math.max(2, Number(e.target.value) || 780);
+                        onUpdateConfig((prev) => {
+                          const h = Math.max(2, prev.render.customRatioHeight ?? 576);
+                          const nextRender = {
                             ...prev.render,
-                            customRatioWidth: Math.max(1, Number(e.target.value)),
-                          },
-                        }))
-                      }
+                            ...normalizeCustomAspectDimensions(w, h),
+                          };
+                          const ratio = getAspectRatioValue(nextRender);
+                          return {
+                            ...prev,
+                            render: nextRender,
+                            video01: {
+                              ...prev.video01,
+                              crop: computeCenteredCropForRatio(
+                                prev.video01.sourceWidth,
+                                prev.video01.sourceHeight,
+                                ratio
+                              ),
+                            },
+                            video02: {
+                              ...prev.video02,
+                              crop: computeCenteredCropForRatio(
+                                prev.video02.sourceWidth,
+                                prev.video02.sourceHeight,
+                                ratio
+                              ),
+                            },
+                          };
+                        });
+                      }}
                       className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
                     />
                   </div>
@@ -617,17 +640,39 @@ export default function LeftPanel({
                     <label className="block text-[10px] text-slate-400 mb-1">Dọc (H)</label>
                     <input
                       type="number"
-                      min={1}
+                      min={2}
                       value={config.render.customRatioHeight ?? 576}
-                      onChange={(e) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          render: {
+                      onChange={(e) => {
+                        const h = Math.max(2, Number(e.target.value) || 576);
+                        onUpdateConfig((prev) => {
+                          const w = Math.max(2, prev.render.customRatioWidth ?? 780);
+                          const nextRender = {
                             ...prev.render,
-                            customRatioHeight: Math.max(1, Number(e.target.value)),
-                          },
-                        }))
-                      }
+                            ...normalizeCustomAspectDimensions(w, h),
+                          };
+                          const ratio = getAspectRatioValue(nextRender);
+                          return {
+                            ...prev,
+                            render: nextRender,
+                            video01: {
+                              ...prev.video01,
+                              crop: computeCenteredCropForRatio(
+                                prev.video01.sourceWidth,
+                                prev.video01.sourceHeight,
+                                ratio
+                              ),
+                            },
+                            video02: {
+                              ...prev.video02,
+                              crop: computeCenteredCropForRatio(
+                                prev.video02.sourceWidth,
+                                prev.video02.sourceHeight,
+                                ratio
+                              ),
+                            },
+                          };
+                        });
+                      }}
                       className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
                     />
                   </div>
@@ -837,17 +882,28 @@ export default function LeftPanel({
                     max={Math.max(0, config.video02.trimEnd - 0.2)}
                     value={config.video02.trimStart}
                     onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        video02: {
-                          ...prev.video02,
-                          trimStart: clamp(
-                            Number(e.target.value),
-                            0,
-                            Math.max(0, prev.video02.trimEnd - 0.2)
-                          ),
-                        },
-                      }))
+                      onUpdateConfig((prev) => {
+                        const nextTrimStart = clamp(
+                          Number(e.target.value),
+                          0,
+                          Math.max(0, prev.video02.trimEnd - 0.2)
+                        );
+                        return {
+                          ...prev,
+                          video02: {
+                            ...prev.video02,
+                            trimStart: nextTrimStart,
+                          },
+                          activeBar: {
+                            ...prev.activeBar,
+                            video2StartTime: clamp(
+                              prev.activeBar.video2StartTime,
+                              nextTrimStart,
+                              prev.video02.trimEnd
+                            ),
+                          },
+                        };
+                      })
                     }
                     className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
                   />
@@ -861,17 +917,28 @@ export default function LeftPanel({
                     max={config.video02.duration}
                     value={config.video02.trimEnd}
                     onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        video02: {
-                          ...prev.video02,
-                          trimEnd: clamp(
-                            Number(e.target.value),
-                            prev.video02.trimStart + 0.2,
-                            prev.video02.duration
-                          ),
-                        },
-                      }))
+                      onUpdateConfig((prev) => {
+                        const nextTrimEnd = clamp(
+                          Number(e.target.value),
+                          prev.video02.trimStart + 0.2,
+                          prev.video02.duration
+                        );
+                        return {
+                          ...prev,
+                          video02: {
+                            ...prev.video02,
+                            trimEnd: nextTrimEnd,
+                          },
+                          activeBar: {
+                            ...prev.activeBar,
+                            video2StartTime: clamp(
+                              prev.activeBar.video2StartTime,
+                              prev.video02.trimStart,
+                              nextTrimEnd
+                            ),
+                          },
+                        };
+                      })
                     }
                     className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
                   />

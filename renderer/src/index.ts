@@ -58,7 +58,10 @@ function parseArgs(argv: string[]): CliArgs {
     bgmPath: path.resolve(map.get('bgm') ?? path.join(baseDir, 'bgm.mp3')),
     outputPath: path.resolve(map.get('output') ?? path.join(baseDir, 'output-4k.mp4')),
     fontsDir: path.resolve(
-      map.get('fonts-dir') ?? path.resolve(__dirname, '..', 'fonts')
+      map.get('fonts-dir') ??
+        (fs.existsSync(path.resolve(__dirname, '..', '..', '..', 'fonts'))
+          ? path.resolve(__dirname, '..', '..', '..', 'fonts')
+          : path.resolve(__dirname, '..', 'fonts'))
     ),
     preset,
     resolutionOverride,

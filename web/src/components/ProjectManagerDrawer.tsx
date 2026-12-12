@@ -16,6 +16,7 @@ interface ProjectManagerDrawerProps {
   isOpen: boolean;
   projects: SavedProjectRecord[];
   activeProjectId: string;
+  savedMediaProjectIds?: Set<string>;
   onClose: () => void;
   onCreateNewProject: () => void;
   onSwitchProject: (projectId: string) => void;
@@ -41,6 +42,7 @@ export default function ProjectManagerDrawer({
   isOpen,
   projects,
   activeProjectId,
+  savedMediaProjectIds,
   onClose,
   onCreateNewProject,
   onSwitchProject,
@@ -95,7 +97,7 @@ export default function ProjectManagerDrawer({
             <span>+ Dự án mới (Chỉnh độc lập khi đang xuất 4K nền)</span>
           </button>
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            Mọi dự án tự động lưu trên trình duyệt. Khi Dự án A đang render 4K ở góc phải dưới, bạn có thể tạo hoặc chuyển sang Dự án B ngay lập tức.
+            Mỗi dự án lưu cấu hình và file media gốc riêng biệt trong trình duyệt (IndexedDB). Khi Dự án A đang render 4K ở góc phải dưới, bạn có thể tạo hoặc chuyển sang Dự án B mà không lẫn media.
           </p>
         </div>
 
@@ -166,10 +168,24 @@ export default function ProjectManagerDrawer({
                       </div>
                     )}
 
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-400 font-mono">
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 font-mono">
                       <span>{proj.config.render.resolution.toUpperCase()} · {proj.config.render.fps}fps</span>
                       <span>•</span>
                       <span>{proj.config.lyrics.length} đoạn lời</span>
+                      {savedMediaProjectIds && (
+                        <>
+                          <span>•</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[10px] font-sans font-medium ${
+                              savedMediaProjectIds.has(proj.id)
+                                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                : 'bg-slate-800 text-slate-400 border border-slate-700'
+                            }`}
+                          >
+                            {savedMediaProjectIds.has(proj.id) ? 'Media đã lưu' : 'Chưa có media'}
+                          </span>
+                        </>
+                      )}
                       <span>•</span>
                       <span>{formatRelativeDate(proj.updatedAt)}</span>
                     </div>

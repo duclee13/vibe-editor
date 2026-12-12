@@ -1,6 +1,7 @@
 import {
   CropRect,
   ProjectConfig,
+  computeVideo02SourceTime,
   getOutputDimensions,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
@@ -240,7 +241,8 @@ export function drawVideo02Cropped(
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(v2, sx, sy, sw, sh, offsetXPx, offsetYPx, width, height);
   } else {
-    drawSyntheticSpotifyFrame(ctx, width, height, timeSec, config, true, offsetXPx, offsetYPx);
+    const v2EffectiveTime = computeVideo02SourceTime(timeSec, config.video02, config.activeBar);
+    drawSyntheticSpotifyFrame(ctx, width, height, v2EffectiveTime, config, true, offsetXPx, offsetYPx);
   }
 }
 
@@ -306,6 +308,142 @@ export function drawFullVerticalSourceFrame(
 
 let offscreenBase: HTMLCanvasElement | null = null;
 let offscreenBlur: HTMLCanvasElement | null = null;
+let offscreenDown1: HTMLCanvasElement | null = null;
+let offscreenDown2: HTMLCanvasElement | null = null;
+let cachedSupportsCanvasFilter: boolean | null = null;
+
+function supportsCanvasBlurFilter(): boolean {
+  if (cachedSupportsCanvasFilter !== null) return cachedSupportsCanvasFilter;
+  if (typeof document === 'undefined') {
+    cachedSupportsCanvasFilter = false;
+    return false;
+  }
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = 8;
+    probe.height = 8;
+    const pctx = probe.getContext('2d');
+    if (!pctx || !('filter' in pctx)) {
+      cachedSupportsCanvasFilter = false;
+      return false;
+    }
+    pctx.fillStyle = '#ffffff';
+    pctx.filter = 'blur(2px)';
+    pctx.fillRect(3, 3, 2, 2);
+    const data = pctx.getImageData(0, 3, 8, 1).data;
+    // If blur filter actually works, pixels adjacent to the 2x2 white block (x=1 or x=6) gain alpha > 0
+    const spreadAlpha = data[1 * 4 + 3] + data[6 * 4 + 3];
+    cachedSupportsCanvasFilter = spreadAlpha > 0;
+  } catch {
+    cachedSupportsCanvasFilter = false;
+  }
+  return cachedSupportsCanvasFilter;
+}
+
+function getDownscaleBuffer(
+  slot: 1 | 2,
+  width: number,
+  height: number
+): HTMLCanvasElement {
+  let c = slot === 1 ? offscreenDown1 : offscreenDown2;
+  if (!c) {
+    c = document.createElement('canvas');
+    if (slot === 1) offscreenDown1 = c;
+    else offscreenDown2 = c;
+  }
+  if (c.width !== width || c.height !== height) {
+    c.width = width;
+    c.height = height;
+  }
+  return c;
+}
+
+function renderDownscaleUpscaleFallbackBlur(
+  sourceCanvas: HTMLCanvasElement,
+  blurCtx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  blurPx: number
+): void {
+  const factor = clamp(Math.round(blurPx * 0.45), 3, 28);
+  const dw = Math.max(8, Math.round(width / factor));
+  const dh = Math.max(8, Math.round(height / factor));
+
+  const d1 = getDownscaleBuffer(1, dw, dh);
+  const d2 = getDownscaleBuffer(2, Math.max(4, Math.round(dw * 0.65)), Math.max(4, Math.round(dh * 0.65)));
+  const d1Ctx = d1.getContext('2d');
+  const d2Ctx = d2.getContext('2d');
+  if (!d1Ctx || !d2Ctx) {
+    blurCtx.drawImage(sourceCanvas, 0, 0, width, height);
+    return;
+  }
+
+  d1Ctx.imageSmoothingEnabled = true;
+  d1Ctx.imageSmoothingQuality = 'high';
+  d1Ctx.clearRect(0, 0, dw, dh);
+  d1Ctx.drawImage(sourceCanvas, 0, 0, dw, dh);
+
+  d2Ctx.imageSmoothingEnabled = true;
+  d2Ctx.imageSmoothingQuality = 'high';
+  d2Ctx.clearRect(0, 0, d2.width, d2.height);
+  d2Ctx.drawImage(d1, 0, 0, d2.width, d2.height);
+
+  // Smooth ping-pong back to d1 and then upscale with subtle 4-tap jitter for large radii
+  d1Ctx.clearRect(0, 0, dw, dh);
+  d1Ctx.drawImage(d2, 0, 0, dw, dh);
+
+  blurCtx.save();
+  blurCtx.imageSmoothingEnabled = true;
+  blurCtx.imageSmoothingQuality = 'high';
+  blurCtx.clearRect(0, 0, width, height);
+  blurCtx.drawImage(d1, 0, 0, width, height);
+  if (blurPx >= 6) {
+    const jitter = clamp(blurPx * 0.18, 1.5, 10);
+    blurCtx.globalAlpha = 0.28;
+    blurCtx.drawImage(d1, -jitter, 0, width, height);
+    blurCtx.drawImage(d1, jitter, 0, width, height);
+    blurCtx.drawImage(d1, 0, -jitter, width, height);
+    blurCtx.drawImage(d1, 0, jitter, width, height);
+  }
+  blurCtx.restore();
+}
+
+function drawBlurredDimmedBackground(
+  ctx: CanvasRenderingContext2D,
+  baseCanvas: HTMLCanvasElement,
+  blurCanvas: HTMLCanvasElement,
+  blurCtx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  scale1080: number,
+  config: ProjectConfig,
+  activeLayerAlpha: number
+): void {
+  // 1:1 sigma parity with FFmpeg gblur=sigma=(blurStrength * scale1080)
+  const blurPx = clamp((config.activeBar.blurStrength || 26) * scale1080, 0.5, 250);
+  blurCtx.clearRect(0, 0, width, height);
+
+  if (supportsCanvasBlurFilter()) {
+    blurCtx.save();
+    blurCtx.filter = `blur(${blurPx.toFixed(2)}px)`;
+    const pad = Math.ceil(blurPx * 1.8);
+    blurCtx.drawImage(baseCanvas, -pad, -pad, width + pad * 2, height + pad * 2);
+    blurCtx.restore();
+  } else {
+    renderDownscaleUpscaleFallbackBlur(baseCanvas, blurCtx, width, height, blurPx);
+  }
+
+  const dim = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
+  if (dim > 0.005) {
+    blurCtx.fillStyle = `rgba(0, 0, 0, ${dim.toFixed(3)})`;
+    blurCtx.fillRect(0, 0, width, height);
+  }
+
+  ctx.save();
+  ctx.globalAlpha = clamp(activeLayerAlpha, 0, 1);
+  ctx.drawImage(blurCanvas, 0, 0);
+  ctx.restore();
+}
 
 function getOffscreenPair(width: number, height: number): {
   baseCanvas: HTMLCanvasElement;
@@ -350,24 +488,17 @@ export function renderStep1CleanMediaPreview(
   ctx.drawImage(baseCanvas, 0, 0);
 
   if (envelope.activeLayerAlpha > 0.002) {
-    const blurPx = Math.max(1, (config.activeBar.blurStrength || 26) * scale1080 * 0.72);
-    blurCtx.clearRect(0, 0, width, height);
-    blurCtx.save();
-    blurCtx.filter = `blur(${blurPx.toFixed(1)}px)`;
-    const pad = Math.ceil(blurPx * 1.6);
-    blurCtx.drawImage(baseCanvas, -pad, -pad, width + pad * 2, height + pad * 2);
-    blurCtx.restore();
-
-    const dim = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
-    if (dim > 0.005) {
-      blurCtx.fillStyle = `rgba(0, 0, 0, ${dim.toFixed(3)})`;
-      blurCtx.fillRect(0, 0, width, height);
-    }
-
-    ctx.save();
-    ctx.globalAlpha = envelope.activeLayerAlpha;
-    ctx.drawImage(blurCanvas, 0, 0);
-    ctx.restore();
+    drawBlurredDimmedBackground(
+      ctx,
+      baseCanvas,
+      blurCanvas,
+      blurCtx,
+      width,
+      height,
+      scale1080,
+      config,
+      envelope.activeLayerAlpha
+    );
   }
 }
 
@@ -397,23 +528,20 @@ export function renderLiveCompositePreview(
   ctx.drawImage(baseCanvas, 0, 0);
 
   if (envelope.activeLayerAlpha > 0.002) {
-    const blurPx = Math.max(1, (config.activeBar.blurStrength || 26) * scale1080 * 0.72);
-    blurCtx.clearRect(0, 0, width, height);
-    blurCtx.save();
-    blurCtx.filter = `blur(${blurPx.toFixed(1)}px)`;
-    const pad = Math.ceil(blurPx * 1.6);
-    blurCtx.drawImage(baseCanvas, -pad, -pad, width + pad * 2, height + pad * 2);
-    blurCtx.restore();
-
-    const dim = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
-    if (dim > 0.005) {
-      blurCtx.fillStyle = `rgba(0, 0, 0, ${dim.toFixed(3)})`;
-      blurCtx.fillRect(0, 0, width, height);
-    }
+    drawBlurredDimmedBackground(
+      ctx,
+      baseCanvas,
+      blurCanvas,
+      blurCtx,
+      width,
+      height,
+      scale1080,
+      config,
+      envelope.activeLayerAlpha
+    );
 
     ctx.save();
     ctx.globalAlpha = envelope.activeLayerAlpha;
-    ctx.drawImage(blurCanvas, 0, 0);
 
     const barRect = computeActiveBarRect(width, height, config.activeBar);
     const offsetXPx = (config.activeBar.video2OffsetX || 0) * scale1080;

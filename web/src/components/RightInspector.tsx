@@ -29,15 +29,18 @@ import {
   LyricSegment,
   ProjectConfig,
   RevealMode,
+  computeCenteredCropForRatio,
   getAspectRatioValue,
   getEffectiveBgmDuration,
   getEffectiveVideoDuration,
+  normalizeCustomAspectDimensions,
   tokenizeWords,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import {
   compactLyricLanes,
   resolveNonOverlappingLane,
+  trimLyricSegmentLeft,
 } from '../../../shared/timeline-utils';
 import {
   CropWorkspaceTarget,
@@ -453,6 +456,16 @@ export default function RightInspector({
 
                           const nextState = {
                             ...prev,
+                            render:
+                              prev.render.aspectRatioPreset === 'custom'
+                                ? {
+                                    ...prev.render,
+                                    ...normalizeCustomAspectDimensions(
+                                      nextCrop.width,
+                                      nextCrop.height
+                                    ),
+                                  }
+                                : prev.render,
                             video01: { ...prev.video01, crop: nextCrop },
                             activeBar: { ...prev.activeBar, alignmentConfirmed: false },
                           };
@@ -472,6 +485,95 @@ export default function RightInspector({
                     </span>
                   </div>
                 ))}
+
+                {config.render.aspectRatioPreset === 'custom' && (
+                  <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-studio-border/60">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Tỉ lệ Custom W
+                      </label>
+                      <input
+                        type="number"
+                        min={2}
+                        value={config.render.customRatioWidth ?? config.video01.crop.width}
+                        onChange={(e) => {
+                          const w = Math.max(2, Number(e.target.value) || 780);
+                          onUpdateConfig((prev) => {
+                            const h = Math.max(2, prev.render.customRatioHeight ?? 576);
+                            const nextRender = {
+                              ...prev.render,
+                              ...normalizeCustomAspectDimensions(w, h),
+                            };
+                            const ratio = getAspectRatioValue(nextRender);
+                            return {
+                              ...prev,
+                              render: nextRender,
+                              video01: {
+                                ...prev.video01,
+                                crop: computeCenteredCropForRatio(
+                                  prev.video01.sourceWidth,
+                                  prev.video01.sourceHeight,
+                                  ratio
+                                ),
+                              },
+                              video02: {
+                                ...prev.video02,
+                                crop: computeCenteredCropForRatio(
+                                  prev.video02.sourceWidth,
+                                  prev.video02.sourceHeight,
+                                  ratio
+                                ),
+                              },
+                            };
+                          });
+                        }}
+                        className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Tỉ lệ Custom H
+                      </label>
+                      <input
+                        type="number"
+                        min={2}
+                        value={config.render.customRatioHeight ?? config.video01.crop.height}
+                        onChange={(e) => {
+                          const h = Math.max(2, Number(e.target.value) || 576);
+                          onUpdateConfig((prev) => {
+                            const w = Math.max(2, prev.render.customRatioWidth ?? 780);
+                            const nextRender = {
+                              ...prev.render,
+                              ...normalizeCustomAspectDimensions(w, h),
+                            };
+                            const ratio = getAspectRatioValue(nextRender);
+                            return {
+                              ...prev,
+                              render: nextRender,
+                              video01: {
+                                ...prev.video01,
+                                crop: computeCenteredCropForRatio(
+                                  prev.video01.sourceWidth,
+                                  prev.video01.sourceHeight,
+                                  ratio
+                                ),
+                              },
+                              video02: {
+                                ...prev.video02,
+                                crop: computeCenteredCropForRatio(
+                                  prev.video02.sourceWidth,
+                                  prev.video02.sourceHeight,
+                                  ratio
+                                ),
+                              },
+                            };
+                          });
+                        }}
+                        className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -918,21 +1020,33 @@ export default function RightInspector({
                 <div className="flex justify-between text-[11px] text-slate-300 mb-1">
                   <span>Khung hình bắt đầu Video 02</span>
                   <span className="font-mono text-studio-spotify">
-                    {config.activeBar.video2StartTime.toFixed(2)}s
+                    {clamp(
+                      config.activeBar.video2StartTime,
+                      config.video02.trimStart,
+                      Math.max(config.video02.trimStart, config.video02.trimEnd)
+                    ).toFixed(2)}s
                   </span>
                 </div>
                 <input
                   type="range"
-                  min={0}
-                  max={Math.max(1, config.video02.duration)}
+                  min={config.video02.trimStart}
+                  max={Math.max(config.video02.trimStart + 0.1, config.video02.trimEnd)}
                   step={0.05}
-                  value={config.activeBar.video2StartTime}
+                  value={clamp(
+                    config.activeBar.video2StartTime,
+                    config.video02.trimStart,
+                    Math.max(config.video02.trimStart, config.video02.trimEnd)
+                  )}
                   onChange={(e) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
                       activeBar: {
                         ...prev.activeBar,
-                        video2StartTime: Number(e.target.value),
+                        video2StartTime: clamp(
+                          Number(e.target.value),
+                          prev.video02.trimStart,
+                          Math.max(prev.video02.trimStart, prev.video02.trimEnd)
+                        ),
                       },
                     }))
                   }
@@ -1043,10 +1157,9 @@ export default function RightInspector({
                         min={0}
                         value={activeSegment.startTime}
                         onChange={(e) =>
-                          updateSegment(activeSegment.id, (s) => ({
-                            ...s,
-                            startTime: Math.max(0, Number(e.target.value)),
-                          }))
+                          updateSegment(activeSegment.id, (s) =>
+                            trimLyricSegmentLeft(s, Math.max(0, Number(e.target.value)))
+                          )
                         }
                         className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
                       />

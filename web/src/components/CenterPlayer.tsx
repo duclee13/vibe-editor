@@ -371,7 +371,7 @@ export default function CenterPlayer({
         ctx,
         renderSize.width,
         renderSize.height,
-        isPlaying ? currentTime : config.activeBar.video2StartTime,
+        isPlaying ? currentTime : config.activeBar.activateAt,
         config,
         mediaSources,
         peekOriginal ? 'original' : 'spliced',
@@ -979,7 +979,7 @@ export default function CenterPlayer({
                         aria-label="Âm lượng"
                         type="range"
                         min={0}
-                        max={1.5}
+                        max={2}
                         step={0.05}
                         value={isMuted ? 0 : config.bgm.volume}
                         onChange={(e) => {

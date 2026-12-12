@@ -388,3 +388,58 @@ export function cloneSegmentAtTime(
     })),
   };
 }
+
+/**
+ * Trims the left edge of a LyricSegment to `newStartTime` while shifting/clamping
+ * each child line's manualStartTime and tapped word timestamps relative to the new start
+ * so incoming slide/word animations still play smoothly.
+ */
+export function trimLyricSegmentLeft(
+  segment: LyricSegment,
+  newStartTime: number
+): LyricSegment {
+  const safeStart = Number(
+    clamp(newStartTime, 0, Math.max(0, segment.endTime - 0.25)).toFixed(3)
+  );
+  const delta = safeStart - segment.startTime;
+  if (Math.abs(delta) < 1e-4) {
+    return { ...segment, startTime: safeStart };
+  }
+
+  return {
+    ...segment,
+    startTime: safeStart,
+    lines: segment.lines.map((ln) => {
+      const shiftedManual = Number(
+        clamp(
+          ln.manualStartTime + delta,
+          safeStart,
+          Math.max(safeStart, segment.endTime - 0.1)
+        ).toFixed(3)
+      );
+      const maxDur = Math.max(0.1, segment.endTime - shiftedManual);
+      const nextManualDur = Number(
+        Math.max(0.1, Math.min(ln.manualDuration, maxDur)).toFixed(3)
+      );
+      return {
+        ...ln,
+        manualStartTime: shiftedManual,
+        manualDuration: nextManualDur,
+        words: ln.words.map((w) =>
+          w.startTime !== null && Number.isFinite(w.startTime)
+            ? {
+                ...w,
+                startTime: Number(
+                  clamp(
+                    w.startTime + delta,
+                    safeStart,
+                    Math.max(safeStart, segment.endTime - 0.05)
+                  ).toFixed(3)
+                ),
+              }
+            : w
+        ),
+      };
+    }),
+  };
+}

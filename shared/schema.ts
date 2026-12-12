@@ -245,6 +245,85 @@ export function getOutputDimensions(render: ProjectConfig['render']): {
   };
 }
 
+export function normalizeCustomAspectDimensions(
+  width: number,
+  height: number
+): { customRatioWidth: number; customRatioHeight: number } {
+  const safeW = Number.isFinite(width) && width > 0 ? width : 780;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 576;
+  return {
+    customRatioWidth: roundEven(Math.max(2, safeW)),
+    customRatioHeight: roundEven(Math.max(2, safeH)),
+  };
+}
+
+export interface ResolvedVideo02Window {
+  trimStart: number;
+  trimEnd: number;
+  segmentDuration: number;
+  speed: number;
+  effectiveLoopDuration: number;
+  initialPhaseOffset: number;
+}
+
+export function resolveVideo02LoopWindow(
+  video02: ProjectConfig['video02'],
+  activeBar: ProjectConfig['activeBar'],
+  actualSourceDuration?: number
+): ResolvedVideo02Window {
+  const srcDur = Math.max(
+    0.1,
+    actualSourceDuration && actualSourceDuration > 0
+      ? actualSourceDuration
+      : video02.duration || 10
+  );
+  const trimStart = Math.max(0, Math.min(video02.trimStart || 0, Math.max(0, srcDur - 0.05)));
+  const rawTrimEnd =
+    video02.trimEnd && video02.trimEnd > trimStart
+      ? Math.min(video02.trimEnd, srcDur)
+      : srcDur;
+  const trimEnd = Math.max(trimStart + 0.05, rawTrimEnd);
+  const segmentDuration = Math.max(0.05, trimEnd - trimStart);
+  const speed = Math.max(0.25, Math.min(4.0, video02.speed || 1));
+  const effectiveLoopDuration = segmentDuration / speed;
+
+  const rawStart = Number.isFinite(activeBar.video2StartTime)
+    ? activeBar.video2StartTime
+    : trimStart;
+  let initialPhaseOffset = 0;
+  if (rawStart > trimStart && rawStart < trimEnd) {
+    initialPhaseOffset = rawStart - trimStart;
+  } else if (rawStart > 0 && trimStart === 0 && rawStart < segmentDuration) {
+    initialPhaseOffset = rawStart;
+  }
+  initialPhaseOffset = Math.max(
+    0,
+    Math.min(initialPhaseOffset, Math.max(0, segmentDuration - 0.02))
+  );
+
+  return {
+    trimStart,
+    trimEnd,
+    segmentDuration,
+    speed,
+    effectiveLoopDuration,
+    initialPhaseOffset,
+  };
+}
+
+export function computeVideo02SourceTime(
+  timelineTime: number,
+  video02: ProjectConfig['video02'],
+  activeBar: ProjectConfig['activeBar'],
+  actualSourceDuration?: number
+): number {
+  const win = resolveVideo02LoopWindow(video02, activeBar, actualSourceDuration);
+  const activeElapsed = Math.max(0, timelineTime - Math.max(0, activeBar.activateAt || 0));
+  const sourceOffset = (win.initialPhaseOffset + activeElapsed * win.speed) % win.segmentDuration;
+  const t = win.trimStart + sourceOffset;
+  return Math.max(win.trimStart, Math.min(t, Math.max(win.trimStart, win.trimEnd - 0.01)));
+}
+
 export function getEffectiveBgmDuration(bgm: ProjectConfig['bgm']): number {
   const raw = Math.max(0.1, bgm.trimEnd - bgm.trimStart);
   const spd = Math.max(0.25, Math.min(4, bgm.speed || 1));
@@ -277,11 +356,12 @@ export function getLongestTimelineObjectEnd(config: ProjectConfig): number {
  */
 export function getProgramDuration(config: ProjectConfig): number {
   const bgmEnd = getEffectiveBgmDuration(config.bgm);
+  const v1End = getEffectiveVideoDuration(config.video01);
   const maxLyricEnd = (config.lyrics || []).reduce(
     (maxVal, seg) => Math.max(maxVal, Number.isFinite(seg.endTime) ? seg.endTime : 0),
     0
   );
-  return Math.max(bgmEnd, maxLyricEnd, 1);
+  return Math.max(bgmEnd, v1End, maxLyricEnd, 1);
 }
 
 /**

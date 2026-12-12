@@ -36,6 +36,7 @@ import {
   resolveNonOverlappingLane,
   snapIntervalEdges,
   snapSingleTimestamp,
+  trimLyricSegmentLeft,
 } from '../../../shared/timeline-utils';
 import { SelectedTimelineItem, TrackVisibilityState } from '@/lib/studio-types';
 import { formatTimecode } from '@/lib/audio-utils';
@@ -783,16 +784,20 @@ export default function TimelinePanel({
             currentLaneCount: prev.lyricLaneCount ?? laneCount,
             excludeSegmentId: segId,
           });
-          const updated = prev.lyrics.map((seg) =>
-            seg.id === segId
-              ? {
-                  ...seg,
-                  startTime: Number(nextStart.toFixed(3)),
-                  endTime: Number(nextEnd.toFixed(3)),
-                  laneIndex: resolved.laneIndex,
-                }
-              : seg
-          );
+          const updated = prev.lyrics.map((seg) => {
+            if (seg.id !== segId) return seg;
+            if (snap.target.kind === 'lyric-start') {
+              return {
+                ...trimLyricSegmentLeft(seg, nextStart),
+                laneIndex: resolved.laneIndex,
+              };
+            }
+            return {
+              ...seg,
+              endTime: Number(nextEnd.toFixed(3)),
+              laneIndex: resolved.laneIndex,
+            };
+          });
           const compacted = compactLyricLanes(updated);
           return {
             ...prev,

@@ -389,6 +389,12 @@ function drawLightSlash(
   ctx.restore();
 }
 
+export interface OverlayFontFamilies {
+  semiBold?: string;
+  bold?: string;
+  extraBold?: string;
+}
+
 function drawHeaderAndStar(
   ctx: OverlayCanvasContext,
   width: number,
@@ -397,7 +403,7 @@ function drawHeaderAndStar(
   timeSec: number,
   headerAlpha: number,
   config: ProjectConfig,
-  fontFamily: string
+  fonts: Required<OverlayFontFamilies>
 ): void {
   if (!config.header.enabled || headerAlpha <= 0.002) return;
 
@@ -421,7 +427,7 @@ function drawHeaderAndStar(
 
   if (rawTitle.length > 0) {
     const upperTitle = rawTitle.toLocaleUpperCase('vi-VN');
-    ctx.font = `800 ${titleSize}px ${fontFamily}`;
+    ctx.font = `800 ${titleSize}px ${fonts.extraBold}`;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.97)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.86)';
     ctx.shadowBlur = 12 * scale1080;
@@ -435,7 +441,7 @@ function drawHeaderAndStar(
   const rawArtist = (config.header.artistName || '').trim();
   if (rawArtist.length > 0) {
     const formattedArtist = `–  ${rawArtist.toLocaleUpperCase('vi-VN')}  –`;
-    ctx.font = `600 ${artistSize}px ${fontFamily}`;
+    ctx.font = `600 ${artistSize}px ${fonts.semiBold}`;
     ctx.fillStyle = 'rgba(235, 239, 245, 0.86)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
     ctx.shadowBlur = 9 * scale1080;
@@ -612,7 +618,7 @@ function drawKineticLyrics(
   timeSec: number,
   outroFactor: number,
   config: ProjectConfig,
-  fontFamily: string
+  fonts: Required<OverlayFontFamilies>
 ): void {
   if (outroFactor <= 0.002 || !config.lyrics || config.lyrics.length === 0) return;
 
@@ -639,7 +645,7 @@ function drawKineticLyrics(
     );
 
     ctx.save();
-    ctx.font = `800 ${baseFontPx}px ${fontFamily}`;
+    ctx.font = `800 ${baseFontPx}px ${fonts.extraBold}`;
     let maxMeasuredWidth = 0;
     for (const line of lines) {
       const upper = (line.text || '').toLocaleUpperCase('vi-VN').trim();
@@ -651,7 +657,7 @@ function drawKineticLyrics(
     const maxAllowedWidth = width * 0.9;
     const fitRatio = maxMeasuredWidth > maxAllowedWidth ? maxAllowedWidth / maxMeasuredWidth : 1;
     const finalFontPx = Math.max(12, Math.round(baseFontPx * fitRatio));
-    ctx.font = `800 ${finalFontPx}px ${fontFamily}`;
+    ctx.font = `800 ${finalFontPx}px ${fonts.extraBold}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
@@ -785,11 +791,17 @@ export function renderOverlayFrame(
   config: ProjectConfig,
   options?: {
     fontFamily?: string;
+    fontFamilies?: OverlayFontFamilies;
     clearCanvas?: boolean;
     applyBlackFadeInCanvas?: boolean;
   }
 ): TimelineEnvelope {
   const fontFamily = options?.fontFamily ?? '"Montserrat", sans-serif';
+  const fonts: Required<OverlayFontFamilies> = {
+    semiBold: options?.fontFamilies?.semiBold ?? fontFamily,
+    bold: options?.fontFamilies?.bold ?? fontFamily,
+    extraBold: options?.fontFamilies?.extraBold ?? fontFamily,
+  };
   const scale1080 = width / 1080;
 
   if (options?.clearCanvas !== false) {
@@ -810,7 +822,7 @@ export function renderOverlayFrame(
     timeSec,
     envelope.activeLayerAlpha,
     config,
-    fontFamily
+    fonts
   );
 
   // Multi-Lane Fixed-Slot Kinetic Lyrics (Lane 0 drawn ON TOP of lower lanes) + Luminous Auto-Glow
@@ -822,7 +834,7 @@ export function renderOverlayFrame(
     timeSec,
     envelope.overlayOutroFactor,
     config,
-    fontFamily
+    fonts
   );
 
   if (options?.applyBlackFadeInCanvas && envelope.blackFadeAlpha > 0.001) {
