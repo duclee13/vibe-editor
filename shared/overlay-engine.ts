@@ -2,7 +2,7 @@ import {
   LyricLine,
   LyricSegment,
   ProjectConfig,
-  getEffectiveBgmDuration,
+  getProgramDuration,
   tokenizeWords,
 } from './schema';
 import { clamp, solveCubicBezier } from './easing';
@@ -87,7 +87,7 @@ export function computeTimelineEnvelope(
   timeSec: number,
   config: ProjectConfig
 ): TimelineEnvelope {
-  const totalDuration = getEffectiveBgmDuration(config.bgm);
+  const totalDuration = getProgramDuration(config);
   const activateAt = Math.max(0, config.activeBar.activateAt);
   const blurTrans = Math.max(0.05, config.activeBar.blurTransitionDuration || 0.5);
   const outroDur = clamp(config.atmosphere.outroDuration || 0, 0, totalDuration);
@@ -151,7 +151,7 @@ export function computeActiveBarRect(
   return { x: 0, y, width, height };
 }
 
-interface RgbColor {
+export interface RgbColor {
   r: number;
   g: number;
   b: number;
@@ -194,97 +194,44 @@ function rgbString(c: RgbColor, alpha = 1): string {
 }
 
 /**
- * Deterministic Mulberry32 PRNG so browser Canvas preview and 4K Linux VM renderer
- * generate the exact same raindrop coordinates, sizes, and trajectories.
+ * Automatically derives harmonious, high-luminance inner & outer glow colors
+ * from the active glyph color and segment accent color so text radiates a soft
+ * cinematic halo on dark backgrounds without washing out core legibility.
  */
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return function () {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+export function deriveAutoGlowPalette(
+  glyphColor: RgbColor,
+  accentColorHex: string,
+  glowMode: LyricSegment['glowMode'] = 'auto',
+  customGlowHex?: string
+): { outerHalo: RgbColor; innerCorona: RgbColor } {
+  if (glowMode === 'custom' && customGlowHex) {
+    const base = hexToRgb(customGlowHex);
+    const lifted = lerpRgb(base, { r: 255, g: 248, b: 242 }, 0.32);
+    return { outerHalo: base, innerCorona: lifted };
+  }
+
+  const accent = hexToRgb(accentColorHex || '#D93838');
+  const isNearWhite =
+    glyphColor.r > 235 && glyphColor.g > 235 && glyphColor.b > 235;
+
+  if (isNearWhite) {
+    // Warm pearl-ivory corona + subtle harmonic accent tint in outer halo
+    const warmPearl: RgbColor = { r: 255, g: 249, b: 240 };
+    const harmonicOuter = lerpRgb(warmPearl, accent, 0.14);
+    return {
+      outerHalo: harmonicOuter,
+      innerCorona: { r: 255, g: 253, b: 248 },
+    };
+  }
+
+  // Colored/accent text: lift luminance toward warm white so dark reds/violets/blues glow vividly
+  const liftedOuter = lerpRgb(glyphColor, { r: 255, g: 225, b: 220 }, 0.24);
+  const brightCorona = lerpRgb(glyphColor, { r: 255, g: 245, b: 240 }, 0.44);
+  return {
+    outerHalo: liftedOuter,
+    innerCorona: brightCorona,
   };
 }
-
-interface RainParticle {
-  kind: 'static' | 'slider' | 'streak';
-  x: number;
-  y0: number;
-  radiusX: number;
-  radiusY: number;
-  speed: number;
-  wobbleAmp: number;
-  wobbleFreq: number;
-  phase: number;
-  alpha: number;
-  streakLen: number;
-  threshold: number;
-}
-
-const RAIN_PARTICLE_CACHE: RainParticle[] = (() => {
-  const rand = mulberry32(0x56494245); // 'VIBE'
-  const particles: RainParticle[] = [];
-
-  // 110 micro & medium stationary glass droplets
-  for (let i = 0; i < 110; i++) {
-    const r = 1.3 + Math.pow(rand(), 1.8) * 4.4;
-    particles.push({
-      kind: 'static',
-      x: rand(),
-      y0: rand(),
-      radiusX: r * (0.88 + rand() * 0.24),
-      radiusY: r * (1.02 + rand() * 0.3),
-      speed: 0.0015 + rand() * 0.004,
-      wobbleAmp: 0.0008 + rand() * 0.0015,
-      wobbleFreq: 0.5 + rand() * 1.2,
-      phase: rand() * Math.PI * 2,
-      alpha: 0.22 + rand() * 0.34,
-      streakLen: 0,
-      threshold: rand(),
-    });
-  }
-
-  // 42 slow-gliding window droplets
-  for (let i = 0; i < 42; i++) {
-    const r = 2.4 + rand() * 4.2;
-    particles.push({
-      kind: 'slider',
-      x: rand(),
-      y0: rand(),
-      radiusX: r * 0.86,
-      radiusY: r * 1.28,
-      speed: 0.022 + rand() * 0.055,
-      wobbleAmp: 0.003 + rand() * 0.006,
-      wobbleFreq: 1.1 + rand() * 2.0,
-      phase: rand() * Math.PI * 2,
-      alpha: 0.28 + rand() * 0.36,
-      streakLen: 14 + rand() * 34,
-      threshold: rand(),
-    });
-  }
-
-  // 22 vertical rain streaks on glass
-  for (let i = 0; i < 22; i++) {
-    particles.push({
-      kind: 'streak',
-      x: rand(),
-      y0: rand(),
-      radiusX: 0.9 + rand() * 1.3,
-      radiusY: 2.2,
-      speed: 0.09 + rand() * 0.16,
-      wobbleAmp: 0.0015 + rand() * 0.003,
-      wobbleFreq: 0.8 + rand() * 1.4,
-      phase: rand() * Math.PI * 2,
-      alpha: 0.14 + rand() * 0.22,
-      streakLen: 55 + rand() * 125,
-      threshold: rand(),
-    });
-  }
-
-  return particles;
-})();
 
 /**
  * Measure and draw uppercase text with explicit character tracking (letter-spacing),
@@ -417,7 +364,6 @@ function drawLightSlash(
   ctx.rotate(-Math.PI * 0.23);
   ctx.globalAlpha = clamp(envelope * 0.85, 0, 1);
 
-  // Soft outer cyan-emerald halo
   const outerGrad = ctx.createLinearGradient(-length / 2, 0, length / 2, 0);
   outerGrad.addColorStop(0, 'rgba(29, 185, 84, 0)');
   outerGrad.addColorStop(0.35, 'rgba(56, 189, 248, 0.24)');
@@ -430,7 +376,6 @@ function drawLightSlash(
   ctx.ellipse(0, 0, length / 2, thickness * 1.4, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Bright core streak
   const coreGrad = ctx.createLinearGradient(-length * 0.36, 0, length * 0.36, 0);
   coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
   coreGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.94)');
@@ -471,7 +416,6 @@ function drawHeaderAndStar(
   ctx.globalAlpha = clamp(headerAlpha, 0, 1);
   ctx.textBaseline = 'top';
 
-  // Song Title: ALL CAPS, Montserrat ExtraBold (800), ~5.5px tracking @ 1080p
   const rawTitle = (config.header.songTitle || '').trim();
   let currentY = headerTopY;
 
@@ -488,7 +432,6 @@ function drawHeaderAndStar(
     currentY += titleSize * 1.42;
   }
 
-  // Artist Name: –  TÊN NGHỆ SĨ  –, ~45% title size, SemiBold (600), ~4.2px tracking @ 1080p
   const rawArtist = (config.header.artistName || '').trim();
   if (rawArtist.length > 0) {
     const formattedArtist = `–  ${rawArtist.toLocaleUpperCase('vi-VN')}  –`;
@@ -503,7 +446,6 @@ function drawHeaderAndStar(
     currentY += artistSize * 1.7;
   }
 
-  // Rotating 5-point white star anchor between Header and Lyrics
   if (config.header.showStar) {
     const lyricsAnchorTop = height * 0.72;
     const starY =
@@ -520,7 +462,6 @@ function drawHeaderAndStar(
     const outerR = 10.5 * scale1080;
     const innerR = 4.4 * scale1080;
 
-    // Soft dark drop shadow pass
     ctx.fillStyle = '#FFFFFF';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
     ctx.shadowBlur = 10 * scale1080;
@@ -528,9 +469,8 @@ function drawHeaderAndStar(
     ctx.shadowOffsetY = 2.5 * scale1080;
     drawFivePointStar(ctx, centerX, starY, outerR, innerR, angleRad);
 
-    // Crisp subtle glow pass
-    ctx.shadowColor = 'rgba(255, 255, 255, 0.55)';
-    ctx.shadowBlur = 12 * scale1080;
+    ctx.shadowColor = 'rgba(255, 250, 240, 0.72)';
+    ctx.shadowBlur = 16 * scale1080;
     ctx.shadowOffsetY = 0;
     drawFivePointStar(ctx, centerX, starY, outerR, innerR, angleRad);
   }
@@ -570,10 +510,10 @@ function computeSegmentLineColor(
 
   switch (segment.colorMode) {
     case 'white-all':
-      return { color: white, glowBoost: 0.65 };
+      return { color: white, glowBoost: 0.92 };
     case 'white-accent':
       return lineIndex === 0
-        ? { color: white, glowBoost: 0.55 }
+        ? { color: white, glowBoost: 0.88 }
         : { color: accent, glowBoost: 1.0 };
     case 'accent-all':
       return { color: accent, glowBoost: 1.0 };
@@ -585,21 +525,22 @@ function computeSegmentLineColor(
       const mix = clamp((timeSec - triggerTime) / transDur, 0, 1);
       return {
         color: lerpRgb(white, accent, mix),
-        glowBoost: 0.45 + 0.55 * mix,
+        glowBoost: 0.78 + 0.22 * mix,
       };
     }
     default:
-      return { color: white, glowBoost: 0.65 };
+      return { color: white, glowBoost: 0.9 };
   }
 }
 
 /**
- * 3-Pass Ambient Outer Glow text drawer:
- * Pass 1: Soft dark Drop Shadow rgba(0,0,0,0.88)
- * Pass 2: Ambient Outer Glow matching text/accent color
- * Pass 3: Razor-sharp unblurred core glyphs
+ * Multi-Pass Cinematic Luminous Auto-Glow Text Renderer (Browser Canvas & 4K Skia Parity):
+ * - Pass 1: Deep contrast dark anchor shadow to separate text cleanly off any blurred background
+ * - Pass 2: Wide atmospheric outer halo (scaled by width / 1080)
+ * - Pass 3: Bright tight optical corona bloom around bold uppercase glyphs
+ * - Pass 4: Razor-sharp unblurred core glyph fill so Vietnamese & English text stays 100% legible
  */
-function drawThreePassText(
+function drawLuminousAutoGlowText(
   ctx: OverlayCanvasContext,
   text: string,
   x: number,
@@ -607,37 +548,53 @@ function drawThreePassText(
   alpha: number,
   color: RgbColor,
   glowIntensity: number,
+  outerHalo: RgbColor,
+  innerCorona: RgbColor,
   scale1080: number
 ): void {
   if (alpha <= 0.002 || !text) return;
 
-  // Pass 1: Dark soft drop shadow
+  const clampedAlpha = clamp(alpha, 0, 1);
+  const g = clamp(glowIntensity, 0, 1);
+
+  // Pass 1: Soft dark separation shadow
   ctx.save();
-  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.globalAlpha = clampedAlpha * 0.92;
   ctx.fillStyle = 'rgba(0, 0, 0, 0.92)';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
-  ctx.shadowBlur = 15 * scale1080;
+  ctx.shadowBlur = Math.max(1, 18 * scale1080);
   ctx.shadowOffsetX = 0;
-  ctx.shadowOffsetY = 4 * scale1080;
+  ctx.shadowOffsetY = 3.8 * scale1080;
   ctx.fillText(text, x, y);
   ctx.restore();
 
-  // Pass 2: Ambient outer glow
-  if (glowIntensity > 0.01) {
+  if (g > 0.01) {
+    // Pass 2: Wide atmospheric outer halo
     ctx.save();
-    ctx.globalAlpha = clamp(alpha * clamp(glowIntensity, 0, 1) * 0.92, 0, 1);
-    ctx.fillStyle = rgbString(color, 1);
-    ctx.shadowColor = rgbString(color, 0.95);
-    ctx.shadowBlur = (16 + 28 * glowIntensity) * scale1080;
+    ctx.globalAlpha = clamp(clampedAlpha * (0.42 + 0.52 * g), 0, 1);
+    ctx.fillStyle = rgbString(outerHalo, 0.85);
+    ctx.shadowColor = rgbString(outerHalo, 0.95);
+    ctx.shadowBlur = Math.max(1, (26 + 38 * g) * scale1080);
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.fillText(text, x, y);
+    ctx.restore();
+
+    // Pass 3: Warm luminous inner corona bloom
+    ctx.save();
+    ctx.globalAlpha = clamp(clampedAlpha * (0.5 + 0.5 * g), 0, 1);
+    ctx.fillStyle = rgbString(innerCorona, 0.95);
+    ctx.shadowColor = rgbString(innerCorona, 1);
+    ctx.shadowBlur = Math.max(1, (10 + 18 * g) * scale1080);
     ctx.shadowOffsetX = 0;
     ctx.shadowOffsetY = 0;
     ctx.fillText(text, x, y);
     ctx.restore();
   }
 
-  // Pass 3: Sharp core glyph
+  // Pass 4: Razor-sharp unblurred core glyph
   ctx.save();
-  ctx.globalAlpha = clamp(alpha, 0, 1);
+  ctx.globalAlpha = clampedAlpha;
   ctx.fillStyle = rgbString(color, 1);
   ctx.shadowColor = 'rgba(0, 0, 0, 0)';
   ctx.shadowBlur = 0;
@@ -659,7 +616,16 @@ function drawKineticLyrics(
 ): void {
   if (outroFactor <= 0.002 || !config.lyrics || config.lyrics.length === 0) return;
 
-  for (const segment of config.lyrics) {
+  // MANDATORY Visual Depth Rule:
+  // Smaller laneIndex = higher lane on timeline = higher z-order (drawn LAST / ON TOP).
+  // Sort active segments by descending laneIndex so lower lanes render behind higher lanes.
+  const orderedSegments = [...config.lyrics].sort((a, b) => {
+    const laneDiff = (b.laneIndex ?? 0) - (a.laneIndex ?? 0);
+    if (laneDiff !== 0) return laneDiff;
+    return a.startTime - b.startTime;
+  });
+
+  for (const segment of orderedSegments) {
     if (timeSec < segment.startTime - 0.02 || timeSec > segment.endTime + 0.02) {
       continue;
     }
@@ -672,7 +638,6 @@ function drawKineticLyrics(
       Math.round(37 * scale1080 * (segment.fontScale && segment.fontScale > 0 ? segment.fontScale : 1))
     );
 
-    // Measure all lines first so font size clamps cleanly within 90% width
     ctx.save();
     ctx.font = `800 ${baseFontPx}px ${fontFamily}`;
     let maxMeasuredWidth = 0;
@@ -691,7 +656,13 @@ function drawKineticLyrics(
     ctx.textBaseline = 'middle';
 
     const lineGap = finalFontPx * 1.48;
-    const blockCenterY = height * 0.78;
+    const yNorm =
+      segment.yNormalized !== null &&
+      segment.yNormalized !== undefined &&
+      Number.isFinite(segment.yNormalized)
+        ? clamp(segment.yNormalized, 0.1, 0.94)
+        : 0.78;
+    const blockCenterY = height * yNorm;
     const totalBlockSpan = (lines.length - 1) * lineGap;
     const firstLineY = blockCenterY - totalBlockSpan / 2;
 
@@ -699,7 +670,6 @@ function drawKineticLyrics(
       const line = lines[lineIdx];
       const baseLineY = firstLineY + lineIdx * lineGap;
 
-      // Exit fade-out calculation
       const exitDur = Math.max(0.02, line.exitDuration ?? 0.3);
       const exitAlpha =
         timeSec >= segment.endTime
@@ -711,7 +681,18 @@ function drawKineticLyrics(
       if (exitAlpha <= 0.002) continue;
 
       const { color, glowBoost } = computeSegmentLineColor(segment, lineIdx, timeSec);
-      const effectiveGlow = clamp((segment.glowIntensity ?? 0.65) * glowBoost, 0, 1);
+      const rawGlowIntensity =
+        typeof segment.glowIntensity === 'number' && Number.isFinite(segment.glowIntensity)
+          ? segment.glowIntensity
+          : 0.78;
+      const effectiveGlow = clamp(rawGlowIntensity * glowBoost, 0, 1);
+
+      const { outerHalo, innerCorona } = deriveAutoGlowPalette(
+        color,
+        segment.accentColor || '#D93838',
+        segment.glowMode ?? 'auto',
+        segment.customGlowColor
+      );
 
       const resolvedWords = resolveLineWordTimestamps(line).map((w) => ({
         text: w.text.toLocaleUpperCase('vi-VN'),
@@ -721,7 +702,6 @@ function drawKineticLyrics(
       if (resolvedWords.length === 0) continue;
 
       // MANDATORY Fixed-Slot Word Layout:
-      // Pre-measure the complete line so every word gets an immutable X slot!
       const spaceWidth = ctx.measureText(' ').width * 1.06;
       const wordWidths = resolvedWords.map((w) => ctx.measureText(w.text).width);
       const fullLineWidth =
@@ -749,7 +729,7 @@ function drawKineticLyrics(
         const { dx, dy } = computeEntryOffset(line.entryDirection, entryDist, scale1080, eased);
 
         for (let i = 0; i < resolvedWords.length; i++) {
-          drawThreePassText(
+          drawLuminousAutoGlowText(
             ctx,
             resolvedWords[i].text,
             slotX[i] + dx,
@@ -757,11 +737,12 @@ function drawKineticLyrics(
             alpha,
             color,
             effectiveGlow,
+            outerHalo,
+            innerCorona,
             scale1080
           );
         }
       } else {
-        // word-by-word Fixed-Slot reveal
         for (let i = 0; i < resolvedWords.length; i++) {
           const word = resolvedWords[i];
           if (timeSec < word.startTime) continue;
@@ -771,7 +752,7 @@ function drawKineticLyrics(
           const alpha = eased * exitAlpha * outroFactor;
           const { dx, dy } = computeEntryOffset(line.entryDirection, entryDist, scale1080, eased);
 
-          drawThreePassText(
+          drawLuminousAutoGlowText(
             ctx,
             word.text,
             slotX[i] + dx,
@@ -779,6 +760,8 @@ function drawKineticLyrics(
             alpha,
             color,
             effectiveGlow,
+            outerHalo,
+            innerCorona,
             scale1080
           );
         }
@@ -789,113 +772,10 @@ function drawKineticLyrics(
   }
 }
 
-function drawRaindropsOnGlass(
-  ctx: OverlayCanvasContext,
-  width: number,
-  height: number,
-  scale1080: number,
-  timeSec: number,
-  config: ProjectConfig
-): void {
-  if (!config.atmosphere.rainEnabled) return;
-  const intensity = clamp(config.atmosphere.rainIntensity ?? 0.65, 0, 1);
-  if (intensity <= 0.01) return;
-
-  ctx.save();
-  for (const p of RAIN_PARTICLE_CACHE) {
-    if (p.threshold > intensity) continue;
-
-    const rawY = (p.y0 + timeSec * p.speed) % 1;
-    const y = (rawY < 0 ? rawY + 1 : rawY) * height;
-    const wobbleX = Math.sin(timeSec * p.wobbleFreq + p.phase) * p.wobbleAmp;
-    const x = clamp(p.x + wobbleX, 0.005, 0.995) * width;
-
-    const rx = p.radiusX * scale1080;
-    const ry = p.radiusY * scale1080;
-    const baseAlpha = p.alpha * (0.55 + 0.45 * intensity);
-
-    if (p.kind === 'streak') {
-      const len = p.streakLen * scale1080;
-      const grad = ctx.createLinearGradient(x, y - len, x, y);
-      grad.addColorStop(0, 'rgba(220, 238, 255, 0)');
-      grad.addColorStop(0.65, `rgba(210, 232, 255, ${(baseAlpha * 0.45).toFixed(3)})`);
-      grad.addColorStop(1, `rgba(255, 255, 255, ${(baseAlpha * 0.85).toFixed(3)})`);
-
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = Math.max(1, rx);
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(x, y - len);
-      ctx.lineTo(x, y);
-      ctx.stroke();
-
-      // Tiny bright bead at tip of streak
-      ctx.fillStyle = `rgba(255, 255, 255, ${(baseAlpha * 0.95).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.ellipse(x, y, rx * 1.15, rx * 1.5, 0, 0, Math.PI * 2);
-      ctx.fill();
-      continue;
-    }
-
-    if (p.kind === 'slider' && p.streakLen > 0) {
-      const trailLen = p.streakLen * scale1080;
-      const trailGrad = ctx.createLinearGradient(x, y - trailLen, x, y);
-      trailGrad.addColorStop(0, 'rgba(220, 235, 255, 0)');
-      trailGrad.addColorStop(1, `rgba(225, 240, 255, ${(baseAlpha * 0.32).toFixed(3)})`);
-      ctx.strokeStyle = trailGrad;
-      ctx.lineWidth = Math.max(1, rx * 0.72);
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(x, y - trailLen);
-      ctx.lineTo(x, y - ry * 0.4);
-      ctx.stroke();
-    }
-
-    // Dark lower refraction rim of water droplet on glass
-    ctx.fillStyle = `rgba(8, 12, 20, ${(baseAlpha * 0.52).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.ellipse(x, y + ry * 0.16, rx * 1.04, ry * 1.04, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Translucent glass body
-    const bodyGrad = ctx.createRadialGradient(
-      x - rx * 0.25,
-      y - ry * 0.28,
-      rx * 0.1,
-      x,
-      y,
-      Math.max(rx, ry)
-    );
-    bodyGrad.addColorStop(0, `rgba(255, 255, 255, ${(baseAlpha * 0.78).toFixed(3)})`);
-    bodyGrad.addColorStop(0.55, `rgba(205, 226, 248, ${(baseAlpha * 0.28).toFixed(3)})`);
-    bodyGrad.addColorStop(1, `rgba(160, 195, 235, ${(baseAlpha * 0.1).toFixed(3)})`);
-
-    ctx.fillStyle = bodyGrad;
-    ctx.beginPath();
-    ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Specular highlight dot (top-left light reflection)
-    ctx.fillStyle = `rgba(255, 255, 255, ${clamp(baseAlpha * 1.35, 0, 0.95).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.ellipse(
-      x - rx * 0.28,
-      y - ry * 0.32,
-      Math.max(0.6, rx * 0.28),
-      Math.max(0.6, ry * 0.24),
-      -0.35,
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
 /**
- * Renders Layers 3, 4, and 5 (Intro Light Slash, Header + Rotating Star,
- * Fixed-Slot 2-Line Kinetic Lyrics with 3-Pass Glow, and Deterministic Raindrops on Glass)
- * onto a transparent RGBA canvas of size `width x height`.
+ * Renders Intro Light Slash, Static Header + Rotating Star, and Multi-Lane Fixed-Slot
+ * 2-Line Kinetic Lyrics with Luminous Auto-Glow onto a transparent RGBA canvas.
+ * (Raindrop effect completely removed.)
  */
 export function renderOverlayFrame(
   ctx: OverlayCanvasContext,
@@ -918,10 +798,10 @@ export function renderOverlayFrame(
 
   const envelope = computeTimelineEnvelope(timeSec, config);
 
-  // Layer 3a: Intro Light Slash (just before blur activates)
+  // Intro Light Slash (just before blur activates)
   drawLightSlash(ctx, width, height, scale1080, timeSec, config);
 
-  // Layer 3b: Static Header + Artist + Rotating 5-point Star
+  // Static Header + Artist + Rotating 5-point Star
   drawHeaderAndStar(
     ctx,
     width,
@@ -933,7 +813,7 @@ export function renderOverlayFrame(
     fontFamily
   );
 
-  // Layer 4: Fixed-Slot 2-Line Kinetic Lyrics with 3-Pass Glow
+  // Multi-Lane Fixed-Slot Kinetic Lyrics (Lane 0 drawn ON TOP of lower lanes) + Luminous Auto-Glow
   drawKineticLyrics(
     ctx,
     width,
@@ -945,18 +825,6 @@ export function renderOverlayFrame(
     fontFamily
   );
 
-  // Layer 5: Raindrops on Glass Overlay (sits above BOTH background and lyrics!)
-  const rainAlpha =
-    config.atmosphere.outroMode === 'unblur-then-fade' ? envelope.overlayOutroFactor : 1;
-  if (rainAlpha > 0.01) {
-    ctx.save();
-    ctx.globalAlpha = rainAlpha;
-    drawRaindropsOnGlass(ctx, width, height, scale1080, timeSec, config);
-    ctx.restore();
-  }
-
-  // Optional black fade overlay (enabled in Browser Canvas Preview; in 4K FFmpeg pipeline,
-  // FFmpeg applies fade=t=out at the end of the composite filtergraph)
   if (options?.applyBlackFadeInCanvas && envelope.blackFadeAlpha > 0.001) {
     ctx.save();
     ctx.fillStyle = `rgba(0, 0, 0, ${envelope.blackFadeAlpha.toFixed(4)})`;

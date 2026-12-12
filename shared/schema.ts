@@ -2,6 +2,7 @@ export type AspectRatioPreset = '780:576' | '4:3' | '16:9' | '9:16' | '1:1' | 'c
 export type LyricColorMode = 'white-all' | 'white-accent' | 'accent-all' | 'white-to-accent';
 export type EntryDirection = 'left' | 'right' | 'top' | 'bottom' | 'none';
 export type RevealMode = 'word-by-word' | 'line-by-line';
+export type LyricGlowMode = 'auto' | 'custom';
 
 export interface LyricWord {
   text: string;
@@ -25,11 +26,21 @@ export interface LyricSegment {
   id: string;
   startTime: number;
   endTime: number;
+  /**
+   * Explicit timeline depth lane (0 = topmost lane on timeline = drawn ON TOP of higher numbers).
+   */
+  laneIndex: number;
+  /**
+   * Optional vertical center position (0..1) on canvas; defaults to 0.78 when omitted/null.
+   */
+  yNormalized?: number | null;
   colorMode: LyricColorMode;
   accentColor: string;              // mặc định '#D93838'
   colorTransitionProgress: number;  // 0..1 cho white-to-accent
   colorTransitionDuration: number;  // giây
-  glowIntensity: number;            // 0..1
+  glowIntensity: number;            // 0..1 (Auto-Glow ON by default, e.g. 0.78)
+  glowMode?: LyricGlowMode;         // mặc định 'auto'
+  customGlowColor?: string;         // dùng khi glowMode === 'custom'
   fontScale: number;
   lines: Array<LyricLine>;
 }
@@ -45,6 +56,10 @@ export interface ProjectConfig {
   version: '1.0.0';
   projectName: string;
   templateId: 'spotify-rain' | string;
+  /**
+   * Persistent count of lyric depth lanes on the timeline (never auto-collapsed on delete).
+   */
+  lyricLaneCount?: number;
   bgm: {
     fileName: string;
     duration: number;
@@ -96,8 +111,6 @@ export interface ProjectConfig {
     yNormalized: number | null;
   };
   atmosphere: {
-    rainEnabled: boolean;
-    rainIntensity: number;
     lightSlashEnabled: boolean;
     lightSlashTime: number;
     lightSlashDuration: number;
@@ -126,7 +139,7 @@ export const ACCENT_COLOR_PRESETS: AccentColorPreset[] = [
   { id: 'crimson', label: 'Đỏ thẫm', mood: 'Sâu lắng · Mặc định', hex: '#D93838' },
   { id: 'coral', label: 'Đỏ san hô', mood: 'Da diết · Nồng nàn', hex: '#E04646' },
   { id: 'sunlight', label: 'Vàng nắng', mood: 'Hoài niệm · Ấm áp', hex: '#F2B705' },
-  { id: 'clear-blue', label: 'Xanh lam trong', mood: 'Mưa đêm · Cô đơn', hex: '#3B82F6' },
+  { id: 'clear-blue', label: 'Xanh lam trong', mood: 'Đêm khuya · Cô đơn', hex: '#3B82F6' },
   { id: 'warm-amber', label: 'Cam ấm', mood: 'Chiều tà · Lãng đãng', hex: '#EA7C24' },
   { id: 'soft-violet', label: 'Tím dịu', mood: 'Mộng mơ · Lofi', hex: '#A855F7' },
 ];
@@ -142,9 +155,10 @@ export interface VibeTemplateMeta {
 export const VIBE_TEMPLATES: VibeTemplateMeta[] = [
   {
     id: 'spotify-rain',
-    name: 'Spotify Rainy Lyrics',
+    name: 'Spotify Luminous Lyrics',
     badge: '4K · 60-120fps',
-    description: 'Cuộn danh sách Spotify tối, khoét thanh nhạc 6.58:1, nền mờ Gaussian, lời 2 dòng Fixed-Slot & mưa trên kính.',
+    description:
+      'Cuộn danh sách Spotify tối, khoét thanh nhạc 6.58:1, nền mờ Gaussian, lời 2 dòng Fixed-Slot & Luminous Auto-Glow.',
     available: true,
   },
   {
@@ -169,6 +183,9 @@ export const ASPECT_RATIO_OPTIONS: Array<{
   { preset: '1:1', label: '1:1', ratio: 1, hint: 'Vuông' },
   { preset: 'custom', label: 'Tùy chỉnh', ratio: 780 / 576, hint: 'Tự do W:H' },
 ];
+
+export const TIMELINE_DEFAULT_MIN_DURATION = 18;
+export const TIMELINE_HEADROOM_SECONDS = 30;
 
 export function getAspectRatioValue(render: ProjectConfig['render']): number {
   switch (render.aspectRatioPreset) {
@@ -240,6 +257,55 @@ export function getEffectiveVideoDuration(video: ProjectConfig['video01']): numb
   return raw / spd;
 }
 
+/**
+ * Returns the furthest end timestamp of any object currently placed on the timeline.
+ */
+export function getLongestTimelineObjectEnd(config: ProjectConfig): number {
+  const bgmEnd = getEffectiveBgmDuration(config.bgm);
+  const v1End = getEffectiveVideoDuration(config.video01);
+  const maxLyricEnd = (config.lyrics || []).reduce(
+    (maxVal, seg) => Math.max(maxVal, Number.isFinite(seg.endTime) ? seg.endTime : 0),
+    0
+  );
+  const barMinEnd = (config.activeBar.activateAt || 0) + 1;
+  return Math.max(bgmEnd, v1End, maxLyricEnd, barMinEnd);
+}
+
+/**
+ * Active program duration for playback wrap-around and 4K video export
+ * (extends automatically if lyrics or video clips go beyond BGM trim).
+ */
+export function getProgramDuration(config: ProjectConfig): number {
+  const bgmEnd = getEffectiveBgmDuration(config.bgm);
+  const maxLyricEnd = (config.lyrics || []).reduce(
+    (maxVal, seg) => Math.max(maxVal, Number.isFinite(seg.endTime) ? seg.endTime : 0),
+    0
+  );
+  return Math.max(bgmEnd, maxLyricEnd, 1);
+}
+
+/**
+ * Dynamic Timeline Duration Limit (+30s Headroom):
+ * timelineLimit = Math.max(longestObjectEndTime, longestImportedMediaDuration, defaultMinDuration) + 30
+ */
+export function computeTimelineLimit(
+  config: ProjectConfig,
+  defaultMinDuration = TIMELINE_DEFAULT_MIN_DURATION
+): number {
+  const longestObjectEndTime = getLongestTimelineObjectEnd(config);
+  const longestImportedMediaDuration = Math.max(
+    config.bgm.duration || 0,
+    getEffectiveBgmDuration(config.bgm),
+    config.video01.duration || 0,
+    getEffectiveVideoDuration(config.video01),
+    config.video02.duration || 0
+  );
+  return (
+    Math.max(longestObjectEndTime, longestImportedMediaDuration, defaultMinDuration) +
+    TIMELINE_HEADROOM_SECONDS
+  );
+}
+
 export function computeCenteredCropForRatio(
   sourceWidth: number,
   sourceHeight: number,
@@ -301,14 +367,52 @@ export function createDefaultLyricLine(
   };
 }
 
-export function createDefaultProjectConfig(): ProjectConfig {
+/**
+ * Normalizes any loaded or legacy ProjectConfig (stripping legacy rain fields,
+ * ensuring explicit laneIndex, persistent lyricLaneCount, and Auto-Glow defaults).
+ */
+export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
+  const lyrics: LyricSegment[] = (raw.lyrics || []).map((seg) => ({
+    ...seg,
+    laneIndex:
+      typeof seg.laneIndex === 'number' && Number.isFinite(seg.laneIndex) && seg.laneIndex >= 0
+        ? Math.floor(seg.laneIndex)
+        : 0,
+    glowIntensity:
+      typeof seg.glowIntensity === 'number' && Number.isFinite(seg.glowIntensity)
+        ? seg.glowIntensity
+        : 0.78,
+    glowMode: seg.glowMode === 'custom' ? 'custom' : 'auto',
+    customGlowColor: seg.customGlowColor || seg.accentColor || '#D93838',
+  }));
+
+  const maxLane = lyrics.reduce((m, s) => Math.max(m, s.laneIndex), 0);
+  const lyricLaneCount = Math.max(raw.lyricLaneCount ?? 1, maxLane + 1, 1);
+
+  return {
+    ...raw,
+    lyricLaneCount,
+    atmosphere: {
+      lightSlashEnabled: Boolean(raw.atmosphere?.lightSlashEnabled ?? true),
+      lightSlashTime: Number(raw.atmosphere?.lightSlashTime ?? 2.95),
+      lightSlashDuration: Number(raw.atmosphere?.lightSlashDuration ?? 0.55),
+      outroMode:
+        raw.atmosphere?.outroMode === 'fade-to-black' ? 'fade-to-black' : 'unblur-then-fade',
+      outroDuration: Number(raw.atmosphere?.outroDuration ?? 1.2),
+    },
+    lyrics,
+  };
+}
+
+export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - Vibe Cut'): ProjectConfig {
   const defaultRatio = 780 / 576;
   const defaultCrop = computeCenteredCropForRatio(1080, 1920, defaultRatio);
 
   return {
     version: '1.0.0',
-    projectName: 'Cơn Mưa Ngang Qua - Vibe Cut',
+    projectName,
     templateId: 'spotify-rain',
+    lyricLaneCount: 2,
     bgm: {
       fileName: 'bgm.mp3',
       duration: 18,
@@ -360,8 +464,6 @@ export function createDefaultProjectConfig(): ProjectConfig {
       yNormalized: null,
     },
     atmosphere: {
-      rainEnabled: true,
-      rainIntensity: 0.65,
       lightSlashEnabled: true,
       lightSlashTime: 2.95,
       lightSlashDuration: 0.55,
@@ -373,11 +475,13 @@ export function createDefaultProjectConfig(): ProjectConfig {
         id: 'seg-1',
         startTime: 3.8,
         endTime: 8.2,
+        laneIndex: 0,
         colorMode: 'white-accent',
         accentColor: '#D93838',
         colorTransitionProgress: 0.65,
         colorTransitionDuration: 0.45,
-        glowIntensity: 0.68,
+        glowIntensity: 0.78,
+        glowMode: 'auto',
         fontScale: 1,
         lines: [
           createDefaultLyricLine(
@@ -400,11 +504,13 @@ export function createDefaultProjectConfig(): ProjectConfig {
         id: 'seg-2',
         startTime: 8.4,
         endTime: 13.0,
+        laneIndex: 0,
         colorMode: 'white-to-accent',
         accentColor: '#D93838',
         colorTransitionProgress: 0.6,
         colorTransitionDuration: 0.5,
-        glowIntensity: 0.75,
+        glowIntensity: 0.82,
+        glowMode: 'auto',
         fontScale: 1,
         lines: [
           createDefaultLyricLine(
@@ -427,11 +533,13 @@ export function createDefaultProjectConfig(): ProjectConfig {
         id: 'seg-3',
         startTime: 13.2,
         endTime: 16.6,
+        laneIndex: 0,
         colorMode: 'accent-all',
         accentColor: '#E04646',
         colorTransitionProgress: 0.5,
         colorTransitionDuration: 0.4,
-        glowIntensity: 0.8,
+        glowIntensity: 0.85,
+        glowMode: 'auto',
         fontScale: 1,
         lines: [
           createDefaultLyricLine(

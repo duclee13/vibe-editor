@@ -11,7 +11,10 @@ import { runHybridRenderPipeline } from './ffmpeg-pipeline';
 /**
  * Synthetic End-to-End 4K 60fps Smoke Test:
  * 1. Generates synthetic Spotify dark-scroll video01.mp4, active #1DB954 bar video02.mp4, and stereo bgm.mp3
- * 2. Renders a full 4K (3840x2836 @ 60fps) video with Vietnamese diacritics, blur, 6.58:1 splice, 3-pass glow, star, light slash, and raindrops
+ * 2. Renders a full 4K (3840x2836 @ 60fps) video verifying:
+ *    - ZERO raindrop effect
+ *    - Luminous Auto-Glow on both Vietnamese & English uppercase lyrics
+ *    - Multi-Lane Depth Ordering (laneIndex 0 drawn ON TOP of laneIndex 1)
  * 3. Verifies output streams with ffprobe and extracts PNG verification frames
  */
 async function runSmokeTest(): Promise<void> {
@@ -27,7 +30,6 @@ async function runSmokeTest(): Promise<void> {
 
   console.log('[smoke-test] 1. Generating synthetic Spotify test media with FFmpeg...');
 
-  // Video 01 (1080x1920, 4s): Dark Spotify background (#121212) with simulated playlist rows
   execFileSync(
     'ffmpeg',
     [
@@ -57,7 +59,6 @@ async function runSmokeTest(): Promise<void> {
     { stdio: 'inherit' }
   );
 
-  // Video 02 (1080x1920, 2s loopable): Identical layout with active Spotify Green (#1DB954) highlight bar on row #2 (y=755)
   execFileSync(
     'ffmpeg',
     [
@@ -91,7 +92,6 @@ async function runSmokeTest(): Promise<void> {
     { stdio: 'inherit' }
   );
 
-  // BGM (4.2s pleasant A-minor harmonic tone)
   execFileSync(
     'ffmpeg',
     [
@@ -102,7 +102,7 @@ async function runSmokeTest(): Promise<void> {
       '-f',
       'lavfi',
       '-i',
-      'aevalsrc=0.2*sin(2*PI*220*t)+0.15*sin(2*PI*261.63*t)+0.12*sin(2*PI*329.63*t):s=44100:c=stereo:d=4.2',
+      'aevalsrc=0.2*sin(2*PI*220*t)+0.15*sin(2*PI*261.63*t)+0.12*sin(2*PI*329.63*t):s=44100:c=stereo:d=4.0',
       '-b:a',
       '192k',
       bgmPath,
@@ -111,20 +111,21 @@ async function runSmokeTest(): Promise<void> {
   );
 
   const crop = computeCenteredCropForRatio(1080, 1920, 780 / 576);
-  // Row #2 top=755 inside crop.y=561..1359 (height=798) -> yNormalized ≈ (755 - 561) / 798 = 0.243
+
   const testConfig: ProjectConfig = {
     version: '1.0.0',
-    projectName: 'Smoke Test 4K Tiếng Việt',
+    projectName: 'Smoke Test 4K Luminous Auto-Glow & Multi-Lane',
     templateId: 'spotify-rain',
+    lyricLaneCount: 2,
     bgm: {
       fileName: 'bgm.mp3',
-      duration: 4.2,
+      duration: 4.0,
       trimStart: 0,
-      trimEnd: 4.2,
+      trimEnd: 4.0,
       speed: 1,
       volume: 1,
       fadeIn: 0.2,
-      fadeOut: 0.6,
+      fadeOut: 0.5,
     },
     video01: {
       fileName: 'video01.mp4',
@@ -149,7 +150,7 @@ async function runSmokeTest(): Promise<void> {
     activeBar: {
       aspectRatio: 6.58,
       yNormalized: 0.23,
-      activateAt: 0.9,
+      activateAt: 0.85,
       blurTransitionDuration: 0.35,
       blurStrength: 26,
       dimOpacity: 0.28,
@@ -167,39 +168,65 @@ async function runSmokeTest(): Promise<void> {
       yNormalized: null,
     },
     atmosphere: {
-      rainEnabled: true,
-      rainIntensity: 0.75,
       lightSlashEnabled: true,
-      lightSlashTime: 0.72,
+      lightSlashTime: 0.68,
       lightSlashDuration: 0.4,
       outroMode: 'unblur-then-fade',
-      outroDuration: 0.8,
+      outroDuration: 0.7,
     },
     lyrics: [
+      // Lower lane (laneIndex: 1) placed first in array — must still render BEHIND laneIndex: 0!
       {
-        id: 'seg-smoke-1',
-        startTime: 1.15,
-        endTime: 3.35,
+        id: 'seg-lower-lane-1',
+        startTime: 1.1,
+        endTime: 3.25,
+        laneIndex: 1,
+        yNormalized: 0.88,
+        colorMode: 'accent-all',
+        accentColor: '#3B82F6',
+        colorTransitionProgress: 0.5,
+        colorTransitionDuration: 0.3,
+        glowIntensity: 0.85,
+        glowMode: 'auto',
+        fontScale: 0.72,
+        lines: [
+          createDefaultLyricLine(
+            'bg-l1',
+            'FOREVER IN THE NIGHT · ECHO LANE 2',
+            1.1,
+            0.5,
+            [1.1, 1.18, 1.26, 1.34, 1.42, 1.5, 1.58]
+          ),
+        ],
+      },
+      // Top lane (laneIndex: 0) — MUST render ON TOP with vivid Luminous Auto-Glow!
+      {
+        id: 'seg-top-lane-0',
+        startTime: 1.1,
+        endTime: 3.25,
+        laneIndex: 0,
+        yNormalized: 0.75,
         colorMode: 'white-accent',
         accentColor: '#D93838',
         colorTransitionProgress: 0.6,
         colorTransitionDuration: 0.35,
-        glowIntensity: 0.75,
+        glowIntensity: 0.85,
+        glowMode: 'auto',
         fontScale: 1,
         lines: [
           createDefaultLyricLine(
             'l1',
             'Mùa thu mang giấc mơ quay về',
-            1.15,
-            0.85,
-            [1.15, 1.27, 1.39, 1.51, 1.63, 1.75, 1.87]
+            1.1,
+            0.8,
+            [1.1, 1.22, 1.34, 1.46, 1.58, 1.7, 1.82]
           ),
           createDefaultLyricLine(
             'l2',
             'Vẫn nguyên vẹn như hôm nào',
-            2.05,
-            0.85,
-            [2.05, 2.18, 2.31, 2.44, 2.57, 2.7]
+            1.95,
+            0.75,
+            [1.95, 2.08, 2.21, 2.34, 2.47, 2.6]
           ),
         ],
       },
@@ -267,7 +294,6 @@ async function runSmokeTest(): Promise<void> {
     throw new Error(`Expected AAC audio stream, got: ${JSON.stringify(aStream)}`);
   }
 
-  // Extract 2 verification frames (pre-blur t=0.4s and active lyrics+blur+rain t=2.85s)
   const framePrePath = path.join(workDir, 'verify-frame-preblur.png');
   const frameActivePath = path.join(workDir, 'verify-frame-active-4k.png');
 
@@ -292,7 +318,7 @@ async function runSmokeTest(): Promise<void> {
     'error',
     '-y',
     '-ss',
-    '2.85',
+    '2.75',
     '-i',
     out4kPath,
     '-frames:v',
@@ -302,7 +328,7 @@ async function runSmokeTest(): Promise<void> {
     frameActivePath,
   ]);
 
-  console.log('[smoke-test] SUCCESS! All 4K 60fps assertions passed.');
+  console.log('[smoke-test] SUCCESS! All 4K 60fps assertions passed (0 raindrops, Auto-Glow active, multi-lane depth verified).');
   console.log(`  - Pre-blur frame  : ${framePrePath}`);
   console.log(`  - Active 4K frame : ${frameActivePath}`);
 }

@@ -1,5 +1,8 @@
+import { ProjectConfig } from '../../../shared/schema';
+
 export type WorkflowStep = 1 | 2 | 3 | 4;
 export type LeftPanelTab = 'media' | 'lyrics' | 'effects';
+export type MobileActivePane = 'timeline' | 'left' | 'inspector';
 
 export type SelectedTimelineItem =
   | { kind: 'lyric'; segmentId: string }
@@ -12,4 +15,48 @@ export interface LoadedMediaStatus {
   video01Loaded: boolean;
   video02Loaded: boolean;
   isSyntheticDemo: boolean;
+}
+
+export interface TrackVisibilityState {
+  video02: boolean;
+  video01: boolean;
+  bgm: boolean;
+}
+
+export interface SavedProjectRecord {
+  id: string;
+  updatedAt: number;
+  config: ProjectConfig;
+}
+
+export type ExportJobPhase =
+  | 'creating-release'
+  | 'awaiting-assets'
+  | 'dispatching'
+  | 'queued'
+  | 'in_progress'
+  | 'completed'
+  | 'failed';
+
+export interface BackgroundExportJob {
+  id: string;
+  jobTag: string;
+  projectId: string;
+  projectName: string;
+  resolution: '4k' | '1440p' | '1080p';
+  fps: 60 | 120 | 30;
+  uploadMethod: 'release-drop' | 'direct-urls';
+  phase: ExportJobPhase;
+  stepDetail: string;
+  createdAt: number;
+  releaseHtmlUrl?: string;
+  editReleaseUrl?: string;
+  runHtmlUrl?: string;
+  renderedMp4Url?: string;
+  releaseAssets?: Array<{
+    name: string;
+    sizeMb: number;
+    downloadUrl: string;
+  }>;
+  error?: string;
 }

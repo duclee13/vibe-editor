@@ -7,6 +7,8 @@ import {
   getEffectiveBgmDuration,
   getEffectiveVideoDuration,
   getOutputDimensions,
+  getProgramDuration,
+  normalizeProjectConfig,
   roundEven,
 } from '../../shared/schema';
 import {
@@ -156,7 +158,8 @@ export interface RenderPipelineResult {
 export async function runHybridRenderPipeline(
   options: RenderPipelineOptions
 ): Promise<RenderPipelineResult> {
-  const { config, video01Path, video02Path, bgmPath, outputPath, fontsDir } = options;
+  const { video01Path, video02Path, bgmPath, outputPath, fontsDir } = options;
+  const config = normalizeProjectConfig(options.config);
 
   for (const [label, p] of [
     ['video01', video01Path],
@@ -184,27 +187,32 @@ export async function runHybridRenderPipeline(
       ? Math.min(config.bgm.trimEnd, bgmProbeDur)
       : bgmProbeDur;
   const bgmSpeed = clamp(config.bgm.speed || 1, 0.25, 4.0);
-  const computedTotalDur = getEffectiveBgmDuration({
+  const clampedBgmEnd = Math.max(bgmTrimStart + 0.1, bgmTrimEndRaw);
+  const bgmEffDur = getEffectiveBgmDuration({
     ...config.bgm,
     trimStart: bgmTrimStart,
-    trimEnd: Math.max(bgmTrimStart + 0.1, bgmTrimEndRaw),
+    trimEnd: clampedBgmEnd,
     speed: bgmSpeed,
   });
+
+  const baseConfig: ProjectConfig = {
+    ...config,
+    bgm: {
+      ...config.bgm,
+      trimStart: bgmTrimStart,
+      trimEnd: clampedBgmEnd,
+      speed: bgmSpeed,
+    },
+  };
+
+  const computedTotalDur = getProgramDuration(baseConfig);
 
   const totalDur =
     options.maxDurationOverride && options.maxDurationOverride > 0
       ? Math.min(computedTotalDur, options.maxDurationOverride)
       : computedTotalDur;
 
-  const effectiveConfig: ProjectConfig = {
-    ...config,
-    bgm: {
-      ...config.bgm,
-      trimStart: bgmTrimStart,
-      trimEnd: bgmTrimStart + totalDur * bgmSpeed,
-      speed: bgmSpeed,
-    },
-  };
+  const effectiveConfig: ProjectConfig = baseConfig;
 
   const envelope = computeTimelineEnvelope(totalDur * 0.5, effectiveConfig);
   const activateAt = clamp(config.activeBar.activateAt || 0, 0, totalDur);
@@ -274,23 +282,28 @@ export async function runHybridRenderPipeline(
       ? `,fade=t=out:st=${envelope.blackFadeStart.toFixed(4)}:d=${envelope.blackFadeDuration.toFixed(4)}:color=black`
       : '';
 
-  // Audio chain filters
+  // Audio chain filters (supports dynamic timeline extending past BGM via apad)
+  const bgmActiveDur = Math.min(totalDur, bgmEffDur);
   const bgmVolume = clamp(config.bgm.volume ?? 1, 0, 3);
   const audioFilters: string[] = [
-    `atrim=start=${bgmTrimStart.toFixed(4)}:end=${(bgmTrimStart + totalDur * bgmSpeed).toFixed(4)}`,
+    `atrim=start=${bgmTrimStart.toFixed(4)}:end=${clampedBgmEnd.toFixed(4)}`,
     'asetpts=PTS-STARTPTS',
     buildAtempoChain(bgmSpeed),
     `volume=${bgmVolume.toFixed(4)}`,
   ];
   if ((config.bgm.fadeIn || 0) > 0.01) {
-    const fi = Math.min(totalDur, config.bgm.fadeIn);
+    const fi = Math.min(bgmActiveDur, config.bgm.fadeIn);
     audioFilters.push(`afade=t=in:st=0:d=${fi.toFixed(4)}`);
   }
   if ((config.bgm.fadeOut || 0) > 0.01) {
-    const fo = Math.min(totalDur, config.bgm.fadeOut);
-    const foStart = Math.max(0, totalDur - fo);
+    const fo = Math.min(bgmActiveDur, config.bgm.fadeOut);
+    const foStart = Math.max(0, bgmActiveDur - fo);
     audioFilters.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${fo.toFixed(4)}`);
   }
+  if (totalDur > bgmEffDur + 0.02) {
+    audioFilters.push(`apad=whole_dur=${totalDur.toFixed(4)}`);
+  }
+  audioFilters.push(`atrim=0:${totalDur.toFixed(4)}`, 'asetpts=PTS-STARTPTS');
 
   // Single-pass complex filtergraph
   const filterComplex = [

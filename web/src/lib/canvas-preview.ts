@@ -21,7 +21,7 @@ export interface PreviewMediaSources {
 let resolvedMontserrat: string | null = null;
 let resolvedInter: string | null = null;
 
-function getCanvasMontserratFamily(): string {
+export function getCanvasMontserratFamily(): string {
   if (resolvedMontserrat) return resolvedMontserrat;
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     const val = getComputedStyle(document.documentElement)
@@ -59,10 +59,6 @@ const DEMO_SPOTIFY_TRACKS = [
   { title: 'Chắc Ai Đó Sẽ Về', artist: 'Sơn Tùng M-TP', dur: '4:22', color: '#323643' },
 ];
 
-/**
- * Draws a realistic dark-mode Spotify playlist simulation whenever the user hasn't uploaded
- * their own Video 01 / Video 02 yet, so all 4 CapCut steps work visually out-of-the-box.
- */
 function drawSyntheticSpotifyFrame(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -81,7 +77,6 @@ function drawSyntheticSpotifyFrame(
   const barRect = computeActiveBarRect(width, height, config.activeBar);
   const rowHeight = barRect.height;
 
-  // Before activateAt, scroll smoothly and decelerate to rest right at barRect.y for row #2
   let scrollShift = 0;
   if (!isActiveVariant) {
     const act = Math.max(0.3, config.activeBar.activateAt);
@@ -94,6 +89,7 @@ function drawSyntheticSpotifyFrame(
   const targetRowIndex = 2;
   const row2Top = barRect.y + offsetYPx;
   const listOriginY = row2Top - targetRowIndex * rowHeight + scrollShift;
+  const interFamily = getCanvasInterFamily();
 
   for (let i = -1; i < DEMO_SPOTIFY_TRACKS.length; i++) {
     const track = DEMO_SPOTIFY_TRACKS[(i + DEMO_SPOTIFY_TRACKS.length) % DEMO_SPOTIFY_TRACKS.length];
@@ -108,7 +104,6 @@ function drawSyntheticSpotifyFrame(
       ctx.fillRect(offsetXPx, ry, width, rowHeight);
     }
 
-    // Album cover square
     const thumbSize = rowHeight * 0.68;
     const thumbY = ry + (rowHeight - thumbSize) / 2;
     ctx.fillStyle = track.color;
@@ -116,18 +111,15 @@ function drawSyntheticSpotifyFrame(
     ctx.roundRect(padX, thumbY, thumbSize, thumbSize, 7 * scale);
     ctx.fill();
 
-    // Subtle inner album highlight
     ctx.fillStyle = isPlayingRow ? 'rgba(29, 185, 84, 0.25)' : 'rgba(255, 255, 255, 0.08)';
     ctx.beginPath();
     ctx.arc(padX + thumbSize * 0.5, thumbY + thumbSize * 0.5, thumbSize * 0.24, 0, Math.PI * 2);
     ctx.fill();
 
-    // Song title & artist
     const textX = padX + thumbSize + 24 * scale;
     const titlePx = Math.max(10, Math.round(rowHeight * 0.24));
     const subPx = Math.max(8, Math.round(rowHeight * 0.18));
 
-    const interFamily = getCanvasInterFamily();
     ctx.font = `700 ${titlePx}px ${interFamily}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
@@ -146,7 +138,6 @@ function drawSyntheticSpotifyFrame(
         : track.artist;
     ctx.fillText(displayArtist, textX, ry + rowHeight * 0.68);
 
-    // Right side: animated 3-bar Spotify Equalizer if active row, otherwise ··· menu
     const rightX = width - 64 * scale + offsetXPx;
     if (isPlayingRow) {
       const barW = Math.max(2, 4.5 * scale);
@@ -157,10 +148,7 @@ function drawSyntheticSpotifyFrame(
       for (let b = 0; b < 3; b++) {
         const wave =
           0.32 +
-          0.68 *
-            Math.abs(
-              Math.sin(timeSec * (6.2 + b * 1.85) + b * 1.35)
-            );
+          0.68 * Math.abs(Math.sin(timeSec * (6.2 + b * 1.85) + b * 1.35));
         const bh = Math.max(3 * scale, maxBarH * wave);
         const bx = rightX - (3 - b) * (barW + gap);
         ctx.fillRect(bx, baseBottom - bh, barW, bh);
@@ -256,7 +244,6 @@ export function drawVideo02Cropped(
   }
 }
 
-// Reusable offscreen buffer for sharp/blurred compositing without per-frame allocation churn
 let offscreenBase: HTMLCanvasElement | null = null;
 let offscreenBlur: HTMLCanvasElement | null = null;
 
@@ -278,7 +265,54 @@ function getOffscreenPair(width: number, height: number): {
 }
 
 /**
- * Renders the complete 5-Layer live preview frame onto the browser canvas.
+ * Step 1 Clean Media Mode: Renders Video 01 (+ blur preview after activateAt)
+ * WITHOUT distracting lyric or crop guide clutter so user focuses on BGM & Video 01 framing.
+ */
+export function renderStep1CleanMediaPreview(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeSec: number,
+  config: ProjectConfig,
+  media: PreviewMediaSources
+): void {
+  const scale1080 = width / 1080;
+  const envelope = computeTimelineEnvelope(timeSec, config);
+  const { baseCanvas, blurCanvas } = getOffscreenPair(width, height);
+  const baseCtx = baseCanvas.getContext('2d');
+  const blurCtx = blurCanvas.getContext('2d');
+  if (!baseCtx || !blurCtx) return;
+
+  baseCtx.clearRect(0, 0, width, height);
+  drawVideo01Cropped(baseCtx, width, height, timeSec, config, media);
+
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(baseCanvas, 0, 0);
+
+  if (envelope.activeLayerAlpha > 0.002) {
+    const blurPx = Math.max(1, (config.activeBar.blurStrength || 26) * scale1080 * 0.72);
+    blurCtx.clearRect(0, 0, width, height);
+    blurCtx.save();
+    blurCtx.filter = `blur(${blurPx.toFixed(1)}px)`;
+    const pad = Math.ceil(blurPx * 1.6);
+    blurCtx.drawImage(baseCanvas, -pad, -pad, width + pad * 2, height + pad * 2);
+    blurCtx.restore();
+
+    const dim = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
+    if (dim > 0.005) {
+      blurCtx.fillStyle = `rgba(0, 0, 0, ${dim.toFixed(3)})`;
+      blurCtx.fillRect(0, 0, width, height);
+    }
+
+    ctx.save();
+    ctx.globalAlpha = envelope.activeLayerAlpha;
+    ctx.drawImage(blurCanvas, 0, 0);
+    ctx.restore();
+  }
+}
+
+/**
+ * Renders the complete live preview frame (100% mathematically identical to 4K Skia renderer).
  */
 export function renderLiveCompositePreview(
   ctx: CanvasRenderingContext2D,
@@ -291,7 +325,6 @@ export function renderLiveCompositePreview(
   const scale1080 = width / 1080;
   const envelope = computeTimelineEnvelope(timeSec, config);
 
-  // Layer 1: Base Video 01 (cropped to output aspect ratio)
   const { baseCanvas, blurCanvas } = getOffscreenPair(width, height);
   const baseCtx = baseCanvas.getContext('2d');
   const blurCtx = blurCanvas.getContext('2d');
@@ -303,13 +336,11 @@ export function renderLiveCompositePreview(
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(baseCanvas, 0, 0);
 
-  // Layer 2: Selective Gaussian Blur + Dimming + Video 02 6.58:1 Active Bar
   if (envelope.activeLayerAlpha > 0.002) {
     const blurPx = Math.max(1, (config.activeBar.blurStrength || 26) * scale1080 * 0.72);
     blurCtx.clearRect(0, 0, width, height);
     blurCtx.save();
     blurCtx.filter = `blur(${blurPx.toFixed(1)}px)`;
-    // Slight overscan prevents dark/transparent halo at canvas borders during blur
     const pad = Math.ceil(blurPx * 1.6);
     blurCtx.drawImage(baseCanvas, -pad, -pad, width + pad * 2, height + pad * 2);
     blurCtx.restore();
@@ -324,7 +355,6 @@ export function renderLiveCompositePreview(
     ctx.globalAlpha = envelope.activeLayerAlpha;
     ctx.drawImage(blurCanvas, 0, 0);
 
-    // Cut crisp 6.58:1 active bar window and splice Video 02 inside it
     const barRect = computeActiveBarRect(width, height, config.activeBar);
     const offsetXPx = (config.activeBar.video2OffsetX || 0) * scale1080;
     const offsetYPx = (config.activeBar.video2OffsetY || 0) * scale1080;
@@ -336,7 +366,6 @@ export function renderLiveCompositePreview(
     ctx.restore();
   }
 
-  // Layers 3, 4, 5 + Outro fade-to-black via shared mathematical engine
   renderOverlayFrame(ctx as unknown as OverlayCanvasContext, width, height, timeSec, config, {
     fontFamily: getCanvasMontserratFamily(),
     clearCanvas: false,
@@ -345,8 +374,8 @@ export function renderLiveCompositePreview(
 }
 
 /**
- * Step 2 Special Mode: Renders sharp Video 01 covered with rgba(0,0,0,0.62) dark mask
- * EXCEPT for the bright 6.58:1 full-width window at activeBar.yNormalized.
+ * Step 2 Frame & Theme Mode: Renders Video 01 with rgba(0,0,0,0.62) dark mask,
+ * crisp 6.58:1 bright strip, safe-frame guides, and live Header + Rotating Star preview!
  */
 export function renderStep2LocatorPreview(
   ctx: CanvasRenderingContext2D,
@@ -371,7 +400,16 @@ export function renderStep2LocatorPreview(
     ctx.fillRect(0, bottomY, width, height - bottomY);
   }
 
-  // Crisp cyan alignment border & center horizontal guide
+  // Safe-frame 5% margin guide
+  const safePadX = Math.round(width * 0.05);
+  const safePadY = Math.round(height * 0.05);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 6]);
+  ctx.strokeRect(safePadX, safePadY, width - safePadX * 2, height - safePadY * 2);
+
+  // Crisp cyan 6.58:1 strip border & center guide
+  ctx.setLineDash([]);
   ctx.strokeStyle = '#00d2d3';
   ctx.lineWidth = Math.max(1.5, (width / 1080) * 2.2);
   ctx.strokeRect(1, barRect.y, width - 2, barRect.height);
@@ -384,6 +422,20 @@ export function renderStep2LocatorPreview(
   ctx.lineTo(width, barRect.y + barRect.height / 2);
   ctx.stroke();
   ctx.restore();
+
+  // Render live Header & Star preview underneath the 6.58:1 strip (without lyrics clutter)
+  renderOverlayFrame(
+    ctx as unknown as OverlayCanvasContext,
+    width,
+    height,
+    Math.max(timeSec, config.activeBar.activateAt + config.activeBar.blurTransitionDuration),
+    { ...config, lyrics: [] },
+    {
+      fontFamily: getCanvasMontserratFamily(),
+      clearCanvas: false,
+      applyBlackFadeInCanvas: false,
+    }
+  );
 }
 
 /**
@@ -420,7 +472,7 @@ export function renderStep3ComparisonFrame(
 
   if (showSeamGuide) {
     ctx.save();
-    ctx.strokeStyle = mode === 'spliced' ? 'rgba(29, 185, 84, 0.8)' : 'rgba(0, 210, 211, 0.55)';
+    ctx.strokeStyle = mode === 'spliced' ? 'rgba(29, 185, 84, 0.85)' : 'rgba(0, 210, 211, 0.55)';
     ctx.lineWidth = Math.max(1, 1.5 * scale1080);
     ctx.setLineDash([5, 4]);
     ctx.strokeRect(0.5, barRect.y + 0.5, width - 1, barRect.height - 1);

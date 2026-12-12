@@ -2,41 +2,46 @@
 
 import React from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
   ArrowRight,
+  ArrowUp,
   CheckCircle2,
   Crop,
   Crosshair,
+  Layers,
   Mic2,
   Music,
   Palette,
-  RefreshCw,
   RotateCcw,
   Sliders,
   Sparkles,
+  Star,
+  Sun,
   Video,
 } from 'lucide-react';
 import {
   ACCENT_COLOR_PRESETS,
-  ASPECT_RATIO_OPTIONS,
-  AspectRatioPreset,
   EntryDirection,
   LyricColorMode,
+  LyricGlowMode,
   LyricLine,
   LyricSegment,
   ProjectConfig,
   RevealMode,
-  computeCenteredCropForRatio,
   getAspectRatioValue,
   getEffectiveBgmDuration,
   getEffectiveVideoDuration,
   tokenizeWords,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
+import { resolveNonOverlappingLane } from '../../../shared/timeline-utils';
 import { SelectedTimelineItem, WorkflowStep } from '@/lib/studio-types';
 
 interface RightInspectorProps {
   config: ProjectConfig;
   activeStep: WorkflowStep;
+  allControlsMode: boolean;
   selectedItem: SelectedTimelineItem;
   currentTime: number;
   directCropMode: boolean;
@@ -50,6 +55,7 @@ interface RightInspectorProps {
 export default function RightInspector({
   config,
   activeStep,
+  allControlsMode,
   selectedItem,
   currentTime,
   directCropMode,
@@ -106,39 +112,76 @@ export default function RightInspector({
     }));
   };
 
+  // In All Controls Mode, follow selected timeline item dynamically
+  const effectiveMode: WorkflowStep = allControlsMode
+    ? selectedItem.kind === 'bgm' || selectedItem.kind === 'video01'
+      ? 1
+      : selectedItem.kind === 'video02'
+        ? 3
+        : 4
+    : activeStep;
+
+  const laneCount = Math.max(
+    config.lyricLaneCount ?? 1,
+    config.lyrics.reduce((m, s) => Math.max(m, (s.laneIndex ?? 0) + 1), 1)
+  );
+
   return (
     <aside
       id="studio-right-inspector"
-      className="w-80 lg:w-96 shrink-0 bg-studio-panel border-l border-studio-border flex flex-col min-h-0"
+      className="w-full xl:w-80 2xl:w-96 shrink-0 bg-studio-panel border-l border-studio-border flex flex-col min-h-0 h-full"
     >
       {/* Inspector Header */}
-      <div className="h-10 px-3 border-b border-studio-border flex items-center justify-between bg-studio-bg/50">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-          <Sliders className="w-3.5 h-3.5 text-studio-cyan" />
-          <span>
-            {activeStep === 1 && 'Inspector · Bước 1: BGM & Video 01'}
-            {activeStep === 2 && 'Inspector · Bước 2: Khung 6.58:1 & Blur'}
-            {activeStep === 3 && 'Inspector · Bước 3: Đối chiếu Video 02'}
-            {activeStep === 4 && 'Inspector · Bước 4: Lyrics & Animation'}
+      <div className="h-10 px-3 border-b border-studio-border flex items-center justify-between bg-studio-bg/60 shrink-0">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-white truncate">
+          <Sliders className="w-3.5 h-3.5 text-studio-cyan shrink-0" />
+          <span className="truncate">
+            {effectiveMode === 1 && 'Inspector · B1: Âm Lượng BGM & Video 01'}
+            {effectiveMode === 2 && 'Inspector · B2: Khung 6.58:1 & Header ★'}
+            {effectiveMode === 3 && 'Inspector · B3: Vi Chỉnh ±X/±Y Video 02'}
+            {effectiveMode === 4 && 'Inspector · B4: Lyrics & Luminous Auto-Glow'}
           </span>
         </div>
       </div>
 
-      {/* Inspector Scrollable Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-3.5">
-        {/* ================= STEP 1: BGM FIRST -> VIDEO 01 ================= */}
-        {activeStep === 1 && (
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {/* ================= B1: BGM VOLUME/TRIM & VIDEO 01 SCALE/BLUR/TRIM ================= */}
+        {effectiveMode === 1 && (
           <>
-            {/* Part 1: BGM Audio */}
+            {/* BGM Volume & Trim */}
             <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-studio-cyan">
                   <Music className="w-3.5 h-3.5" />
-                  <span>1. Chỉnh BGM Trước (Chốt Thời Lượng)</span>
+                  <span>Âm Lượng & Trim BGM</span>
                 </div>
                 <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-studio-bg text-studio-cyan">
-                  Tổng: {effectiveBgmDur.toFixed(2)}s
+                  {effectiveBgmDur.toFixed(2)}s
                 </span>
+              </div>
+
+              <div>
+                <div className="flex justify-between text-[11px] text-slate-300 mb-1">
+                  <span>Âm lượng nhạc nền</span>
+                  <span className="font-mono text-studio-cyan">
+                    {Math.round(config.bgm.volume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={config.bgm.volume}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      bgm: { ...prev.bgm, volume: Number(e.target.value) },
+                    }))
+                  }
+                  className="w-full studio-slider"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -198,54 +241,7 @@ export default function RightInspector({
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <div className="flex justify-between text-[10px] text-slate-400 mb-1">
-                    <span>Tốc độ BGM</span>
-                    <span className="font-mono text-studio-cyan">{config.bgm.speed.toFixed(2)}x</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.5}
-                    max={2.0}
-                    step={0.05}
-                    value={config.bgm.speed}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        bgm: { ...prev.bgm, speed: Number(e.target.value) },
-                      }))
-                    }
-                    className="w-full studio-slider"
-                  />
-                </div>
-                <div>
-                  <div className="flex justify-between text-[10px] text-slate-400 mb-1">
-                    <span>Âm lượng</span>
-                    <span className="font-mono text-studio-cyan">
-                      {Math.round(config.bgm.volume * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={2}
-                    step={0.05}
-                    value={config.bgm.volume}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        bgm: { ...prev.bgm, volume: Number(e.target.value) },
-                      }))
-                    }
-                    className="w-full studio-slider"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">
-                    Fade-in nhạc (s)
-                  </label>
+                  <label className="block text-[10px] text-slate-400 mb-1">Fade-in (s)</label>
                   <input
                     type="number"
                     step={0.1}
@@ -262,9 +258,7 @@ export default function RightInspector({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">
-                    Fade-out nhạc (s)
-                  </label>
+                  <label className="block text-[10px] text-slate-400 mb-1">Fade-out (s)</label>
                   <input
                     type="number"
                     step={0.1}
@@ -283,22 +277,21 @@ export default function RightInspector({
               </div>
             </div>
 
-            {/* Part 2: Video 01 Trim, Speed & Crop */}
+            {/* Video 01 Scale, Blur & Trim */}
             <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-blue-400">
                   <Video className="w-3.5 h-3.5" />
-                  <span>2. Chỉnh Video 01 & Khung Crop</span>
+                  <span>Video 01 · Trim, Blur & Khung Scale</span>
                 </div>
                 <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-studio-bg text-blue-300">
                   {effectiveV1Dur.toFixed(2)}s
-                  {effectiveV1Dur < effectiveBgmDur ? ' (+Giữ cuối)' : ''}
                 </span>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
                 <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">Cắt đầu (s)</label>
+                  <label className="block text-[10px] text-slate-400 mb-1">Trim đầu</label>
                   <input
                     type="number"
                     step={0.1}
@@ -322,7 +315,7 @@ export default function RightInspector({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">Cắt cuối (s)</label>
+                  <label className="block text-[10px] text-slate-400 mb-1">Trim cuối</label>
                   <input
                     type="number"
                     step={0.1}
@@ -367,100 +360,38 @@ export default function RightInspector({
                 </div>
               </div>
 
-              {/* Aspect Ratio Preset */}
+              {/* Blur Strength & Dimming */}
               <div>
-                <label className="block text-[11px] text-slate-400 mb-1">
-                  Tỉ lệ khung hình đầu ra (Mặc định 780:576 ≈ 5 bài Spotify)
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {ASPECT_RATIO_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.preset}
-                      type="button"
-                      onClick={() =>
-                        onUpdateConfig((prev) => {
-                          const nextRender = {
-                            ...prev.render,
-                            aspectRatioPreset: opt.preset as AspectRatioPreset,
-                          };
-                          const ratio = getAspectRatioValue(nextRender);
-                          const c1 = computeCenteredCropForRatio(
-                            prev.video01.sourceWidth,
-                            prev.video01.sourceHeight,
-                            ratio
-                          );
-                          const nextState = {
-                            ...prev,
-                            render: nextRender,
-                            video01: { ...prev.video01, crop: c1 },
-                          };
-                          return {
-                            ...nextState,
-                            video02: {
-                              ...nextState.video02,
-                              crop: syncVideo2CropFromVideo1(nextState),
-                            },
-                          };
-                        })
-                      }
-                      className={`h-7 rounded text-xs font-medium border transition-colors ${
-                        config.render.aspectRatioPreset === opt.preset
-                          ? 'bg-studio-cyan/15 border-studio-cyan text-studio-cyan'
-                          : 'bg-studio-bg border-studio-border text-slate-300 hover:border-slate-500'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+                  <span>Độ mờ nền Blur (Sigma @1080p)</span>
+                  <span className="font-mono text-studio-cyan">
+                    {config.activeBar.blurStrength}px
+                  </span>
                 </div>
+                <input
+                  type="range"
+                  min={6}
+                  max={60}
+                  step={1}
+                  value={config.activeBar.blurStrength}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      activeBar: {
+                        ...prev.activeBar,
+                        blurStrength: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full studio-slider"
+                />
               </div>
 
-              {config.render.aspectRatioPreset === 'custom' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Tỉ lệ Ngang (W)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={config.render.customRatioWidth ?? 780}
-                      onChange={(e) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          render: {
-                            ...prev.render,
-                            customRatioWidth: Math.max(1, Number(e.target.value)),
-                          },
-                        }))
-                      }
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">Tỉ lệ Dọc (H)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={config.render.customRatioHeight ?? 576}
-                      onChange={(e) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          render: {
-                            ...prev.render,
-                            customRatioHeight: Math.max(1, Number(e.target.value)),
-                          },
-                        }))
-                      }
-                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Crop X / Y / W / H Sliders */}
-              <div className="space-y-1.5 pt-1">
+              {/* Scale / Crop Sliders */}
+              <div className="space-y-1.5 pt-1 border-t border-studio-border">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-medium text-slate-300">
-                     Tọa độ Crop ({config.video01.sourceWidth}×{config.video01.sourceHeight}px)
+                    Vùng Crop ({config.video01.crop.width}×{config.video01.crop.height}px)
                   </span>
                   <button
                     type="button"
@@ -472,20 +403,18 @@ export default function RightInspector({
                     }`}
                   >
                     <Crop className="w-3 h-3" />
-                    {directCropMode ? 'Xong Crop' : 'Kéo trên Player'}
+                    {directCropMode ? 'Xong' : 'Sửa trên Canvas'}
                   </button>
                 </div>
 
                 {(
                   [
-                    ['x', 'Crop X', 0, Math.max(0, config.video01.sourceWidth - config.video01.crop.width)],
-                    ['y', 'Crop Y', 0, Math.max(0, config.video01.sourceHeight - config.video01.crop.height)],
-                    ['width', 'Rộng (W)', 64, config.video01.sourceWidth],
-                    ['height', 'Cao (H)', 64, config.video01.sourceHeight],
+                    ['y', 'Vị trí Y', 0, Math.max(0, config.video01.sourceHeight - config.video01.crop.height)],
+                    ['width', 'Phóng / Rộng', 120, config.video01.sourceWidth],
                   ] as const
                 ).map(([field, label, minV, maxV]) => (
                   <div key={field} className="flex items-center gap-2">
-                    <span className="text-[10px] text-slate-400 w-14 shrink-0">{label}</span>
+                    <span className="text-[10px] text-slate-400 w-20 shrink-0">{label}</span>
                     <input
                       type="range"
                       min={minV}
@@ -502,23 +431,18 @@ export default function RightInspector({
                               ? null
                               : getAspectRatioValue(prev.render);
 
-                          if (field === 'x') {
-                            nextCrop.x = clamp(val, 0, Math.max(0, sw - nextCrop.width));
-                          } else if (field === 'y') {
+                          if (field === 'y') {
                             nextCrop.y = clamp(val, 0, Math.max(0, sh - nextCrop.height));
-                          } else if (field === 'width') {
-                            nextCrop.width = clamp(val, 64, sw);
+                          } else {
+                            nextCrop.width = clamp(val, 120, sw);
                             if (lockedRatio) {
-                              nextCrop.height = Math.round(clamp(nextCrop.width / lockedRatio, 64, sh));
+                              nextCrop.height = Math.round(clamp(nextCrop.width / lockedRatio, 120, sh));
                             }
-                            nextCrop.x = clamp(nextCrop.x, 0, Math.max(0, sw - nextCrop.width));
-                            nextCrop.y = clamp(nextCrop.y, 0, Math.max(0, sh - nextCrop.height));
-                          } else if (field === 'height') {
-                            nextCrop.height = clamp(val, 64, sh);
-                            if (lockedRatio) {
-                              nextCrop.width = Math.round(clamp(nextCrop.height * lockedRatio, 64, sw));
-                            }
-                            nextCrop.x = clamp(nextCrop.x, 0, Math.max(0, sw - nextCrop.width));
+                            nextCrop.x = clamp(
+                              Math.round((sw - nextCrop.width) / 2),
+                              0,
+                              Math.max(0, sw - nextCrop.width)
+                            );
                             nextCrop.y = clamp(nextCrop.y, 0, Math.max(0, sh - nextCrop.height));
                           }
 
@@ -546,35 +470,31 @@ export default function RightInspector({
               </div>
             </div>
 
-            <button
-              id="step1-next-btn"
-              type="button"
-              onClick={() => onStepChange(2)}
-              className="w-full h-9 rounded-md bg-studio-cyan hover:bg-[#2be4e5] text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <span>Tiếp tục sang Bước 2: Định vị khung 6.58:1</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {!allControlsMode && (
+              <button
+                id="step1-next-btn"
+                type="button"
+                onClick={() => onStepChange(2)}
+                className="w-full h-9 rounded-md bg-studio-cyan hover:bg-[#2be4e5] text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <span>Sang Bước 2: Khung 6.58 & Theme</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </>
         )}
 
-        {/* ================= STEP 2: 6.58:1 WINDOW & BLUR ================= */}
-        {activeStep === 2 && (
+        {/* ================= B2: 6.58:1 STRIP GEOMETRY, HEADER & STAR ================= */}
+        {effectiveMode === 2 && (
           <>
             <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-3">
               <div className="text-xs font-semibold text-studio-cyan">
-                Định Vị Ô Cửa Sổ Thanh Nhạc 6.58:1
+                Hình Học Dải Cửa Sổ 6.58:1
               </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Tua Playhead đến thời điểm danh sách Spotify vừa dừng cuộn, kéo khung sáng{' '}
-                <strong>6.58:1</strong> trên màn hình khớp với dòng bài hát mục tiêu rồi bấm{' '}
-                <strong>Lấy mốc hiện tại</strong>.
-              </p>
 
-              {/* Y% Slider */}
               <div>
                 <div className="flex justify-between text-[11px] text-slate-300 mb-1">
-                  <span>Tọa độ dọc Y% (Khung 6.58:1)</span>
+                  <span>Vị trí dọc Y% (Dải 6.58:1)</span>
                   <span className="font-mono text-studio-cyan">
                     {(config.activeBar.yNormalized * 100).toFixed(2)}%
                   </span>
@@ -599,28 +519,26 @@ export default function RightInspector({
                 />
               </div>
 
-              {/* activateAt */}
               <div className="space-y-1.5">
                 <label className="block text-[11px] text-slate-300">
-                  Thời điểm kích hoạt Blur & Video 02 (activateAt)
+                  Mốc bung Blur & Thanh 6.58:1 (activateAt)
                 </label>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="number"
                     step={0.05}
                     min={0}
-                    max={effectiveBgmDur}
                     value={config.activeBar.activateAt}
                     onChange={(e) =>
                       onUpdateConfig((prev) => ({
                         ...prev,
                         activeBar: {
                           ...prev.activeBar,
-                          activateAt: clamp(Number(e.target.value), 0, effectiveBgmDur),
+                          activateAt: Math.max(0, Number(e.target.value)),
                         },
                       }))
                     }
-                    className="w-24 h-8 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                    className="w-20 h-8 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
                   />
                   <button
                     type="button"
@@ -636,42 +554,15 @@ export default function RightInspector({
                     className="flex-1 h-8 rounded bg-studio-elevated hover:bg-studio-border border border-studio-cyan/40 text-xs font-medium text-studio-cyan flex items-center justify-center gap-1"
                   >
                     <Crosshair className="w-3.5 h-3.5" />
-                    <span>Lấy mốc hiện tại ({currentTime.toFixed(2)}s)</span>
+                    <span>Lấy Playhead ({currentTime.toFixed(2)}s)</span>
                   </button>
                 </div>
               </div>
 
-              {/* Blur Strength, Dim Opacity, Blur Transition Duration */}
-              <div className="space-y-2 pt-1 border-t border-studio-border">
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-studio-border">
                 <div>
-                  <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                    <span>Độ mờ Gaussian Blur (Sigma @1080p)</span>
-                    <span className="font-mono text-studio-cyan">
-                      {config.activeBar.blurStrength}px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={6}
-                    max={60}
-                    step={1}
-                    value={config.activeBar.blurStrength}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        activeBar: {
-                          ...prev.activeBar,
-                          blurStrength: Number(e.target.value),
-                        },
-                      }))
-                    }
-                    className="w-full studio-slider"
-                  />
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                    <span>Làm tối nền (Dim Opacity)</span>
+                  <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                    <span>Tối nền (Dim)</span>
                     <span className="font-mono text-studio-cyan">
                       {Math.round(config.activeBar.dimOpacity * 100)}%
                     </span>
@@ -694,10 +585,9 @@ export default function RightInspector({
                     className="w-full studio-slider"
                   />
                 </div>
-
                 <div>
-                  <div className="flex justify-between text-[11px] text-slate-400 mb-1">
-                    <span>Thời lượng bung mờ (Transition)</span>
+                  <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                    <span>Độ mượt Blur</span>
                     <span className="font-mono text-studio-cyan">
                       {config.activeBar.blurTransitionDuration.toFixed(2)}s
                     </span>
@@ -723,72 +613,153 @@ export default function RightInspector({
               </div>
             </div>
 
-            <button
-              id="step2-save-next-btn"
-              type="button"
-              onClick={() => {
-                onUpdateConfig((prev) => ({
-                  ...prev,
-                  video02: {
-                    ...prev.video02,
-                    crop: syncVideo2CropFromVideo1(prev),
-                  },
-                }));
-                onStepChange(3);
-              }}
-              className="w-full h-9 rounded-md bg-studio-cyan hover:bg-[#2be4e5] text-slate-950 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <span>Lưu thông số & Áp tự động sang Bước 3</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            {/* Header Title & Star Emblem */}
+            <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Star className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Cụm Tiêu Đề & Ngôi Sao Xoay ★</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.header.enabled}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: { ...prev.header, enabled: e.target.checked },
+                    }))
+                  }
+                  className="accent-studio-cyan w-3.5 h-3.5 cursor-pointer"
+                />
+              </div>
+
+              {config.header.enabled && (
+                <div className="space-y-2 pt-1">
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">
+                      Tên bài hát (ALL CAPS · Montserrat ExtraBold)
+                    </label>
+                    <input
+                      type="text"
+                      value={config.header.songTitle}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, songTitle: e.target.value },
+                        }))
+                      }
+                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs text-white focus:outline-none focus:border-studio-cyan"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-slate-400 mb-1">
+                      Tên nghệ sĩ (– TÊN NGHỆ SĨ –)
+                    </label>
+                    <input
+                      type="text"
+                      value={config.header.artistName}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, artistName: e.target.value },
+                        }))
+                      }
+                      className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs text-white focus:outline-none focus:border-studio-cyan"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-slate-300">Biểu tượng ngôi sao (★)</span>
+                    <input
+                      type="checkbox"
+                      checked={config.header.showStar}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, showStar: e.target.checked },
+                        }))
+                      }
+                      className="accent-studio-cyan w-3.5 h-3.5 cursor-pointer"
+                    />
+                  </div>
+                  {config.header.showStar && (
+                    <div>
+                      <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                        <span>Tốc độ xoay sao</span>
+                        <span className="font-mono text-studio-cyan">
+                          {config.header.starRotationSpeed}°/s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={180}
+                        step={5}
+                        value={config.header.starRotationSpeed}
+                        onChange={(e) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: {
+                              ...prev.header,
+                              starRotationSpeed: Number(e.target.value),
+                            },
+                          }))
+                        }
+                        className="w-full studio-slider"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {!allControlsMode && (
+              <button
+                id="step2-save-next-btn"
+                type="button"
+                onClick={() => {
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    video02: {
+                      ...prev.video02,
+                      crop: syncVideo2CropFromVideo1(prev),
+                    },
+                  }));
+                  onStepChange(3);
+                }}
+                className="w-full h-9 rounded-md bg-studio-cyan hover:bg-[#2be4e5] text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <span>Sang Bước 3: Cắt & Căn Video 02</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </>
         )}
 
-        {/* ================= STEP 3: VIDEO 02 ALIGNMENT ================= */}
-        {activeStep === 3 && (
+        {/* ================= B3: ±X / ±Y OFFSET & ALIGNMENT ================= */}
+        {effectiveMode === 3 && (
           <>
             <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-studio-spotify">
-                  Đồng Bộ Khung Crop Video 01 → Video 02
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      video02: {
-                        ...prev.video02,
-                        crop: syncVideo2CropFromVideo1(prev),
-                      },
-                    }))
-                  }
-                  className="text-[11px] text-studio-cyan hover:underline flex items-center gap-1"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  Đồng bộ lại
-                </button>
+              <div className="text-xs font-semibold text-studio-spotify">
+                Vi Chỉnh Độ Lệch ±X / ±Y (Dải 6.58:1)
               </div>
+              <p className="text-[11px] text-slate-400 leading-relaxed">
+                Kéo chuột trực tiếp trên <strong>Ảnh 2</strong> ở khung giữa hoặc tinh chỉnh từng pixel bên dưới cho tới khi viền ghép khớp tuyệt đối.
+              </p>
 
-              <div className="rounded bg-studio-bg p-2 text-[11px] font-mono text-slate-300 space-y-1">
+              {/* Offset Sliders + Numeric Inputs */}
+              <div className="space-y-2">
                 <div>
-                  Crop V2: x={config.video02.crop.x}, y={config.video02.crop.y},{' '}
-                  {config.video02.crop.width}×{config.video02.crop.height}px
-                </div>
-                <div>
-                  Khung 6.58:1: Y={(config.activeBar.yNormalized * 100).toFixed(2)}% · Mốc{' '}
-                  {config.activeBar.activateAt.toFixed(2)}s
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">
-                    Bù ngang ΔX (px @1080p)
-                  </label>
+                  <div className="flex justify-between text-[11px] text-slate-300 mb-1">
+                    <span>Dịch ngang ΔX (px @1080p)</span>
+                    <span className="font-mono text-studio-cyan">
+                      {config.activeBar.video2OffsetX}px
+                    </span>
+                  </div>
                   <input
-                    type="number"
-                    step={1}
+                    type="range"
+                    min={-80}
+                    max={80}
+                    step={0.5}
                     value={config.activeBar.video2OffsetX}
                     onChange={(e) =>
                       onUpdateConfig((prev) => ({
@@ -800,16 +771,22 @@ export default function RightInspector({
                         },
                       }))
                     }
-                    className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                    className="w-full studio-slider"
                   />
                 </div>
+
                 <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">
-                    Bù dọc ΔY (px @1080p)
-                  </label>
+                  <div className="flex justify-between text-[11px] text-slate-300 mb-1">
+                    <span>Dịch dọc ΔY (px @1080p)</span>
+                    <span className="font-mono text-studio-cyan">
+                      {config.activeBar.video2OffsetY}px
+                    </span>
+                  </div>
                   <input
-                    type="number"
-                    step={1}
+                    type="range"
+                    min={-80}
+                    max={80}
+                    step={0.5}
                     value={config.activeBar.video2OffsetY}
                     onChange={(e) =>
                       onUpdateConfig((prev) => ({
@@ -821,60 +798,121 @@ export default function RightInspector({
                         },
                       }))
                     }
-                    className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
+                    className="w-full studio-slider"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">
-                    Mốc Video 02 (video2StartTime)
-                  </label>
-                  <input
-                    type="number"
-                    step={0.05}
-                    min={0}
-                    max={config.video02.duration}
-                    value={config.activeBar.video2StartTime}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        activeBar: {
-                          ...prev.activeBar,
-                          video2StartTime: clamp(
-                            Number(e.target.value),
-                            0,
-                            prev.video02.duration
-                          ),
-                        },
-                      }))
-                    }
-                    className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
-                  />
+              {/* ±1px Precision Pad */}
+              <div className="grid grid-cols-5 gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((p) => ({
+                      ...p,
+                      activeBar: {
+                        ...p.activeBar,
+                        video2OffsetX: Number((p.activeBar.video2OffsetX - 1).toFixed(1)),
+                        alignmentConfirmed: false,
+                      },
+                    }))
+                  }
+                  className="h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-border text-xs font-mono text-white flex items-center justify-center gap-0.5"
+                >
+                  <ArrowLeft className="w-3 h-3" /> -X
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((p) => ({
+                      ...p,
+                      activeBar: {
+                        ...p.activeBar,
+                        video2OffsetX: Number((p.activeBar.video2OffsetX + 1).toFixed(1)),
+                        alignmentConfirmed: false,
+                      },
+                    }))
+                  }
+                  className="h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-border text-xs font-mono text-white flex items-center justify-center gap-0.5"
+                >
+                  +X <ArrowRight className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((p) => ({
+                      ...p,
+                      activeBar: {
+                        ...p.activeBar,
+                        video2OffsetY: Number((p.activeBar.video2OffsetY - 1).toFixed(1)),
+                        alignmentConfirmed: false,
+                      },
+                    }))
+                  }
+                  className="h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-border text-xs font-mono text-white flex items-center justify-center gap-0.5"
+                >
+                  <ArrowUp className="w-3 h-3" /> -Y
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((p) => ({
+                      ...p,
+                      activeBar: {
+                        ...p.activeBar,
+                        video2OffsetY: Number((p.activeBar.video2OffsetY + 1).toFixed(1)),
+                        alignmentConfirmed: false,
+                      },
+                    }))
+                  }
+                  className="h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-border text-xs font-mono text-white flex items-center justify-center gap-0.5"
+                >
+                  +Y <ArrowDown className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((p) => ({
+                      ...p,
+                      activeBar: {
+                        ...p.activeBar,
+                        video2OffsetX: 0,
+                        video2OffsetY: 0,
+                      },
+                    }))
+                  }
+                  className="h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-border text-xs text-slate-300 flex items-center justify-center"
+                  title="Đặt lại 0, 0"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              </div>
+
+              {/* Video 02 Start Frame Scrubber */}
+              <div className="pt-2 border-t border-studio-border">
+                <div className="flex justify-between text-[11px] text-slate-300 mb-1">
+                  <span>Khung hình bắt đầu Video 02</span>
+                  <span className="font-mono text-studio-spotify">
+                    {config.activeBar.video2StartTime.toFixed(2)}s
+                  </span>
                 </div>
-                <div>
-                  <label className="block text-[10px] text-slate-400 mb-1">
-                    Tốc độ sóng nhạc V2
-                  </label>
-                  <input
-                    type="number"
-                    step={0.05}
-                    min={0.5}
-                    max={2}
-                    value={config.video02.speed}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        video02: {
-                          ...prev.video02,
-                          speed: clamp(Number(e.target.value), 0.5, 2),
-                        },
-                      }))
-                    }
-                    className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
-                  />
-                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(1, config.video02.duration)}
+                  step={0.05}
+                  value={config.activeBar.video2StartTime}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      activeBar: {
+                        ...prev.activeBar,
+                        video2StartTime: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full studio-slider"
+                />
               </div>
 
               <div
@@ -887,31 +925,33 @@ export default function RightInspector({
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>
                   {config.activeBar.alignmentConfirmed
-                    ? 'Đã khóa xác nhận 2 thanh nhạc khớp 100%.'
-                    : 'Hãy kiểm tra 2 ảnh bên trái và bấm nút Xác nhận khớp.'}
+                    ? 'Đã xác nhận 2 thanh nhạc khớp chuẩn.'
+                    : 'Chưa khóa xác nhận khớp 2 thanh nhạc.'}
                 </span>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                onUpdateConfig((prev) => ({
-                  ...prev,
-                  activeBar: { ...prev.activeBar, alignmentConfirmed: true },
-                }));
-                onStepChange(4);
-              }}
-              className="w-full h-9 rounded-md bg-studio-spotify hover:bg-[#22d462] text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>Xác nhận 2 thanh nhạc đã khớp → Sang Bước 4</span>
-            </button>
+            {!allControlsMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    activeBar: { ...prev.activeBar, alignmentConfirmed: true },
+                  }));
+                  onStepChange(4);
+                }}
+                className="w-full h-9 rounded-md bg-studio-spotify hover:bg-[#22d462] text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Xác nhận khớp → Sang Bước 4: Lyrics</span>
+              </button>
+            )}
           </>
         )}
 
-        {/* ================= STEP 4: KINETIC LYRICS & PER-LINE CONTROLS ================= */}
-        {activeStep === 4 && (
+        {/* ================= B4: LYRICS, DEPTH LANE & LUMINOUS AUTO-GLOW ================= */}
+        {effectiveMode === 4 && (
           <>
             {/* Quick Segment Selector + Tap-Sync Trigger */}
             <div className="flex items-center gap-1.5 min-w-0">
@@ -925,8 +965,8 @@ export default function RightInspector({
               >
                 {config.lyrics.map((seg, i) => (
                   <option key={seg.id} value={seg.id}>
-                    Đoạn #{i + 1} ({seg.startTime.toFixed(1)}s–{seg.endTime.toFixed(1)}s):{' '}
-                    {seg.lines[0]?.text?.slice(0, 22) || ''}
+                    #{i + 1} [L{(seg.laneIndex ?? 0) + 1}] ({seg.startTime.toFixed(1)}s–{seg.endTime.toFixed(1)}s):{' '}
+                    {seg.lines[0]?.text?.slice(0, 20) || ''}
                   </option>
                 ))}
               </select>
@@ -942,22 +982,20 @@ export default function RightInspector({
 
             {activeSegment ? (
               <>
-                {/* Segment Timing, Color Mode, Mood Presets & Glow */}
+                {/* Depth Lane, Timing & Luminous Auto-Glow */}
                 <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <Palette className="w-3.5 h-3.5 text-studio-crimson" />
-                      Màu Sắc & Glow Cho Đoạn
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {activeSegment.id}
+                      Tầng Hiển Thị (Lane), Màu & Auto-Glow
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  {/* Timing + Depth Lane */}
+                  <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[10px] text-slate-400 mb-1">
-                        Bắt đầu đoạn (s)
+                        Bắt đầu (s)
                       </label>
                       <input
                         type="number"
@@ -975,7 +1013,7 @@ export default function RightInspector({
                     </div>
                     <div>
                       <label className="block text-[10px] text-slate-400 mb-1">
-                        Kết thúc đoạn (s)
+                        Kết thúc (s)
                       </label>
                       <input
                         type="number"
@@ -990,6 +1028,48 @@ export default function RightInspector({
                         }
                         className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs font-mono text-white"
                       />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1 flex items-center gap-1">
+                        <Layers className="w-2.5 h-2.5 text-studio-cyan" />
+                        Depth Lane
+                      </label>
+                      <select
+                        value={activeSegment.laneIndex ?? 0}
+                        onChange={(e) => {
+                          const desiredLane = Number(e.target.value);
+                          onUpdateConfig((prev) => {
+                            const resolved = resolveNonOverlappingLane({
+                              segments: prev.lyrics,
+                              startTime: activeSegment.startTime,
+                              endTime: activeSegment.endTime,
+                              preferredLane: desiredLane,
+                              currentLaneCount: prev.lyricLaneCount ?? laneCount,
+                              excludeSegmentId: activeSegment.id,
+                            });
+                            return {
+                              ...prev,
+                              lyricLaneCount: resolved.nextLaneCount,
+                              lyrics: prev.lyrics.map((s) =>
+                                s.id === activeSegment.id
+                                  ? { ...s, laneIndex: resolved.laneIndex }
+                                  : s
+                              ),
+                            };
+                          });
+                        }}
+                        className="w-full h-7 rounded bg-studio-bg border border-studio-border px-1.5 text-xs text-studio-cyan font-mono"
+                      >
+                        {Array.from({ length: laneCount + 1 }).map((_, idx) => (
+                          <option key={idx} value={idx}>
+                            {idx === 0
+                              ? 'L1 (Trên cùng)'
+                              : idx === laneCount
+                                ? `+ L${idx + 1} (Mới)`
+                                : `L${idx + 1}`}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
 
@@ -1014,7 +1094,7 @@ export default function RightInspector({
                       </option>
                       <option value="accent-all">3. accent-all — Màu nhấn cả 2 dòng</option>
                       <option value="white-to-accent">
-                        4. white-to-accent — Trắng chuyển mượt sang Màu nhấn + Glow
+                        4. white-to-accent — Trắng chuyển mượt sang Màu nhấn
                       </option>
                     </select>
                   </div>
@@ -1022,7 +1102,7 @@ export default function RightInspector({
                   {/* Accent Color Mood Presets + Custom Hex */}
                   <div>
                     <label className="block text-[10px] text-slate-400 mb-1.5">
-                      Bảng màu nhấn theo cảm xúc + Mã Hex tự do
+                      Màu nhấn cảm xúc
                     </label>
                     <div className="grid grid-cols-3 gap-1.5 mb-2">
                       {ACCENT_COLOR_PRESETS.map((preset) => {
@@ -1131,47 +1211,128 @@ export default function RightInspector({
                     </div>
                   )}
 
-                  {/* Glow & Font Scale */}
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <div>
-                      <div className="flex justify-between text-[10px] text-slate-400 mb-1">
-                        <span>Outer Glow (3-Pass)</span>
-                        <span className="font-mono text-studio-cyan">
-                          {Math.round(activeSegment.glowIntensity * 100)}%
-                        </span>
+                  {/* Luminous Auto-Glow Controls (Auto / Custom + Intensity 0-100%) */}
+                  <div className="rounded-md bg-studio-bg/80 border border-studio-border p-2.5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-amber-200 flex items-center gap-1">
+                        <Sun className="w-3.5 h-3.5 text-amber-300" />
+                        Luminous Auto-Glow
+                      </span>
+                      <div className="flex bg-studio-panel p-0.5 rounded border border-studio-border text-[10px]">
+                        {(['auto', 'custom'] as LyricGlowMode[]).map((mode) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() =>
+                              updateSegment(activeSegment.id, (s) => ({
+                                ...s,
+                                glowMode: mode,
+                              }))
+                            }
+                            className={`px-2 py-0.5 rounded transition-colors ${
+                              (activeSegment.glowMode ?? 'auto') === mode
+                                ? 'bg-studio-cyan text-slate-950 font-bold'
+                                : 'text-slate-300'
+                            }`}
+                          >
+                            {mode === 'auto' ? 'Auto' : 'Tùy chọn'}
+                          </button>
+                        ))}
                       </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={activeSegment.glowIntensity}
-                        onChange={(e) =>
-                          updateSegment(activeSegment.id, (s) => ({
-                            ...s,
-                            glowIntensity: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full studio-slider"
-                      />
                     </div>
+
+                    {(activeSegment.glowMode ?? 'auto') === 'custom' && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-slate-400">Màu Glow:</span>
+                        <input
+                          type="color"
+                          value={activeSegment.customGlowColor || activeSegment.accentColor}
+                          onChange={(e) =>
+                            updateSegment(activeSegment.id, (s) => ({
+                              ...s,
+                              customGlowColor: e.target.value.toUpperCase(),
+                            }))
+                          }
+                          className="w-7 h-6 rounded bg-studio-panel border border-studio-border cursor-pointer p-0.5"
+                        />
+                        <input
+                          type="text"
+                          value={activeSegment.customGlowColor || activeSegment.accentColor}
+                          onChange={(e) =>
+                            updateSegment(activeSegment.id, (s) => ({
+                              ...s,
+                              customGlowColor: e.target.value,
+                            }))
+                          }
+                          className="flex-1 h-6 rounded bg-studio-panel border border-studio-border px-2 text-[11px] font-mono text-white"
+                        />
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                          <span>Cường độ Glow</span>
+                          <span className="font-mono text-studio-cyan">
+                            {Math.round(activeSegment.glowIntensity * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={activeSegment.glowIntensity}
+                          onChange={(e) =>
+                            updateSegment(activeSegment.id, (s) => ({
+                              ...s,
+                              glowIntensity: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full studio-slider"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                          <span>Cỡ chữ / Vị trí Y</span>
+                          <span className="font-mono text-studio-cyan">
+                            {Math.round(activeSegment.fontScale * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.65}
+                          max={1.45}
+                          step={0.05}
+                          value={activeSegment.fontScale}
+                          onChange={(e) =>
+                            updateSegment(activeSegment.id, (s) => ({
+                              ...s,
+                              fontScale: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full studio-slider"
+                        />
+                      </div>
+                    </div>
+
                     <div>
                       <div className="flex justify-between text-[10px] text-slate-400 mb-1">
-                        <span>Tỉ lệ cỡ chữ</span>
+                        <span>Tọa độ dọc Lyrics Y%</span>
                         <span className="font-mono text-studio-cyan">
-                          {Math.round(activeSegment.fontScale * 100)}%
+                          {Math.round((activeSegment.yNormalized ?? 0.78) * 100)}%
                         </span>
                       </div>
                       <input
                         type="range"
-                        min={0.65}
-                        max={1.45}
-                        step={0.05}
-                        value={activeSegment.fontScale}
+                        min={0.45}
+                        max={0.92}
+                        step={0.01}
+                        value={activeSegment.yNormalized ?? 0.78}
                         onChange={(e) =>
                           updateSegment(activeSegment.id, (s) => ({
                             ...s,
-                            fontScale: Number(e.target.value),
+                            yNormalized: Number(e.target.value),
                           }))
                         }
                         className="w-full studio-slider"
@@ -1192,7 +1353,7 @@ export default function RightInspector({
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-studio-cyan flex items-center gap-1.5">
                           <Sparkles className="w-3.5 h-3.5" />
-                          Dòng {lineIdx + 1} (Fixed-Slot Kinetic)
+                          Dòng {lineIdx + 1} (Fixed-Slot)
                         </span>
                         <span
                           className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
@@ -1201,11 +1362,10 @@ export default function RightInspector({
                               : 'bg-amber-500/15 text-amber-200'
                           }`}
                         >
-                          {hasTappedTimestamps ? 'Đã căn Tap-Sync' : 'Chia đều tự động'}
+                          {hasTappedTimestamps ? 'Tap-Sync' : 'Tự chia đều'}
                         </span>
                       </div>
 
-                      {/* Lyric Line Text Input */}
                       <div>
                         <input
                           type="text"
@@ -1230,7 +1390,6 @@ export default function RightInspector({
                         />
                       </div>
 
-                      {/* Reveal Mode & Entry Direction */}
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className="block text-[10px] text-slate-400 mb-1">
@@ -1265,16 +1424,15 @@ export default function RightInspector({
                             }
                             className="w-full h-7 rounded bg-studio-bg border border-studio-border px-2 text-xs text-white"
                           >
-                            <option value="left">Từ trái sang (Mặc định)</option>
+                            <option value="left">Từ trái sang</option>
                             <option value="right">Từ phải sang</option>
                             <option value="top">Từ trên xuống</option>
                             <option value="bottom">Từ dưới lên</option>
-                            <option value="none">Không trượt (Chỉ Fade)</option>
+                            <option value="none">Chỉ Fade</option>
                           </select>
                         </div>
                       </div>
 
-                      {/* Slide Distance, Entry Duration, Exit Fade-out */}
                       <div className="grid grid-cols-3 gap-2">
                         <div>
                           <label className="block text-[10px] text-slate-400 mb-1">
@@ -1335,7 +1493,6 @@ export default function RightInspector({
                         </div>
                       </div>
 
-                      {/* Timing Section: Either Tapped Word Timestamps OR Manual Start + Duration Auto-Divide */}
                       {hasTappedTimestamps ? (
                         <div className="space-y-1.5 pt-1 border-t border-studio-border">
                           <div className="flex items-center justify-between">
@@ -1353,7 +1510,7 @@ export default function RightInspector({
                               className="text-[10px] text-amber-300 hover:underline flex items-center gap-0.5"
                             >
                               <RotateCcw className="w-2.5 h-2.5" />
-                              Chuyển sang chia đều
+                              Chia đều
                             </button>
                           </div>
                           <div className="grid grid-cols-3 gap-1.5">
@@ -1431,7 +1588,7 @@ export default function RightInspector({
               </>
             ) : (
               <div className="rounded-lg border border-dashed border-studio-border p-6 text-center text-xs text-slate-400">
-                Chọn 1 đoạn Lyrics bên trái hoặc mở <strong>Tap-Sync</strong> để bắt đầu.
+                Chọn 1 đoạn Lyrics hoặc mở <strong>Tap-Sync</strong> để bắt đầu.
               </div>
             )}
           </>
