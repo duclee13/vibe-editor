@@ -2,13 +2,15 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeftToLine,
   ArrowRightToLine,
+  ArrowUp,
   Copy,
   Eye,
   EyeOff,
   GripHorizontal,
-  Layers,
+  GripVertical,
   Maximize2,
   Music,
   Plus,
@@ -20,6 +22,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  LyricSegment,
   ProjectConfig,
   computeTimelineLimit,
   getEffectiveBgmDuration,
@@ -29,6 +32,7 @@ import {
 import { clamp } from '../../../shared/easing';
 import {
   collectTimelineSnapTargets,
+  compactLyricLanes,
   resolveNonOverlappingLane,
   snapIntervalEdges,
   snapSingleTimestamp,
@@ -61,9 +65,17 @@ interface TimelinePanelProps {
   onTrackVisibilityChange: (next: TrackVisibilityState) => void;
   waveformPeaks: number[];
   selectedItem: SelectedTimelineItem;
-  spawnOrigin: SpawnAnimationOrigin | null;
-  onClearSpawnOrigin: () => void;
+  selectedSegmentIds: string[];
+  selectedLayerIndex: number | null;
+  spawnOrigins: SpawnAnimationOrigin[];
+  onClearSpawnOrigins: () => void;
   onSelectItem: (item: SelectedTimelineItem) => void;
+  onToggleSelectSegment: (segmentId: string, multi: boolean) => void;
+  onSelectLayer: (laneIndex: number) => void;
+  onClearSelection: () => void;
+  onDeleteSelected: () => void;
+  onReorderLayer: (fromLane: number, toLane: number) => void;
+  onDeleteLayer: (laneIndex: number) => void;
   onSeek: (time: number) => void;
   onSplitAtPlayhead: () => void;
   onTrimLeftAtPlayhead: () => void;
@@ -71,15 +83,29 @@ interface TimelinePanelProps {
   onCopySelected: () => void;
   onPasteAtPlayhead: () => void;
   onDuplicateSelected: () => void;
-  onAddPersistentLane: () => void;
-  onRemoveEmptyLane: (laneIndex: number) => void;
+  onAddLane: () => void;
   onRegisterFitZoomHandler?: (fn: () => void) => void;
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
 }
 
+interface BatchItemOrigin {
+  id: string;
+  origStart: number;
+  origEnd: number;
+  origLane: number;
+}
+
 type ArmedClipKind =
   | {
-      kind: 'lyric-move' | 'lyric-start' | 'lyric-end';
+      kind: 'lyric-batch-move';
+      primaryId: string;
+      primaryStart: number;
+      primaryEnd: number;
+      primaryLane: number;
+      items: BatchItemOrigin[];
+    }
+  | {
+      kind: 'lyric-start' | 'lyric-end';
       segmentId: string;
       origStart: number;
       origEnd: number;
@@ -94,10 +120,10 @@ interface ActiveClipDrag {
   armedClientX: number;
   armedClientY: number;
   rightClickFree: boolean;
-  // Live preview state during drag before drop commit
+  deltaSec: number;
+  deltaLane: number;
   previewStart?: number;
   previewEnd?: number;
-  previewLane?: number;
 }
 
 interface PlayheadScrubState {
@@ -116,9 +142,17 @@ export default function TimelinePanel({
   onTrackVisibilityChange,
   waveformPeaks,
   selectedItem,
-  spawnOrigin,
-  onClearSpawnOrigin,
+  selectedSegmentIds,
+  selectedLayerIndex,
+  spawnOrigins,
+  onClearSpawnOrigins,
   onSelectItem,
+  onToggleSelectSegment,
+  onSelectLayer,
+  onClearSelection,
+  onDeleteSelected,
+  onReorderLayer,
+  onDeleteLayer,
   onSeek,
   onSplitAtPlayhead,
   onTrimLeftAtPlayhead,
@@ -126,37 +160,47 @@ export default function TimelinePanel({
   onCopySelected,
   onPasteAtPlayhead,
   onDuplicateSelected,
-  onAddPersistentLane,
-  onRemoveEmptyLane,
+  onAddLane,
   onRegisterFitZoomHandler,
   onUpdateConfig,
 }: TimelinePanelProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const rulerScrollRef = useRef<HTMLDivElement | null>(null);
+  const rulerInnerRef = useRef<HTMLDivElement | null>(null);
   const tracksAreaRef = useRef<HTMLDivElement | null>(null);
   const lyricsLanesRef = useRef<HTMLDivElement | null>(null);
 
   const [playheadScrub, setPlayheadScrub] = useState<PlayheadScrubState | null>(null);
   const [activeClipDrag, setActiveClipDrag] = useState<ActiveClipDrag | null>(null);
-  const [holdingSegmentId, setHoldingSegmentId] = useState<string | null>(null);
+  const [holdingSegmentIds, setHoldingSegmentIds] = useState<Set<string>>(new Set());
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [isResizingHeight, setIsResizingHeight] = useState(false);
 
-  // Smooth spawn animation staging for Ctrl+D / Ctrl+V
-  const [stagedSpawn, setStagedSpawn] = useState<SpawnAnimationOrigin | null>(null);
-  const clearSpawnRef = useRef(onClearSpawnOrigin);
-  clearSpawnRef.current = onClearSpawnOrigin;
+  // Layer header vertical drag-reorder state
+  const [layerDrag, setLayerDrag] = useState<{
+    fromLane: number;
+    overLane: number;
+  } | null>(null);
+
+  // Smooth spawn animation staging for batch Ctrl+D / Ctrl+V
+  const [stagedSpawnMap, setStagedSpawnMap] = useState<Map<string, SpawnAnimationOrigin>>(
+    new Map()
+  );
+  const clearSpawnRef = useRef(onClearSpawnOrigins);
+  clearSpawnRef.current = onClearSpawnOrigins;
 
   useEffect(() => {
-    if (!spawnOrigin) return;
-    setStagedSpawn(spawnOrigin);
+    if (!spawnOrigins || spawnOrigins.length === 0) return;
+    const m = new Map<string, SpawnAnimationOrigin>();
+    for (const o of spawnOrigins) m.set(o.segmentId, o);
+    setStagedSpawnMap(m);
     const timer = setTimeout(() => {
-      setStagedSpawn(null);
+      setStagedSpawnMap(new Map());
       clearSpawnRef.current();
     }, 35);
     return () => clearTimeout(timer);
-  }, [spawnOrigin]);
+  }, [spawnOrigins]);
 
-  // Hold-to-arm timer ref for accidental-drag protection (300ms)
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingHoldRef = useRef<{
     target: ArmedClipKind;
@@ -164,11 +208,12 @@ export default function TimelinePanel({
     downY: number;
     latestX: number;
     latestY: number;
+    narrowToSegmentIdOnQuickClick?: string;
   } | null>(null);
 
-  // Touch pinch-to-zoom state
   const pinchRef = useRef<{ initialDist: number; initialPxPerSec: number } | null>(null);
 
+  const selectedSet = useMemo(() => new Set(selectedSegmentIds), [selectedSegmentIds]);
   const timelineLimit = useMemo(() => computeTimelineLimit(config), [config]);
   const lastObjectEnd = useMemo(() => getLongestTimelineObjectEnd(config), [config]);
 
@@ -183,7 +228,7 @@ export default function TimelinePanel({
   const fitTimelineToViewport = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const usableW = Math.max(240, el.clientWidth - 48);
+    const usableW = Math.max(240, el.clientWidth - 180);
     const fitSpan = Math.max(6, lastObjectEnd + 2);
     const ideal = clamp(Math.floor(usableW / fitSpan), 14, 220);
     onPxPerSecChange(ideal);
@@ -197,35 +242,39 @@ export default function TimelinePanel({
 
   const trackPixelWidth = Math.max(520, Math.round(timelineLimit * pxPerSec));
 
+  // Sync ruler scrollLeft strictly with tracks horizontal scroll (1:1 zero lag)
+  const handleTracksScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    if (rulerScrollRef.current) {
+      rulerScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+    }
+  }, []);
+
   const clientXToRawTime = useCallback(
     (clientX: number): number => {
-      const area = tracksAreaRef.current;
-      if (!area) return 0;
-      const rect = area.getBoundingClientRect();
+      const refEl = tracksAreaRef.current ?? rulerInnerRef.current;
+      if (!refEl) return 0;
+      const rect = refEl.getBoundingClientRect();
       const x = clientX - rect.left;
       return clamp(x / pxPerSec, 0, timelineLimit);
     },
     [pxPerSec, timelineLimit]
   );
 
-  // Smart Auto-Scroll Following Playhead (Section 5)
+  // Smart Auto-Scroll Following Playhead
   useEffect(() => {
     if (playheadScrub || activeClipDrag) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    const headerOffset = 152;
     const viewLeft = container.scrollLeft;
-    const viewWidth = container.clientWidth;
-    if (viewWidth <= 0) return;
+    const viewWidth = Math.max(120, container.clientWidth - headerOffset);
 
     const playheadPx = currentTime * pxPerSec;
     const rightVisibleEdge = viewLeft + viewWidth - 18;
 
     if (playheadPx < viewLeft || playheadPx > rightVisibleEdge) {
-      // Target puts playhead near the left/start edge (+24px padding)
       const desiredLeft = Math.max(0, playheadPx - 24);
-      // Clamp right edge cleanly at the end of the last object (+2.5s breathing room)
-      // unless playhead itself was moved beyond that region.
       const contentEndPx = (lastObjectEnd + 2.5) * pxPerSec;
       const maxNoEmptyScroll = Math.max(0, contentEndPx - viewWidth);
 
@@ -238,32 +287,131 @@ export default function TimelinePanel({
         left: nextScroll,
         behavior: isPlaying ? 'auto' : 'smooth',
       });
+      if (rulerScrollRef.current) {
+        rulerScrollRef.current.scrollLeft = nextScroll;
+      }
     }
   }, [activeClipDrag, currentTime, isPlaying, lastObjectEnd, playheadScrub, pxPerSec]);
 
-  // Cancel any pending 300ms hold timer cleanly
   const clearPendingHold = useCallback(() => {
     if (holdTimerRef.current) {
       clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
     }
     pendingHoldRef.current = null;
-    setHoldingSegmentId(null);
+    setHoldingSegmentIds(new Set());
   }, []);
 
-  // Initiate clip pointer down with Accidental-Drag Protection (Section 1):
-  // - Right-click (button === 2): arms drag immediately + rightClickFree snap override!
-  // - Left-click (button === 0): selects immediately; only arms drag after 300ms hold!
-  const handleClipPointerDown = useCallback(
+  // Build batch drag target for lyric clip
+  const buildLyricBatchTarget = useCallback(
+    (clickedSeg: LyricSegment, activeIds: string[]): ArmedClipKind => {
+      const idSet = new Set(activeIds.includes(clickedSeg.id) ? activeIds : [clickedSeg.id]);
+      const items: BatchItemOrigin[] = config.lyrics
+        .filter((s) => idSet.has(s.id))
+        .map((s) => ({
+          id: s.id,
+          origStart: s.startTime,
+          origEnd: s.endTime,
+          origLane: s.laneIndex ?? 0,
+        }));
+
+      return {
+        kind: 'lyric-batch-move',
+        primaryId: clickedSeg.id,
+        primaryStart: clickedSeg.startTime,
+        primaryEnd: clickedSeg.endTime,
+        primaryLane: clickedSeg.laneIndex ?? 0,
+        items,
+      };
+    },
+    [config.lyrics]
+  );
+
+  // Clip pointer down with:
+  // - Ctrl/Cmd + Left-click => multi-select toggle (no drag)
+  // - Quick Left-click (<300ms) => select ONLY, never moves!
+  // - Left-click press-and-hold 300ms => arm single or batch drag
+  // - Right-click (button === 2) => arm immediate single or batch drag + free snap override
+  const handleLyricClipPointerDown = useCallback(
+    (e: React.PointerEvent, seg: LyricSegment) => {
+      e.stopPropagation();
+      clearPendingHold();
+
+      const isMultiMod = e.ctrlKey || e.metaKey;
+
+      // Ctrl/Cmd + Click -> Toggle selection cleanly without arming drag
+      if (e.button === 0 && isMultiMod) {
+        onToggleSelectSegment(seg.id, true);
+        return;
+      }
+
+      const alreadyInMulti = selectedSet.has(seg.id) && selectedSegmentIds.length > 1;
+      const effectiveIds = alreadyInMulti ? selectedSegmentIds : [seg.id];
+
+      if (!alreadyInMulti) {
+        onToggleSelectSegment(seg.id, false);
+      }
+
+      const target = buildLyricBatchTarget(seg, effectiveIds);
+
+      if (e.button === 2) {
+        e.preventDefault();
+        setActiveClipDrag({
+          target,
+          armedClientX: e.clientX,
+          armedClientY: e.clientY,
+          rightClickFree: true,
+          deltaSec: 0,
+          deltaLane: 0,
+        });
+        return;
+      }
+
+      if (e.button !== 0) return;
+
+      setHoldingSegmentIds(new Set(effectiveIds));
+      pendingHoldRef.current = {
+        target,
+        downX: e.clientX,
+        downY: e.clientY,
+        latestX: e.clientX,
+        latestY: e.clientY,
+        narrowToSegmentIdOnQuickClick: alreadyInMulti ? seg.id : undefined,
+      };
+
+      holdTimerRef.current = setTimeout(() => {
+        const pending = pendingHoldRef.current;
+        if (!pending) return;
+        setHoldingSegmentIds(new Set());
+        setActiveClipDrag({
+          target: pending.target,
+          armedClientX: pending.latestX,
+          armedClientY: pending.latestY,
+          rightClickFree: false,
+          deltaSec: 0,
+          deltaLane: 0,
+        });
+        pendingHoldRef.current = null;
+        holdTimerRef.current = null;
+      }, HOLD_ARM_MS);
+    },
+    [
+      buildLyricBatchTarget,
+      clearPendingHold,
+      onToggleSelectSegment,
+      selectedSegmentIds,
+      selectedSet,
+    ]
+  );
+
+  // Generic handle pointer down (trim handles & media tracks) with same 300ms / right-click protection
+  const handleEdgePointerDown = useCallback(
     (e: React.PointerEvent, target: ArmedClipKind) => {
       e.stopPropagation();
+      clearPendingHold();
 
-      if (
-        target.kind === 'lyric-move' ||
-        target.kind === 'lyric-start' ||
-        target.kind === 'lyric-end'
-      ) {
-        onSelectItem({ kind: 'lyric', segmentId: target.segmentId });
+      if (target.kind === 'lyric-start' || target.kind === 'lyric-end') {
+        onToggleSelectSegment(target.segmentId, false);
       } else if (target.kind === 'v2-activate') {
         onSelectItem({ kind: 'video02' });
       } else if (target.kind === 'v1-end') {
@@ -272,9 +420,6 @@ export default function TimelinePanel({
         onSelectItem({ kind: 'bgm' });
       }
 
-      clearPendingHold();
-
-      // Right-click (button === 2): immediate drag + free sub-frame snap override
       if (e.button === 2) {
         e.preventDefault();
         setActiveClipDrag({
@@ -282,18 +427,18 @@ export default function TimelinePanel({
           armedClientX: e.clientX,
           armedClientY: e.clientY,
           rightClickFree: true,
+          deltaSec: 0,
+          deltaLane: 0,
           previewStart: 'origStart' in target ? target.origStart : undefined,
           previewEnd: 'origEnd' in target ? target.origEnd : undefined,
-          previewLane: 'origLane' in target ? target.origLane : undefined,
         });
         return;
       }
 
       if (e.button !== 0) return;
 
-      // Left-click / Touch: require 300ms press-and-hold before drag arms!
       if ('segmentId' in target) {
-        setHoldingSegmentId(target.segmentId);
+        setHoldingSegmentIds(new Set([target.segmentId]));
       }
       pendingHoldRef.current = {
         target,
@@ -306,24 +451,25 @@ export default function TimelinePanel({
       holdTimerRef.current = setTimeout(() => {
         const pending = pendingHoldRef.current;
         if (!pending) return;
-        setHoldingSegmentId(null);
+        setHoldingSegmentIds(new Set());
         setActiveClipDrag({
           target: pending.target,
           armedClientX: pending.latestX,
           armedClientY: pending.latestY,
           rightClickFree: false,
+          deltaSec: 0,
+          deltaLane: 0,
           previewStart: 'origStart' in pending.target ? pending.target.origStart : undefined,
           previewEnd: 'origEnd' in pending.target ? pending.target.origEnd : undefined,
-          previewLane: 'origLane' in pending.target ? pending.target.origLane : undefined,
         });
         pendingHoldRef.current = null;
         holdTimerRef.current = null;
       }, HOLD_ARM_MS);
     },
-    [clearPendingHold, onSelectItem]
+    [clearPendingHold, onSelectItem, onToggleSelectSegment]
   );
 
-  // Track pointer movement/cancel BEFORE 300ms hold completes
+  // Pre-arm jitter/quick-release guard (<300ms -> select only, zero movement)
   useEffect(() => {
     const onPreMove = (e: PointerEvent) => {
       const pending = pendingHoldRef.current;
@@ -332,14 +478,16 @@ export default function TimelinePanel({
       pending.latestY = e.clientY;
       const dist = Math.hypot(e.clientX - pending.downX, e.clientY - pending.downY);
       if (dist > JITTER_TOLERANCE_PX) {
-        // User swiped/scrolled quickly without holding 300ms -> cancel drag arm!
         clearPendingHold();
       }
     };
     const onPreUp = () => {
-      if (pendingHoldRef.current) {
-        // Quick click (<300ms) -> ONLY selection happened, ZERO movement!
-        clearPendingHold();
+      const pending = pendingHoldRef.current;
+      if (!pending) return;
+      const narrowId = pending.narrowToSegmentIdOnQuickClick;
+      clearPendingHold();
+      if (narrowId) {
+        onToggleSelectSegment(narrowId, false);
       }
     };
 
@@ -351,9 +499,9 @@ export default function TimelinePanel({
       window.removeEventListener('pointerup', onPreUp);
       window.removeEventListener('pointercancel', onPreUp);
     };
-  }, [clearPendingHold]);
+  }, [clearPendingHold, onToggleSelectSegment]);
 
-  // Playhead Magnetic Scrubbing + Right-Click Free Override (Section 2)
+  // Playhead Magnetic Scrubbing + Right-Click Free Override
   useEffect(() => {
     if (!playheadScrub) return;
 
@@ -387,60 +535,74 @@ export default function TimelinePanel({
     };
   }, [clientXToRawTime, config, onSeek, playheadScrub, pxPerSec, timelineLimit]);
 
-  // Active Clip Drag Move & Drop (with Overlap Auto-Lane + Magnetic Snap + Smooth Eased Drop)
+  // Active Single / Batch Clip Drag Move & Drop + Auto-Cleanup Empty Layers
   useEffect(() => {
     if (!activeClipDrag) return;
 
     const handleMove = (e: PointerEvent) => {
-      const deltaSec = (e.clientX - activeClipDrag.armedClientX) / pxPerSec;
+      const rawDeltaSec = (e.clientX - activeClipDrag.armedClientX) / pxPerSec;
       const rightFree = activeClipDrag.rightClickFree || (e.buttons & 2) !== 0;
       const t = activeClipDrag.target;
 
-      if (t.kind === 'lyric-move' || t.kind === 'lyric-start' || t.kind === 'lyric-end') {
+      if (t.kind === 'lyric-batch-move') {
+        const draggedIds = new Set(t.items.map((it) => it.id));
         const snapTargets = collectTimelineSnapTargets(config, {
-          excludeSegmentId: t.segmentId,
+          excludeSegmentIds: draggedIds,
           includePlayheadTime: currentTime,
         });
 
-        if (t.kind === 'lyric-move') {
-          const dur = Math.max(0.3, t.origEnd - t.origStart);
-          const rawStart = t.origStart + deltaSec;
-          const snapped = snapIntervalEdges({
-            rawStart,
-            duration: dur,
-            targets: snapTargets,
-            pxPerSec,
-            thresholdPx: 10,
-            disableSnap: rightFree,
-            maxLimit: timelineLimit,
-          });
-          setSnapGuideTime(snapped.snapGuideTime);
+        const minOrigStart = Math.min(...t.items.map((it) => it.origStart));
+        const maxOrigEnd = Math.max(...t.items.map((it) => it.origEnd));
+        const minDelta = -minOrigStart;
+        const maxDelta = Math.max(minDelta, timelineLimit - maxOrigEnd);
 
-          // Vertical lane calculation from pointer Y
-          let targetLane = t.origLane;
-          const lanesEl = lyricsLanesRef.current;
-          if (lanesEl) {
-            const rect = lanesEl.getBoundingClientRect();
-            const relY = e.clientY - rect.top;
-            targetLane = clamp(Math.floor(relY / LANE_ROW_HEIGHT), 0, laneCount);
-          }
+        const primaryDur = Math.max(0.3, t.primaryEnd - t.primaryStart);
+        const clampedPrimaryStart = clamp(
+          t.primaryStart + clamp(rawDeltaSec, minDelta, maxDelta),
+          0,
+          Math.max(0, timelineLimit - primaryDur)
+        );
 
-          setActiveClipDrag((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  previewStart: snapped.startTime,
-                  previewEnd: snapped.endTime,
-                  previewLane: targetLane,
-                }
-              : null
-          );
-          return;
-        }
+        const snapped = snapIntervalEdges({
+          rawStart: clampedPrimaryStart,
+          duration: primaryDur,
+          targets: snapTargets,
+          pxPerSec,
+          thresholdPx: 10,
+          disableSnap: rightFree,
+          maxLimit: timelineLimit,
+        });
+
+        const finalDeltaSec = clamp(
+          snapped.startTime - t.primaryStart,
+          minDelta,
+          maxDelta
+        );
+        setSnapGuideTime(snapped.snapGuideTime);
+
+        const minOrigLane = Math.min(...t.items.map((it) => it.origLane));
+        const rawDeltaLane = Math.round(
+          (e.clientY - activeClipDrag.armedClientY) / LANE_ROW_HEIGHT
+        );
+        const finalDeltaLane = Math.max(-minOrigLane, Math.min(laneCount, rawDeltaLane));
+
+        setActiveClipDrag((prev) =>
+          prev
+            ? { ...prev, deltaSec: finalDeltaSec, deltaLane: finalDeltaLane }
+            : null
+        );
+        return;
+      }
+
+      if (t.kind === 'lyric-start' || t.kind === 'lyric-end') {
+        const snapTargets = collectTimelineSnapTargets(config, {
+          excludeSegmentIds: t.segmentId,
+          includePlayheadTime: currentTime,
+        });
 
         if (t.kind === 'lyric-start') {
           const snapped = snapSingleTimestamp({
-            rawTime: t.origStart + deltaSec,
+            rawTime: t.origStart + rawDeltaSec,
             targets: snapTargets,
             pxPerSec,
             thresholdPx: 10,
@@ -455,16 +617,14 @@ export default function TimelinePanel({
                   ...prev,
                   previewStart: Number(snapped.time.toFixed(3)),
                   previewEnd: t.origEnd,
-                  previewLane: t.origLane,
                 }
               : null
           );
           return;
         }
 
-        // lyric-end
         const snapped = snapSingleTimestamp({
-          rawTime: t.origEnd + deltaSec,
+          rawTime: t.origEnd + rawDeltaSec,
           targets: snapTargets,
           pxPerSec,
           thresholdPx: 10,
@@ -479,7 +639,6 @@ export default function TimelinePanel({
                 ...prev,
                 previewStart: t.origStart,
                 previewEnd: Number(snapped.time.toFixed(3)),
-                previewLane: t.origLane,
               }
             : null
         );
@@ -492,7 +651,7 @@ export default function TimelinePanel({
 
       if (t.kind === 'v2-activate') {
         const snapped = snapSingleTimestamp({
-          rawTime: t.origActivateAt + deltaSec,
+          rawTime: t.origActivateAt + rawDeltaSec,
           targets: snapTargets,
           pxPerSec,
           thresholdPx: 10,
@@ -514,14 +673,11 @@ export default function TimelinePanel({
       if (t.kind === 'v1-end') {
         onUpdateConfig((prev) => {
           const nextTrimEnd = clamp(
-            Number((t.origTrimEnd + deltaSec * prev.video01.speed).toFixed(2)),
+            Number((t.origTrimEnd + rawDeltaSec * prev.video01.speed).toFixed(2)),
             prev.video01.trimStart + 0.3,
             prev.video01.duration
           );
-          return {
-            ...prev,
-            video01: { ...prev.video01, trimEnd: nextTrimEnd },
-          };
+          return { ...prev, video01: { ...prev.video01, trimEnd: nextTrimEnd } };
         });
         return;
       }
@@ -529,74 +685,119 @@ export default function TimelinePanel({
       if (t.kind === 'bgm-end') {
         onUpdateConfig((prev) => {
           const nextTrimEnd = clamp(
-            Number((t.origTrimEnd + deltaSec * prev.bgm.speed).toFixed(2)),
+            Number((t.origTrimEnd + rawDeltaSec * prev.bgm.speed).toFixed(2)),
             prev.bgm.trimStart + 0.5,
             prev.bgm.duration
           );
-          return {
-            ...prev,
-            bgm: { ...prev.bgm, trimEnd: nextTrimEnd },
-          };
+          return { ...prev, bgm: { ...prev.bgm, trimEnd: nextTrimEnd } };
         });
       }
     };
 
     const handleUp = () => {
-      const dragSnapshot = activeClipDrag;
+      const snap = activeClipDrag;
       setSnapGuideTime(null);
 
-      if (
-        dragSnapshot &&
-        (dragSnapshot.target.kind === 'lyric-move' ||
-          dragSnapshot.target.kind === 'lyric-start' ||
-          dragSnapshot.target.kind === 'lyric-end')
-      ) {
-        const segId = dragSnapshot.target.segmentId;
-        const desiredStart = dragSnapshot.previewStart ?? dragSnapshot.target.origStart;
-        const desiredEnd = dragSnapshot.previewEnd ?? dragSnapshot.target.origEnd;
-        const desiredLane = dragSnapshot.previewLane ?? dragSnapshot.target.origLane;
-        const isMove = dragSnapshot.target.kind === 'lyric-move';
+      if (snap && snap.target.kind === 'lyric-batch-move') {
+        const movedIds = new Set(snap.target.items.map((i) => i.id));
+        const originById = new Map(snap.target.items.map((i) => [i.id, i]));
+        const dSec = snap.deltaSec;
+        const dLane = snap.deltaLane;
 
-        // Step 1: Commit raw drop coordinates first, then resolve non-overlapping lane
-        // so CSS cubic-bezier(0.22, 1, 0.36, 1) glides smoothly if bumped to a new lane!
+        if (Math.abs(dSec) > 0.001 || dLane !== 0) {
+          onUpdateConfig((prev) => {
+            const stationary = prev.lyrics.filter((s) => !movedIds.has(s.id));
+            const placed: LyricSegment[] = [...stationary];
+            let runningLaneCount = Math.max(1, prev.lyricLaneCount ?? laneCount);
+
+            // Process moved items sorted by original lane & startTime so relative stacking is preserved
+            const toPlace = prev.lyrics
+              .filter((s) => movedIds.has(s.id))
+              .sort((a, b) => (a.laneIndex ?? 0) - (b.laneIndex ?? 0) || a.startTime - b.startTime);
+
+            for (const seg of toPlace) {
+              const orig = originById.get(seg.id);
+              const nextStart = Number(
+                Math.max(0, (orig?.origStart ?? seg.startTime) + dSec).toFixed(3)
+              );
+              const dur = Math.max(
+                0.3,
+                (orig ? orig.origEnd - orig.origStart : seg.endTime - seg.startTime)
+              );
+              const nextEnd = Number((nextStart + dur).toFixed(3));
+              const prefLane = Math.max(0, (orig?.origLane ?? seg.laneIndex ?? 0) + dLane);
+
+              const resolved = resolveNonOverlappingLane({
+                segments: placed,
+                startTime: nextStart,
+                endTime: nextEnd,
+                preferredLane: prefLane,
+                currentLaneCount: runningLaneCount,
+              });
+              runningLaneCount = resolved.nextLaneCount;
+
+              const shift = nextStart - seg.startTime;
+              placed.push({
+                ...seg,
+                startTime: nextStart,
+                endTime: nextEnd,
+                laneIndex: resolved.laneIndex,
+                lines: seg.lines.map((ln) => ({
+                  ...ln,
+                  manualStartTime: Number(Math.max(0, ln.manualStartTime + shift).toFixed(3)),
+                  words: ln.words.map((w) => ({
+                    ...w,
+                    startTime:
+                      w.startTime !== null
+                        ? Number(Math.max(0, w.startTime + shift).toFixed(3))
+                        : null,
+                  })),
+                })),
+              });
+            }
+
+            // Auto-Delete Empty Layers cleanly after moving clips!
+            const compacted = compactLyricLanes(placed);
+            return {
+              ...prev,
+              lyricLaneCount: compacted.laneCount,
+              lyrics: compacted.lyrics,
+            };
+          });
+        }
+      } else if (
+        snap &&
+        (snap.target.kind === 'lyric-start' || snap.target.kind === 'lyric-end')
+      ) {
+        const segId = snap.target.segmentId;
+        const nextStart = snap.previewStart ?? snap.target.origStart;
+        const nextEnd = snap.previewEnd ?? snap.target.origEnd;
+        const prefLane = snap.target.origLane;
+
         onUpdateConfig((prev) => {
           const resolved = resolveNonOverlappingLane({
             segments: prev.lyrics,
-            startTime: desiredStart,
-            endTime: desiredEnd,
-            preferredLane: desiredLane,
+            startTime: nextStart,
+            endTime: nextEnd,
+            preferredLane: prefLane,
             currentLaneCount: prev.lyricLaneCount ?? laneCount,
             excludeSegmentId: segId,
           });
-
+          const updated = prev.lyrics.map((seg) =>
+            seg.id === segId
+              ? {
+                  ...seg,
+                  startTime: Number(nextStart.toFixed(3)),
+                  endTime: Number(nextEnd.toFixed(3)),
+                  laneIndex: resolved.laneIndex,
+                }
+              : seg
+          );
+          const compacted = compactLyricLanes(updated);
           return {
             ...prev,
-            lyricLaneCount: resolved.nextLaneCount,
-            lyrics: prev.lyrics.map((seg) => {
-              if (seg.id !== segId) return seg;
-              const shift = isMove ? desiredStart - seg.startTime : 0;
-              return {
-                ...seg,
-                startTime: Number(desiredStart.toFixed(3)),
-                endTime: Number(desiredEnd.toFixed(3)),
-                laneIndex: resolved.laneIndex,
-                lines: isMove
-                  ? seg.lines.map((ln) => ({
-                      ...ln,
-                      manualStartTime: Number(
-                        Math.max(0, ln.manualStartTime + shift).toFixed(3)
-                      ),
-                      words: ln.words.map((w) => ({
-                        ...w,
-                        startTime:
-                          w.startTime !== null
-                            ? Number(Math.max(0, w.startTime + shift).toFixed(3))
-                            : null,
-                      })),
-                    }))
-                  : seg.lines,
-              };
-            }),
+            lyricLaneCount: compacted.laneCount,
+            lyrics: compacted.lyrics,
           };
         });
       }
@@ -611,6 +812,30 @@ export default function TimelinePanel({
       window.removeEventListener('pointerup', handleUp);
     };
   }, [activeClipDrag, config, currentTime, laneCount, onUpdateConfig, pxPerSec, timelineLimit]);
+
+  // Layer Header Pointer Drag-to-Reorder Depth
+  useEffect(() => {
+    if (!layerDrag) return;
+    const onMove = (e: PointerEvent) => {
+      const lanesEl = lyricsLanesRef.current;
+      if (!lanesEl) return;
+      const rect = lanesEl.getBoundingClientRect();
+      const idx = clamp(Math.floor((e.clientY - rect.top) / LANE_ROW_HEIGHT), 0, laneCount - 1);
+      setLayerDrag((prev) => (prev ? { ...prev, overLane: idx } : null));
+    };
+    const onUp = () => {
+      if (layerDrag.fromLane !== layerDrag.overLane) {
+        onReorderLayer(layerDrag.fromLane, layerDrag.overLane);
+      }
+      setLayerDrag(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [laneCount, layerDrag, onReorderLayer]);
 
   // Desktop Timeline Height Splitter Drag
   useEffect(() => {
@@ -671,8 +896,7 @@ export default function TimelinePanel({
       </div>
 
       {/* Timeline Toolbar */}
-      <div className="h-9 px-2.5 sm:px-3 border-b border-studio-border bg-studio-bg/80 flex items-center justify-between gap-1.5 text-xs overflow-x-auto shrink-0">
-        {/* Left: Edit & Clipboard Actions */}
+      <div className="h-9 px-2.5 sm:px-3 border-b border-studio-border bg-studio-bg/85 flex items-center justify-between gap-1.5 text-xs overflow-x-auto shrink-0">
         <div className="flex items-center gap-1 shrink-0">
           <button
             id="timeline-split-btn"
@@ -713,7 +937,7 @@ export default function TimelinePanel({
             id="timeline-copy-btn"
             type="button"
             onClick={onCopySelected}
-            title="Sao chép đối tượng đang chọn (Ctrl+C)"
+            title="Sao chép (Ctrl+C)"
             className="h-6 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-slate-300 hover:text-white"
           >
             Ctrl+C
@@ -731,25 +955,37 @@ export default function TimelinePanel({
             id="timeline-duplicate-btn"
             type="button"
             onClick={onDuplicateSelected}
-            title="Nhân bản thẳng hàng xuống Lane mới (Ctrl+D)"
+            title="Nhân bản thẳng hàng xuống tầng mới (Ctrl+D)"
             className="h-6 px-2 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border text-[11px] text-studio-cyan flex items-center gap-1"
           >
             <Copy className="w-3 h-3" />
             <span>Ctrl+D</span>
           </button>
 
-          <span className="hidden 2xl:inline text-[10px] text-slate-500 ml-1.5">
-            Giữ trái 0.3s hoặc Chuột phải để kéo · Giữ chuột phải để tắt hút nam châm
+          {selectedSegmentIds.length > 0 && (
+            <button
+              id="timeline-delete-selected-btn"
+              type="button"
+              onClick={onDeleteSelected}
+              title="Xóa đối tượng đang chọn (Delete / Backspace)"
+              className="h-6 px-2 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-[11px] text-rose-300 flex items-center gap-1"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Xóa ({selectedSegmentIds.length})</span>
+            </button>
+          )}
+
+          <span className="hidden 2xl:inline text-[10px] text-slate-500 ml-1">
+            Ctrl+Click chọn nhiều · Ctrl+A chọn hết · Del xóa · Esc bỏ chọn
           </span>
         </div>
 
-        {/* Center/Right: Collapsible Media Track Toggles + Zoom */}
+        {/* Right: Track Visibility + Zoom */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             id="toggle-lyrics-only-btn"
             type="button"
             onClick={toggleLyricsOnly}
-            title="Ẩn toàn bộ track Video/BGM để tập trung 100% cho Multi-Lane Lyrics"
             className={`h-6 px-2 rounded border text-[11px] font-medium flex items-center gap-1 transition-colors ${
               isLyricsOnly
                 ? 'bg-studio-cyan text-slate-950 border-studio-cyan font-bold'
@@ -792,14 +1028,14 @@ export default function TimelinePanel({
           <button
             type="button"
             onClick={() => onPxPerSecChange(clamp(Math.round(pxPerSec * 0.8), 14, 240))}
-            title="Thu nhỏ Timeline"
+            title="Thu nhỏ"
             className="w-6 h-6 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border flex items-center justify-center text-slate-300"
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
 
           <input
-            aria-label="Thanh phóng đại Timeline"
+            aria-label="Phóng đại Timeline"
             type="range"
             min={14}
             max={240}
@@ -811,7 +1047,7 @@ export default function TimelinePanel({
           <button
             type="button"
             onClick={() => onPxPerSecChange(clamp(Math.round(pxPerSec * 1.25), 14, 240))}
-            title="Phóng to Timeline"
+            title="Phóng to"
             className="w-6 h-6 rounded bg-studio-surface hover:bg-studio-elevated border border-studio-border flex items-center justify-center text-slate-300"
           >
             <ZoomIn className="w-3.5 h-3.5" />
@@ -830,9 +1066,115 @@ export default function TimelinePanel({
         </div>
       </div>
 
-      {/* Multi-Track Body (vertically & horizontally scrollable) */}
+      {/* ======================================================================== */}
+      {/* DEDICATED OPAQUE STICKY HEADER ROW (PHYSICALLY ABOVE ALL TRACK CLIPS!)    */}
+      {/* ======================================================================== */}
+      <div className="h-7 shrink-0 flex bg-[#0f1014] border-b border-studio-border relative z-40">
+        {/* Left Corner Cell */}
+        <div className="w-36 sm:w-44 shrink-0 bg-studio-panel border-r border-studio-border px-2 flex items-center justify-between text-[10px] font-mono text-slate-400">
+          <span>LAYERS</span>
+          <button
+            id="timeline-add-lane-btn"
+            type="button"
+            onClick={onAddLane}
+            title="Thêm tầng Lyrics mới"
+            className="px-1.5 py-0.5 rounded bg-studio-surface hover:bg-studio-elevated text-studio-cyan flex items-center gap-0.5 text-[9px] font-semibold"
+          >
+            <Plus className="w-2.5 h-2.5" />
+            Layer
+          </button>
+        </div>
+
+        {/* Synchronized Horizontal Time Ruler Viewport (Zero Clip Overlap Guaranteed) */}
+        <div
+          ref={rulerScrollRef}
+          className="flex-1 overflow-x-hidden overflow-y-hidden bg-[#0f1014] relative"
+        >
+          <div
+            id="timeline-ruler"
+            ref={rulerInnerRef}
+            style={{ width: `${trackPixelWidth}px` }}
+            onPointerDown={(e) => {
+              const rightFree = e.button === 2;
+              if (rightFree) e.preventDefault();
+              const raw = clientXToRawTime(e.clientX);
+              const targets = collectTimelineSnapTargets(config);
+              const snapped = snapSingleTimestamp({
+                rawTime: raw,
+                targets,
+                pxPerSec,
+                thresholdPx: 10,
+                disableSnap: rightFree,
+                minTime: 0,
+                maxTime: timelineLimit,
+              });
+              setSnapGuideTime(snapped.snapGuideTime);
+              onSeek(snapped.time);
+              setPlayheadScrub({ rightClickFree: rightFree });
+            }}
+            className="h-full relative cursor-ew-resize"
+          >
+            {rulerTicks.map((tick) => (
+              <div
+                key={tick.sec}
+                style={{ left: `${tick.sec * pxPerSec}px` }}
+                className="absolute top-0 bottom-0 flex flex-col justify-end pointer-events-none"
+              >
+                {tick.major && (
+                  <span className="text-[10px] font-mono text-slate-300 pl-1 leading-none mb-0.5">
+                    {formatTimecode(tick.sec).slice(0, 5)}
+                  </span>
+                )}
+                <div
+                  className={`w-px ${
+                    tick.major ? 'h-2.5 bg-slate-500' : 'h-1.5 bg-slate-700'
+                  }`}
+                />
+              </div>
+            ))}
+
+            {/* +30s headroom zone badge */}
+            <div
+              style={{ left: `${lastObjectEnd * pxPerSec + 6}px` }}
+              className="absolute top-1 px-1.5 py-0.2 rounded bg-studio-surface/90 text-[8px] font-mono text-slate-400 pointer-events-none"
+            >
+              +30s ({timelineLimit.toFixed(0)}s)
+            </div>
+
+            {/* Snap Badge in Ruler */}
+            {snapGuideTime !== null && (
+              <div
+                style={{ left: `${snapGuideTime * pxPerSec}px` }}
+                className="absolute top-0.5 -translate-x-1/2 px-1.5 py-0.5 rounded bg-studio-cyan text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap shadow z-30 pointer-events-none"
+              >
+                {snapGuideTime.toFixed(2)}s
+              </div>
+            )}
+
+            {/* Playhead Top Diamond Handle (Strictly inside Ruler) */}
+            <div
+              id="timeline-playhead-handle"
+              style={{ left: `${playheadLeft}px` }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                const rightFree = e.button === 2;
+                if (rightFree) e.preventDefault();
+                setPlayheadScrub({ rightClickFree: rightFree });
+              }}
+              className="absolute top-0 bottom-0 w-4 -ml-2 cursor-ew-resize z-40 flex flex-col items-center justify-end group touch-none"
+            >
+              <div className="w-3 h-3 bg-white rotate-45 rounded-[2px] border border-slate-900 shadow group-hover:bg-studio-cyan transition-colors mb-0.5" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ======================================================================== */}
+      {/* SCROLLABLE TRACKS CONTAINER — STARTS STRICTLY BELOW THE TIME RULER!      */}
+      {/* ======================================================================== */}
       <div
         ref={scrollContainerRef}
+        onScroll={handleTracksScroll}
         onTouchStart={(e) => {
           if (e.touches.length === 2) {
             const dx = e.touches[0].clientX - e.touches[1].clientX;
@@ -860,60 +1202,97 @@ export default function TimelinePanel({
         className="flex-1 min-h-0 overflow-auto bg-[#12131a] relative"
       >
         <div
-          style={{ minWidth: `${trackPixelWidth + 136}px` }}
+          style={{ minWidth: `${trackPixelWidth + 176}px` }}
           className="min-h-full flex"
         >
-          {/* Sticky Left Track Headers */}
-          <div className="w-32 sm:w-36 shrink-0 sticky left-0 z-20 bg-studio-panel border-r border-studio-border flex flex-col text-[11px]">
-            <div className="h-6 border-b border-studio-border px-2 flex items-center justify-between text-[10px] font-mono text-slate-400 shrink-0">
-              <span>TRACKS</span>
-              <button
-                id="timeline-add-lane-btn"
-                type="button"
-                onClick={onAddPersistentLane}
-                title="Thêm 1 tầng Depth Lane cho Lyrics"
-                className="px-1 py-0.2 rounded bg-studio-surface hover:bg-studio-elevated text-studio-cyan flex items-center gap-0.5 text-[9px]"
-              >
-                <Plus className="w-2.5 h-2.5" />
-                Lane
-              </button>
-            </div>
-
-            {/* Persistent Multi-Lane Lyrics Headers (Lane 0 = Top Z-Order) */}
+          {/* Sticky Left Track / Layer Headers */}
+          <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-studio-panel border-r border-studio-border flex flex-col text-[11px]">
+            {/* Unified Lyrics Layers (Identical Type Icon, Click-to-Select All, Reorder & Delete) */}
             <div
               style={{ height: `${lyricsSectionHeight}px` }}
               className="border-b border-studio-border/70 flex flex-col shrink-0"
             >
               {Array.from({ length: laneCount }).map((_, laneIdx) => {
-                const hasClipsInLane = config.lyrics.some(
+                const layerClips = config.lyrics.filter(
                   (s) => (s.laneIndex ?? 0) === laneIdx
                 );
+                const isLayerHighlighted =
+                  selectedLayerIndex === laneIdx ||
+                  (layerClips.length > 0 &&
+                    layerClips.every((s) => selectedSet.has(s.id)));
+                const isDragOver =
+                  layerDrag !== null &&
+                  layerDrag.overLane === laneIdx &&
+                  layerDrag.fromLane !== laneIdx;
+
                 return (
                   <div
                     key={`lane-hdr-${laneIdx}`}
+                    data-layer-header-index={laneIdx}
                     style={{ height: `${LANE_ROW_HEIGHT}px` }}
-                    className="px-2 border-b last:border-b-0 border-studio-border/40 flex items-center justify-between gap-1 text-rose-200 hover:bg-studio-surface/40"
+                    onClick={() => onSelectLayer(laneIdx)}
+                    className={`group px-1.5 border-b last:border-b-0 border-studio-border/40 flex items-center justify-between gap-1 cursor-pointer transition-colors ${
+                      isLayerHighlighted
+                        ? 'bg-studio-cyan/15 border-l-2 border-l-studio-cyan text-white'
+                        : 'text-rose-200 hover:bg-studio-surface/60'
+                    } ${isDragOver ? 'ring-1 ring-inset ring-studio-cyan bg-studio-cyan/10' : ''}`}
                   >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {laneIdx === 0 ? (
-                        <Type className="w-3 h-3 text-studio-crimson shrink-0" />
-                      ) : (
-                        <Layers className="w-3 h-3 text-rose-400/75 shrink-0" />
-                      )}
-                      <span className="truncate font-medium text-[10px]">
-                        {laneIdx === 0 ? 'Lyrics L1 (Top)' : `Lyrics L${laneIdx + 1}`}
-                      </span>
-                    </div>
-                    {!hasClipsInLane && laneCount > 1 && (
+                    <div className="flex items-center gap-1 min-w-0">
+                      {/* Vertical Drag Handle for Layer Reordering */}
                       <button
                         type="button"
-                        onClick={() => onRemoveEmptyLane(laneIdx)}
-                        title="Xóa thủ công Lane trống này"
-                        className="p-0.5 rounded text-slate-500 hover:text-rose-400 shrink-0"
+                        title="Kéo lên/xuống để đổi thứ tự chiều sâu lớp"
+                        onClick={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setLayerDrag({ fromLane: laneIdx, overLane: laneIdx });
+                        }}
+                        className="p-0.5 text-slate-500 hover:text-studio-cyan cursor-grab active:cursor-grabbing shrink-0"
                       >
-                        <Trash2 className="w-2.5 h-2.5" />
+                        <GripVertical className="w-3 h-3" />
                       </button>
-                    )}
+
+                      {/* IDENTICAL Type Icon across ALL Lyrics Layers */}
+                      <Type className="w-3 h-3 text-studio-crimson shrink-0" />
+                      <span className="truncate font-medium text-[10px]">
+                        Lyrics L{laneIdx + 1}
+                      </span>
+                    </div>
+
+                    {/* Hover Controls: ↑ / ↓ Reorder Depth + Delete Layer */}
+                    <div
+                      className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        disabled={laneIdx === 0}
+                        onClick={() => onReorderLayer(laneIdx, laneIdx - 1)}
+                        title="Đưa lên trên (hiển thị đè lên lớp dưới)"
+                        className="p-0.5 rounded hover:bg-studio-elevated text-slate-400 hover:text-studio-cyan disabled:opacity-25"
+                      >
+                        <ArrowUp className="w-2.5 h-2.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={laneIdx === laneCount - 1}
+                        onClick={() => onReorderLayer(laneIdx, laneIdx + 1)}
+                        title="Đưa xuống dưới"
+                        className="p-0.5 rounded hover:bg-studio-elevated text-slate-400 hover:text-studio-cyan disabled:opacity-25"
+                      >
+                        <ArrowDown className="w-2.5 h-2.5" />
+                      </button>
+                      {(laneCount > 1 || layerClips.length > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteLayer(laneIdx)}
+                          title="Xóa lớp này và toàn bộ chữ trong lớp"
+                          className="p-0.5 rounded hover:bg-studio-elevated text-slate-400 hover:text-rose-400"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -922,7 +1301,9 @@ export default function TimelinePanel({
             {trackVisibility.video02 && (
               <div
                 onClick={() => onSelectItem({ kind: 'video02' })}
-                className="h-9 border-b border-studio-border/60 px-2 flex items-center gap-1.5 text-emerald-300 cursor-pointer hover:bg-studio-surface/50 shrink-0"
+                className={`h-9 border-b border-studio-border/60 px-2 flex items-center gap-1.5 text-emerald-300 cursor-pointer hover:bg-studio-surface/50 shrink-0 ${
+                  selectedItem.kind === 'video02' ? 'bg-studio-cyan/10 border-l-2 border-l-studio-cyan' : ''
+                }`}
               >
                 <Video className="w-3.5 h-3.5 text-studio-spotify shrink-0" />
                 <span className="truncate font-medium text-[10px]">Video 02 (6.58)</span>
@@ -932,7 +1313,9 @@ export default function TimelinePanel({
             {trackVisibility.video01 && (
               <div
                 onClick={() => onSelectItem({ kind: 'video01' })}
-                className="h-9 border-b border-studio-border/60 px-2 flex items-center gap-1.5 text-blue-300 cursor-pointer hover:bg-studio-surface/50 shrink-0"
+                className={`h-9 border-b border-studio-border/60 px-2 flex items-center gap-1.5 text-blue-300 cursor-pointer hover:bg-studio-surface/50 shrink-0 ${
+                  selectedItem.kind === 'video01' ? 'bg-studio-cyan/10 border-l-2 border-l-studio-cyan' : ''
+                }`}
               >
                 <Video className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                 <span className="truncate font-medium text-[10px]">Video 01 (Nền)</span>
@@ -942,7 +1325,9 @@ export default function TimelinePanel({
             {trackVisibility.bgm && (
               <div
                 onClick={() => onSelectItem({ kind: 'bgm' })}
-                className="h-12 px-2 flex items-center gap-1.5 text-studio-cyan cursor-pointer hover:bg-studio-surface/50 shrink-0"
+                className={`h-12 px-2 flex items-center gap-1.5 text-studio-cyan cursor-pointer hover:bg-studio-surface/50 shrink-0 ${
+                  selectedItem.kind === 'bgm' ? 'bg-studio-cyan/10 border-l-2 border-l-studio-cyan' : ''
+                }`}
               >
                 <Music className="w-3.5 h-3.5 text-studio-cyan shrink-0" />
                 <span className="truncate font-medium text-[10px]">BGM Audio</span>
@@ -950,75 +1335,24 @@ export default function TimelinePanel({
             )}
           </div>
 
-          {/* Tracks Time Canvas */}
+          {/* Right Tracks Time Canvas */}
           <div
             ref={tracksAreaRef}
             style={{ width: `${trackPixelWidth}px` }}
             className="relative flex flex-col shrink-0"
           >
-            {/* 1. Time Ruler (Left-click = Magnetic Snap, Right-click = Free Scrub Override) */}
-            <div
-              id="timeline-ruler"
-              onPointerDown={(e) => {
-                const rightFree = e.button === 2;
-                if (rightFree) e.preventDefault();
-                const raw = clientXToRawTime(e.clientX);
-                const targets = collectTimelineSnapTargets(config);
-                const snapped = snapSingleTimestamp({
-                  rawTime: raw,
-                  targets,
-                  pxPerSec,
-                  thresholdPx: 10,
-                  disableSnap: rightFree,
-                  minTime: 0,
-                  maxTime: timelineLimit,
-                });
-                setSnapGuideTime(snapped.snapGuideTime);
-                onSeek(snapped.time);
-                setPlayheadScrub({ rightClickFree: rightFree });
-              }}
-              className="h-6 sticky top-0 z-10 border-b border-studio-border bg-studio-bg/95 relative cursor-ew-resize shrink-0"
-            >
-              {rulerTicks.map((tick) => (
-                <div
-                  key={tick.sec}
-                  style={{ left: `${tick.sec * pxPerSec}px` }}
-                  className="absolute top-0 bottom-0 flex flex-col justify-end pointer-events-none"
-                >
-                  {tick.major && (
-                    <span className="text-[9px] font-mono text-slate-400 pl-1 leading-none mb-0.5">
-                      {formatTimecode(tick.sec).slice(0, 5)}
-                    </span>
-                  )}
-                  <div
-                    className={`w-px ${
-                      tick.major ? 'h-2.5 bg-slate-500' : 'h-1.5 bg-slate-700'
-                    }`}
-                  />
-                </div>
-              ))}
-
-              {/* Subtle +30s Headroom zone marker */}
-              <div
-                style={{ left: `${lastObjectEnd * pxPerSec}px` }}
-                className="absolute top-0.5 px-1.5 py-0.2 rounded bg-studio-surface/80 text-[8px] font-mono text-slate-500 pointer-events-none"
-              >
-                +30s vùng mở rộng ({timelineLimit.toFixed(0)}s)
-              </div>
-            </div>
-
-            {/* 2. Multi-Lane Lyrics Section */}
+            {/* Multi-Lane Lyrics Track Area */}
             <div
               ref={lyricsLanesRef}
               style={{ height: `${lyricsSectionHeight}px` }}
               onPointerDown={(e) => {
                 if (e.target === e.currentTarget) {
+                  onClearSelection();
                   onSeek(clientXToRawTime(e.clientX));
                 }
               }}
               className="border-b border-studio-border/60 relative shrink-0"
             >
-              {/* Background Lane Grid Dividers */}
               {Array.from({ length: laneCount }).map((_, idx) => (
                 <div
                   key={`lane-row-bg-${idx}`}
@@ -1026,51 +1360,61 @@ export default function TimelinePanel({
                     top: `${idx * LANE_ROW_HEIGHT}px`,
                     height: `${LANE_ROW_HEIGHT}px`,
                   }}
-                  className="absolute inset-x-0 border-b last:border-b-0 border-studio-border/30 pointer-events-none"
+                  className={`absolute inset-x-0 border-b last:border-b-0 border-studio-border/30 pointer-events-none ${
+                    selectedLayerIndex === idx ? 'bg-studio-cyan/[0.04]' : ''
+                  }`}
                 />
               ))}
 
               {/* Lyric Segment Clips */}
               {config.lyrics.map((seg) => {
-                const isDraggingThis =
+                const isBatchDraggingThis =
+                  activeClipDrag?.target.kind === 'lyric-batch-move' &&
+                  activeClipDrag.target.items.some((it) => it.id === seg.id);
+
+                const isEdgeDraggingThis =
                   activeClipDrag !== null &&
-                  'segmentId' in activeClipDrag.target &&
+                  (activeClipDrag.target.kind === 'lyric-start' ||
+                    activeClipDrag.target.kind === 'lyric-end') &&
                   activeClipDrag.target.segmentId === seg.id;
 
-                const isHoldingThis = holdingSegmentId === seg.id;
-                const isStagingThis = stagedSpawn?.segmentId === seg.id;
+                const isDraggingThis = isBatchDraggingThis || isEdgeDraggingThis;
+                const isHoldingThis = holdingSegmentIds.has(seg.id);
+                const stagedOrigin = stagedSpawnMap.get(seg.id);
 
-                const effStart = isDraggingThis
-                  ? activeClipDrag.previewStart ?? seg.startTime
-                  : isStagingThis
-                    ? stagedSpawn.fromStartTime
-                    : seg.startTime;
+                let effStart = seg.startTime;
+                let effEnd = seg.endTime;
+                let effLane = seg.laneIndex ?? 0;
 
-                const effEnd = isDraggingThis
-                  ? activeClipDrag.previewEnd ?? seg.endTime
-                  : isStagingThis
-                    ? stagedSpawn.fromEndTime
-                    : seg.endTime;
-
-                const effLane = isDraggingThis
-                  ? activeClipDrag.previewLane ?? seg.laneIndex ?? 0
-                  : isStagingThis
-                    ? stagedSpawn.fromLaneIndex
-                    : seg.laneIndex ?? 0;
+                if (isBatchDraggingThis && activeClipDrag?.target.kind === 'lyric-batch-move') {
+                  const orig = activeClipDrag.target.items.find((it) => it.id === seg.id);
+                  if (orig) {
+                    effStart = Math.max(0, orig.origStart + activeClipDrag.deltaSec);
+                    effEnd = effStart + Math.max(0.3, orig.origEnd - orig.origStart);
+                    effLane = Math.max(0, orig.origLane + activeClipDrag.deltaLane);
+                  }
+                } else if (isEdgeDraggingThis && activeClipDrag) {
+                  effStart = activeClipDrag.previewStart ?? seg.startTime;
+                  effEnd = activeClipDrag.previewEnd ?? seg.endTime;
+                } else if (stagedOrigin) {
+                  effStart = stagedOrigin.fromStartTime;
+                  effEnd = stagedOrigin.fromEndTime;
+                  effLane = stagedOrigin.fromLaneIndex;
+                }
 
                 const left = effStart * pxPerSec;
                 const width = Math.max(18, (effEnd - effStart) * pxPerSec);
                 const top = effLane * LANE_ROW_HEIGHT + 3;
                 const height = LANE_ROW_HEIGHT - 6;
 
-                const isSel =
-                  selectedItem.kind === 'lyric' && selectedItem.segmentId === seg.id;
+                const isSel = selectedSet.has(seg.id);
 
                 return (
                   <div
                     key={seg.id}
                     data-segment-id={seg.id}
                     data-lane-index={seg.laneIndex ?? 0}
+                    data-selected={isSel ? 'true' : 'false'}
                     style={{
                       left: `${left}px`,
                       top: `${top}px`,
@@ -1078,31 +1422,22 @@ export default function TimelinePanel({
                       height: `${height}px`,
                       opacity: isDraggingThis ? 0.55 : 1,
                       transition: isDraggingThis ? 'none' : EASED_TRANSITION,
-                      zIndex: isDraggingThis ? 25 : isSel ? 15 : 10,
+                      zIndex: isDraggingThis ? 15 : isSel ? 10 : 5,
                     }}
-                    onPointerDown={(e) =>
-                      handleClipPointerDown(e, {
-                        kind: 'lyric-move',
-                        segmentId: seg.id,
-                        origStart: seg.startTime,
-                        origEnd: seg.endTime,
-                        origLane: seg.laneIndex ?? 0,
-                      })
-                    }
+                    onPointerDown={(e) => handleLyricClipPointerDown(e, seg)}
                     className={`absolute rounded-md border px-2 flex items-center overflow-hidden touch-none ${
                       isDraggingThis
                         ? 'cursor-grabbing bg-rose-600/60 border-studio-cyan ring-2 ring-studio-cyan shadow-xl'
                         : isHoldingThis
                           ? 'cursor-grab bg-rose-600/45 border-studio-cyan ring-1 ring-studio-cyan/70'
                           : isSel
-                            ? 'cursor-pointer bg-rose-600/35 border-studio-cyan ring-1 ring-studio-cyan/50'
+                            ? 'cursor-pointer bg-rose-600/40 border-studio-cyan ring-1 ring-studio-cyan/70'
                             : 'cursor-pointer bg-rose-900/40 border-rose-500/50 hover:border-rose-400'
                     }`}
                   >
-                    {/* Left Trim Handle */}
                     <div
                       onPointerDown={(e) =>
-                        handleClipPointerDown(e, {
+                        handleEdgePointerDown(e, {
                           kind: 'lyric-start',
                           segmentId: seg.id,
                           origStart: seg.startTime,
@@ -1115,10 +1450,9 @@ export default function TimelinePanel({
                     <span className="text-[10px] font-medium text-rose-100 truncate pointer-events-none">
                       {seg.lines.map((l) => l.text).join(' / ')}
                     </span>
-                    {/* Right Trim Handle */}
                     <div
                       onPointerDown={(e) =>
-                        handleClipPointerDown(e, {
+                        handleEdgePointerDown(e, {
                           kind: 'lyric-end',
                           segmentId: seg.id,
                           origStart: seg.startTime,
@@ -1133,7 +1467,7 @@ export default function TimelinePanel({
               })}
             </div>
 
-            {/* 3. Track 2: Video 02 Active Bar */}
+            {/* Video 02 Track */}
             {trackVisibility.video02 && (
               <div
                 onPointerDown={(e) => {
@@ -1152,12 +1486,9 @@ export default function TimelinePanel({
                         config.activeBar.activateAt) *
                         pxPerSec
                     )}px`,
-                    opacity:
-                      activeClipDrag?.target.kind === 'v2-activate' ? 0.55 : 1,
+                    opacity: activeClipDrag?.target.kind === 'v2-activate' ? 0.55 : 1,
                     transition:
-                      activeClipDrag?.target.kind === 'v2-activate'
-                        ? 'none'
-                        : EASED_TRANSITION,
+                      activeClipDrag?.target.kind === 'v2-activate' ? 'none' : EASED_TRANSITION,
                   }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
@@ -1171,12 +1502,12 @@ export default function TimelinePanel({
                 >
                   <div
                     onPointerDown={(e) =>
-                      handleClipPointerDown(e, {
+                      handleEdgePointerDown(e, {
                         kind: 'v2-activate',
                         origActivateAt: config.activeBar.activateAt,
                       })
                     }
-                    title="Giữ 0.3s hoặc Chuột phải để kéo đổi mốc Blur & Video 02"
+                    title="Giữ 0.3s hoặc Chuột phải để kéo mốc Blur"
                     className="absolute left-0 top-0 bottom-0 w-2.5 bg-studio-spotify/70 hover:bg-studio-cyan cursor-ew-resize"
                   />
                   <span className="text-[10px] font-medium text-emerald-100 truncate pointer-events-none pl-1">
@@ -1189,7 +1520,7 @@ export default function TimelinePanel({
               </div>
             )}
 
-            {/* 4. Track 3: Video 01 Base */}
+            {/* Video 01 Track */}
             {trackVisibility.video01 && (
               <div
                 onPointerDown={(e) => {
@@ -1223,7 +1554,7 @@ export default function TimelinePanel({
                   </span>
                   <div
                     onPointerDown={(e) =>
-                      handleClipPointerDown(e, {
+                      handleEdgePointerDown(e, {
                         kind: 'v1-end',
                         origTrimEnd: config.video01.trimEnd,
                       })
@@ -1241,14 +1572,14 @@ export default function TimelinePanel({
                     className="absolute top-1.5 bottom-1.5 rounded-r border border-dashed border-blue-400/40 bg-blue-950/20 px-2 flex items-center overflow-hidden pointer-events-none"
                   >
                     <span className="text-[9px] font-mono text-blue-300/75 truncate">
-                      Giữ khung cuối (tpad=clone)
+                      Giữ khung cuối
                     </span>
                   </div>
                 )}
               </div>
             )}
 
-            {/* 5. Track 4: BGM Audio Waveform */}
+            {/* BGM Audio Track */}
             {trackVisibility.bgm && (
               <div
                 onPointerDown={(e) => {
@@ -1296,7 +1627,7 @@ export default function TimelinePanel({
 
                   <div
                     onPointerDown={(e) =>
-                      handleClipPointerDown(e, {
+                      handleEdgePointerDown(e, {
                         kind: 'bgm-end',
                         origTrimEnd: config.bgm.trimEnd,
                       })
@@ -1307,20 +1638,16 @@ export default function TimelinePanel({
               </div>
             )}
 
-            {/* Magnetic Snap Vertical Guide Line */}
+            {/* Magnetic Snap Vertical Line inside Tracks Area */}
             {snapGuideTime !== null && (
               <div
                 id="timeline-magnetic-snap-guide"
                 style={{ left: `${snapGuideTime * pxPerSec}px` }}
-                className="absolute top-0 bottom-0 w-[1.5px] bg-studio-cyan shadow-[0_0_10px_#00d2d3] z-30 pointer-events-none"
-              >
-                <div className="absolute top-6 left-1 px-1.5 py-0.5 rounded bg-studio-cyan text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap shadow">
-                  SNAP {snapGuideTime.toFixed(2)}s
-                </div>
-              </div>
+                className="absolute top-0 bottom-0 w-[1.5px] bg-studio-cyan shadow-[0_0_10px_#00d2d3] z-20 pointer-events-none"
+              />
             )}
 
-            {/* Playhead Cursor */}
+            {/* Playhead Vertical Line strictly inside Tracks Area */}
             <div
               id="timeline-playhead"
               style={{ left: `${playheadLeft}px` }}
@@ -1330,13 +1657,12 @@ export default function TimelinePanel({
                 if (rightFree) e.preventDefault();
                 setPlayheadScrub({ rightClickFree: rightFree });
               }}
-              className="absolute top-0 bottom-0 w-4 -ml-2 cursor-ew-resize z-30 flex flex-col items-center group touch-none"
+              className="absolute top-0 bottom-0 w-3 -ml-1.5 cursor-ew-resize z-[25] flex justify-center touch-none"
             >
-              <div className="w-3 h-3 bg-white rotate-45 -mt-1.5 rounded-[2px] border border-slate-900 shadow group-hover:bg-studio-cyan transition-colors" />
-              <div className="w-[1.5px] flex-1 bg-white group-hover:bg-studio-cyan shadow-[0_0_6px_rgba(255,255,255,0.8)]" />
+              <div className="w-[1.5px] h-full bg-white shadow-[0_0_6px_rgba(255,255,255,0.8)]" />
               {playheadScrub?.rightClickFree && (
-                <div className="absolute top-7 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap shadow">
-                  TỰ DO (Tắt Snap)
+                <div className="absolute top-1 left-2 px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-mono text-[9px] font-bold whitespace-nowrap shadow">
+                  TỰ DO
                 </div>
               )}
             </div>

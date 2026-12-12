@@ -22,22 +22,20 @@ export function hasLaneCollision(
   laneIndex: number,
   startTime: number,
   endTime: number,
-  excludeSegmentId?: string
+  excludeSegmentIds?: string | Set<string>
 ): boolean {
-  return segments.some(
-    (seg) =>
-      seg.id !== excludeSegmentId &&
+  return segments.some((seg) => {
+    if (typeof excludeSegmentIds === 'string' && seg.id === excludeSegmentIds) return false;
+    if (excludeSegmentIds instanceof Set && excludeSegmentIds.has(seg.id)) return false;
+    return (
       (seg.laneIndex ?? 0) === laneIndex &&
       intervalsOverlap(startTime, endTime, seg.startTime, seg.endTime)
-  );
+    );
+  });
 }
 
 /**
  * Resolves a non-overlapping lane for a segment at [startTime, endTime].
- * - Tries preferredLane first (unless forceNewBelow is true, e.g. Ctrl+D duplicate).
- * - If preferredLane collides, checks subsequent lanes (preferredLane + 1, ...),
- *   then higher free lanes if any, and otherwise creates a new persistent lane at the bottom.
- * - Never shrinks currentLaneCount (persistent lanes rule).
  */
 export function resolveNonOverlappingLane(params: {
   segments: LyricSegment[];
@@ -45,7 +43,7 @@ export function resolveNonOverlappingLane(params: {
   endTime: number;
   preferredLane: number;
   currentLaneCount: number;
-  excludeSegmentId?: string;
+  excludeSegmentId?: string | Set<string>;
   forceBelowPreferred?: boolean;
 }): { laneIndex: number; nextLaneCount: number; bumped: boolean } {
   const {
@@ -73,7 +71,6 @@ export function resolveNonOverlappingLane(params: {
     };
   }
 
-  // Search lanes below preferredLane first (visual drop to a new/lower lane)
   const startCandidate = safePreferred + 1;
   for (let lane = startCandidate; lane < baseLaneCount; lane++) {
     if (!hasLaneCollision(segments, lane, startTime, endTime, excludeSegmentId)) {
@@ -85,7 +82,6 @@ export function resolveNonOverlappingLane(params: {
     }
   }
 
-  // If not forcing strictly below, also check lanes above preferredLane before allocating a brand new lane
   if (!forceBelowPreferred) {
     for (let lane = 0; lane < safePreferred; lane++) {
       if (!hasLaneCollision(segments, lane, startTime, endTime, excludeSegmentId)) {
@@ -98,7 +94,6 @@ export function resolveNonOverlappingLane(params: {
     }
   }
 
-  // Allocate a brand-new persistent depth lane
   const newLane = Math.max(baseLaneCount, startCandidate);
   return {
     laneIndex: newLane,
@@ -108,13 +103,111 @@ export function resolveNonOverlappingLane(params: {
 }
 
 /**
+ * Auto-Delete Empty Layers:
+ * Removes any completely empty lyric lane and densely re-indexes remaining occupied lanes
+ * into 0, 1, 2, ... (L1, L2, L3, ...), always keeping at least 1 base Lyrics L1 layer.
+ */
+export function compactLyricLanes(lyrics: LyricSegment[]): {
+  lyrics: LyricSegment[];
+  laneCount: number;
+} {
+  if (!lyrics || lyrics.length === 0) {
+    return { lyrics: [], laneCount: 1 };
+  }
+
+  const occupied = Array.from(
+    new Set(lyrics.map((s) => Math.max(0, Math.floor(s.laneIndex ?? 0))))
+  ).sort((a, b) => a - b);
+
+  const laneMap = new Map<number, number>();
+  occupied.forEach((oldLane, idx) => {
+    laneMap.set(oldLane, idx);
+  });
+
+  const remapped = lyrics.map((seg) => ({
+    ...seg,
+    laneIndex: laneMap.get(Math.max(0, Math.floor(seg.laneIndex ?? 0))) ?? 0,
+  }));
+
+  return {
+    lyrics: remapped,
+    laneCount: Math.max(1, occupied.length),
+  };
+}
+
+/**
+ * Reorders a lyric layer from `fromLane` to `toLane`, shifting intermediate lanes cleanly.
+ * Lower laneIndex (0 = L1) renders ON TOP in both Browser Canvas preview and 4K Skia.
+ */
+export function reorderLyricLayer(
+  lyrics: LyricSegment[],
+  laneCount: number,
+  fromLane: number,
+  toLane: number
+): { lyrics: LyricSegment[]; laneCount: number } {
+  const safeCount = Math.max(
+    1,
+    laneCount,
+    lyrics.reduce((m, s) => Math.max(m, (s.laneIndex ?? 0) + 1), 1)
+  );
+  const src = clamp(Math.floor(fromLane), 0, safeCount - 1);
+  const dst = clamp(Math.floor(toLane), 0, safeCount - 1);
+  if (src === dst) {
+    return { lyrics, laneCount: safeCount };
+  }
+
+  // Build ordered list of original lane indices [0, 1, 2, ...], move src -> dst
+  const order = Array.from({ length: safeCount }, (_, i) => i);
+  const [moved] = order.splice(src, 1);
+  order.splice(dst, 0, moved);
+
+  const remap = new Map<number, number>();
+  order.forEach((origLane, newIndex) => {
+    remap.set(origLane, newIndex);
+  });
+
+  const updated = lyrics.map((seg) => ({
+    ...seg,
+    laneIndex: remap.get(seg.laneIndex ?? 0) ?? 0,
+  }));
+
+  return compactLyricLanes(updated);
+}
+
+/**
+ * Deletes an entire lyric layer along with all objects inside it,
+ * then compacts remaining lanes cleanly (always preserving at least 1 base L1 layer).
+ */
+export function deleteLyricLayer(
+  lyrics: LyricSegment[],
+  laneToDelete: number
+): { lyrics: LyricSegment[]; laneCount: number; deletedIds: Set<string> } {
+  const deletedIds = new Set<string>();
+  const kept: LyricSegment[] = [];
+
+  for (const seg of lyrics) {
+    if ((seg.laneIndex ?? 0) === laneToDelete) {
+      deletedIds.add(seg.id);
+    } else {
+      kept.push(seg);
+    }
+  }
+
+  const compacted = compactLyricLanes(kept);
+  return {
+    ...compacted,
+    deletedIds,
+  };
+}
+
+/**
  * Collects all magnetic snap timestamps (start/end edges of all timeline objects)
- * optionally including the playhead (when dragging objects) and excluding the dragged object itself.
+ * optionally including the playhead and excluding dragged object ID(s).
  */
 export function collectTimelineSnapTargets(
   config: ProjectConfig,
   options?: {
-    excludeSegmentId?: string;
+    excludeSegmentIds?: string | Set<string>;
     includePlayheadTime?: number | null;
   }
 ): number[] {
@@ -124,8 +217,10 @@ export function collectTimelineSnapTargets(
   targets.add(Number(getEffectiveVideoDuration(config.video01).toFixed(4)));
   targets.add(Number(getEffectiveBgmDuration(config.bgm).toFixed(4)));
 
+  const excl = options?.excludeSegmentIds;
   for (const seg of config.lyrics) {
-    if (seg.id === options?.excludeSegmentId) continue;
+    if (typeof excl === 'string' && seg.id === excl) continue;
+    if (excl instanceof Set && excl.has(seg.id)) continue;
     targets.add(Number(seg.startTime.toFixed(4)));
     targets.add(Number(seg.endTime.toFixed(4)));
   }

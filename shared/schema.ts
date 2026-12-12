@@ -412,7 +412,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
     version: '1.0.0',
     projectName,
     templateId: 'spotify-rain',
-    lyricLaneCount: 2,
+    lyricLaneCount: 1,
     bgm: {
       fileName: 'bgm.mp3',
       duration: 18,

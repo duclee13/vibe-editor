@@ -35,17 +35,25 @@ import {
   tokenizeWords,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
-import { resolveNonOverlappingLane } from '../../../shared/timeline-utils';
-import { SelectedTimelineItem, WorkflowStep } from '@/lib/studio-types';
+import {
+  compactLyricLanes,
+  resolveNonOverlappingLane,
+} from '../../../shared/timeline-utils';
+import {
+  CropWorkspaceTarget,
+  SelectedTimelineItem,
+  WorkflowStep,
+} from '@/lib/studio-types';
 
 interface RightInspectorProps {
   config: ProjectConfig;
   activeStep: WorkflowStep;
   allControlsMode: boolean;
   selectedItem: SelectedTimelineItem;
+  selectedSegmentIds: string[];
   currentTime: number;
-  directCropMode: boolean;
-  onToggleDirectCropMode: () => void;
+  onOpenCropWorkspace: (target: CropWorkspaceTarget) => void;
+  onDeleteSelected: () => void;
   onStepChange: (step: WorkflowStep) => void;
   onSelectItem: (item: SelectedTimelineItem) => void;
   onOpenTapSync: () => void;
@@ -57,9 +65,10 @@ export default function RightInspector({
   activeStep,
   allControlsMode,
   selectedItem,
+  selectedSegmentIds,
   currentTime,
-  directCropMode,
-  onToggleDirectCropMode,
+  onOpenCropWorkspace,
+  onDeleteSelected,
   onStepChange,
   onSelectItem,
   onOpenTapSync,
@@ -389,21 +398,17 @@ export default function RightInspector({
 
               {/* Scale / Crop Sliders */}
               <div className="space-y-1.5 pt-1 border-t border-studio-border">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-medium text-slate-300">
                     Vùng Crop ({config.video01.crop.width}×{config.video01.crop.height}px)
                   </span>
                   <button
                     type="button"
-                    onClick={onToggleDirectCropMode}
-                    className={`text-[11px] flex items-center gap-1 px-2 py-0.5 rounded ${
-                      directCropMode
-                        ? 'bg-studio-cyan text-slate-950 font-semibold'
-                        : 'bg-studio-elevated text-studio-cyan'
-                    }`}
+                    onClick={() => onOpenCropWorkspace('video01')}
+                    className="text-[11px] flex items-center gap-1 px-2 py-0.5 rounded bg-studio-elevated hover:bg-studio-border text-studio-cyan border border-studio-cyan/30"
                   >
                     <Crop className="w-3 h-3" />
-                    {directCropMode ? 'Xong' : 'Sửa trên Canvas'}
+                    Viewport
                   </button>
                 </div>
 
@@ -488,8 +493,18 @@ export default function RightInspector({
         {effectiveMode === 2 && (
           <>
             <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-3">
-              <div className="text-xs font-semibold text-studio-cyan">
-                Hình Học Dải Cửa Sổ 6.58:1
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-studio-cyan">
+                  Hình Học Dải Cửa Sổ 6.58:1
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenCropWorkspace('strip')}
+                  className="text-[11px] flex items-center gap-1 px-2 py-0.5 rounded bg-studio-elevated hover:bg-studio-border text-studio-cyan border border-studio-cyan/30"
+                >
+                  <Crop className="w-3 h-3" />
+                  Viewport
+                </button>
               </div>
 
               <div>
@@ -739,11 +754,21 @@ export default function RightInspector({
         {effectiveMode === 3 && (
           <>
             <div className="rounded-lg bg-studio-surface/75 border border-studio-border p-3 space-y-3">
-              <div className="text-xs font-semibold text-studio-spotify">
-                Vi Chỉnh Độ Lệch ±X / ±Y (Dải 6.58:1)
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-studio-spotify">
+                  Vi Chỉnh Độ Lệch ±X / ±Y (Dải 6.58:1)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenCropWorkspace('video02')}
+                  className="text-[11px] flex items-center gap-1 px-2 py-0.5 rounded bg-studio-elevated hover:bg-studio-border text-studio-spotify border border-studio-spotify/30 shrink-0"
+                >
+                  <Crop className="w-3 h-3" />
+                  Viewport
+                </button>
               </div>
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Kéo chuột trực tiếp trên <strong>Ảnh 2</strong> ở khung giữa hoặc tinh chỉnh từng pixel bên dưới cho tới khi viền ghép khớp tuyệt đối.
+                Kéo chuột trực tiếp trên dải 6.58:1 ở khung Preview, mở <strong>Viewport</strong> để chỉnh vùng cắt gốc, hoặc tinh chỉnh từng pixel bên dưới.
               </p>
 
               {/* Offset Sliders + Numeric Inputs */}
@@ -980,6 +1005,21 @@ export default function RightInspector({
               </button>
             </div>
 
+            {selectedSegmentIds.length > 1 && (
+              <div className="rounded-lg bg-studio-cyan/10 border border-studio-cyan/40 px-2.5 py-2 flex items-center justify-between gap-2 text-xs">
+                <span className="text-studio-cyan font-semibold">
+                  Đang chọn {selectedSegmentIds.length} đoạn lời
+                </span>
+                <button
+                  type="button"
+                  onClick={onDeleteSelected}
+                  className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11px] font-medium"
+                >
+                  Xóa hết (Del)
+                </button>
+              </div>
+            )}
+
             {activeSegment ? (
               <>
                 {/* Depth Lane, Timing & Luminous Auto-Glow */}
@@ -987,7 +1027,7 @@ export default function RightInspector({
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-white flex items-center gap-1.5">
                       <Palette className="w-3.5 h-3.5 text-studio-crimson" />
-                      Tầng Hiển Thị (Lane), Màu & Auto-Glow
+                      Tầng Hiển Thị (Layer), Màu & Auto-Glow
                     </span>
                   </div>
 
@@ -1032,7 +1072,7 @@ export default function RightInspector({
                     <div>
                       <label className="block text-[10px] text-slate-400 mb-1 flex items-center gap-1">
                         <Layers className="w-2.5 h-2.5 text-studio-cyan" />
-                        Depth Lane
+                        Layer
                       </label>
                       <select
                         value={activeSegment.laneIndex ?? 0}
@@ -1047,14 +1087,16 @@ export default function RightInspector({
                               currentLaneCount: prev.lyricLaneCount ?? laneCount,
                               excludeSegmentId: activeSegment.id,
                             });
+                            const moved = prev.lyrics.map((s) =>
+                              s.id === activeSegment.id
+                                ? { ...s, laneIndex: resolved.laneIndex }
+                                : s
+                            );
+                            const compacted = compactLyricLanes(moved);
                             return {
                               ...prev,
-                              lyricLaneCount: resolved.nextLaneCount,
-                              lyrics: prev.lyrics.map((s) =>
-                                s.id === activeSegment.id
-                                  ? { ...s, laneIndex: resolved.laneIndex }
-                                  : s
-                              ),
+                              lyricLaneCount: compacted.laneCount,
+                              lyrics: compacted.lyrics,
                             };
                           });
                         }}

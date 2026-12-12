@@ -244,6 +244,66 @@ export function drawVideo02Cropped(
   }
 }
 
+/**
+ * Draws the FULL uncropped vertical source video frame (e.g. 1080x1920)
+ * for the Dedicated Crop / Viewport Workspace.
+ */
+export function drawFullVerticalSourceFrame(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeSec: number,
+  config: ProjectConfig,
+  media: PreviewMediaSources,
+  which: 'video01' | 'video02'
+): void {
+  ctx.clearRect(0, 0, width, height);
+  if (which === 'video01' && media.hasVideo01 && media.video01El && media.video01El.readyState >= 2) {
+    ctx.drawImage(media.video01El, 0, 0, width, height);
+    return;
+  }
+  if (which === 'video02' && media.hasVideo02 && media.video02El && media.video02El.readyState >= 2) {
+    ctx.drawImage(media.video02El, 0, 0, width, height);
+    return;
+  }
+
+  // Draw full vertical Spotify phone-screen simulation (header + playlist rows + mini player)
+  ctx.save();
+  ctx.fillStyle = '#121212';
+  ctx.fillRect(0, 0, width, height);
+
+  const scale = width / 1080;
+  const isV2 = which === 'video02';
+
+  // Top status & playlist header band
+  ctx.fillStyle = '#181a20';
+  ctx.fillRect(0, 0, width, height * 0.24);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.beginPath();
+  ctx.roundRect(width * 0.34, height * 0.055, width * 0.32, width * 0.32, 14 * scale);
+  ctx.fill();
+
+  // Middle playlist rows centered where default crop sits
+  const cropYStart = height * 0.27;
+  const cropH = height * 0.48;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, cropYStart, width, cropH);
+  ctx.clip();
+  ctx.translate(0, cropYStart);
+  drawSyntheticSpotifyFrame(ctx, width, cropH, timeSec, config, isV2);
+  ctx.restore();
+
+  // Bottom mini-player bar
+  ctx.fillStyle = '#1c1f26';
+  ctx.beginPath();
+  ctx.roundRect(24 * scale, height * 0.84, width - 48 * scale, 110 * scale, 16 * scale);
+  ctx.fill();
+  ctx.fillStyle = '#1DB954';
+  ctx.fillRect(48 * scale, height * 0.84 + 92 * scale, (width - 96 * scale) * 0.45, 5 * scale);
+  ctx.restore();
+}
+
 let offscreenBase: HTMLCanvasElement | null = null;
 let offscreenBlur: HTMLCanvasElement | null = null;
 

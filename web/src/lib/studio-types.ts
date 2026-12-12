@@ -3,12 +3,14 @@ import { ProjectConfig } from '../../../shared/schema';
 export type WorkflowStep = 1 | 2 | 3 | 4;
 export type LeftPanelTab = 'media' | 'lyrics' | 'effects';
 export type MobileActivePane = 'timeline' | 'left' | 'inspector';
+export type CropWorkspaceTarget = 'video01' | 'video02' | 'strip';
 
 export type SelectedTimelineItem =
   | { kind: 'lyric'; segmentId: string }
   | { kind: 'video02' }
   | { kind: 'video01' }
-  | { kind: 'bgm' };
+  | { kind: 'bgm' }
+  | { kind: 'none' };
 
 export interface LoadedMediaStatus {
   bgmLoaded: boolean;
@@ -31,6 +33,7 @@ export interface SavedProjectRecord {
 
 export type ExportJobPhase =
   | 'creating-release'
+  | 'uploading-media'
   | 'awaiting-assets'
   | 'dispatching'
   | 'queued'
@@ -41,11 +44,11 @@ export type ExportJobPhase =
 export interface BackgroundExportJob {
   id: string;
   jobTag: string;
+  releaseId?: number;
   projectId: string;
   projectName: string;
   resolution: '4k' | '1440p' | '1080p';
   fps: 60 | 120 | 30;
-  uploadMethod: 'release-drop' | 'direct-urls';
   phase: ExportJobPhase;
   stepDetail: string;
   createdAt: number;

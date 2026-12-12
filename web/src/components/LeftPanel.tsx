@@ -3,6 +3,7 @@
 import React, { useRef } from 'react';
 import {
   Copy,
+  Crop,
   FileAudio,
   FileDown,
   FileUp,
@@ -31,7 +32,9 @@ import {
   getEffectiveBgmDuration,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
+import { compactLyricLanes } from '../../../shared/timeline-utils';
 import {
+  CropWorkspaceTarget,
   LeftPanelTab,
   LoadedMediaStatus,
   SelectedTimelineItem,
@@ -47,8 +50,11 @@ interface LeftPanelProps {
   onTabChange: (tab: LeftPanelTab) => void;
   mediaStatus: LoadedMediaStatus;
   selectedItem: SelectedTimelineItem;
+  selectedSegmentIds: string[];
   currentTime: number;
   onSelectItem: (item: SelectedTimelineItem) => void;
+  onToggleSelectSegment: (segmentId: string, multi: boolean) => void;
+  onOpenCropWorkspace: (target: CropWorkspaceTarget) => void;
   onSeek: (time: number) => void;
   onUploadBgm: (file: File) => void;
   onUploadVideo01: (file: File) => void;
@@ -70,8 +76,11 @@ export default function LeftPanel({
   onTabChange,
   mediaStatus,
   selectedItem,
+  selectedSegmentIds,
   currentTime,
   onSelectItem,
+  onToggleSelectSegment,
+  onOpenCropWorkspace,
   onSeek,
   onUploadBgm,
   onUploadVideo01,
@@ -116,16 +125,20 @@ export default function LeftPanel({
       ...prev,
       lyrics: [...prev.lyrics, newSeg],
     }));
-    onSelectItem({ kind: 'lyric', segmentId: id });
+    onToggleSelectSegment(id, false);
     onSeek(start + 0.2);
   };
 
   const handleDeleteSegment = (segId: string) => {
-    // Persistent lanes rule: deleting a segment NEVER auto-deletes or shrinks lyricLaneCount!
-    onUpdateConfig((prev) => ({
-      ...prev,
-      lyrics: prev.lyrics.filter((s) => s.id !== segId),
-    }));
+    onUpdateConfig((prev) => {
+      const remaining = prev.lyrics.filter((s) => s.id !== segId);
+      const compacted = compactLyricLanes(remaining);
+      return {
+        ...prev,
+        lyricLaneCount: compacted.laneCount,
+        lyrics: compacted.lyrics,
+      };
+    });
   };
 
   const handleExportLyricsJson = () => {
@@ -467,17 +480,31 @@ export default function LeftPanel({
                   {config.video01.duration.toFixed(1)}s
                 </span>
               </div>
-              <button
-                id="upload-video01-btn"
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  v1InputRef.current?.click();
-                }}
-                className="mt-2.5 w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
-              >
-                {mediaStatus.video01Loaded ? 'Đổi Video 01' : 'Tải lên Video 01 (.mp4 / .mov)'}
-              </button>
+              <div className="mt-2.5 flex flex-col gap-1.5">
+                <button
+                  id="upload-video01-btn"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    v1InputRef.current?.click();
+                  }}
+                  className="w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
+                >
+                  {mediaStatus.video01Loaded ? 'Đổi Video 01' : 'Tải lên Video 01 (.mp4 / .mov)'}
+                </button>
+                <button
+                  id="left-v1-crop-viewport-btn"
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenCropWorkspace('video01');
+                  }}
+                  className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-cyan/40 text-xs font-medium text-studio-cyan flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Crop className="w-3 h-3" />
+                  <span>Chỉnh vùng cắt / Viewport</span>
+                </button>
+              </div>
             </div>
 
             {/* In All-Controls mode, also show Video 02 card right here */}
@@ -507,16 +534,29 @@ export default function LeftPanel({
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    v2InputRef.current?.click();
-                  }}
-                  className="mt-2.5 w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
-                >
-                  {mediaStatus.video02Loaded ? 'Đổi Video 02' : 'Tải lên Video 02 (.mp4 / .mov)'}
-                </button>
+                <div className="mt-2.5 flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      v2InputRef.current?.click();
+                    }}
+                    className="w-full h-7 rounded bg-studio-elevated hover:bg-studio-border text-xs font-medium text-slate-100 transition-colors"
+                  >
+                    {mediaStatus.video02Loaded ? 'Đổi Video 02' : 'Tải lên Video 02 (.mp4 / .mov)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCropWorkspace('video02');
+                    }}
+                    className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-spotify/40 text-xs font-medium text-studio-spotify flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Crop className="w-3 h-3" />
+                    <span>Chỉnh vùng cắt / Viewport</span>
+                  </button>
+                </div>
               </div>
             )}
           </>
@@ -770,6 +810,16 @@ export default function LeftPanel({
               >
                 {mediaStatus.video02Loaded ? 'Đổi file Video 02' : 'Tải lên Video 02 (.mp4 / .mov)'}
               </button>
+
+              <button
+                id="left-v2-crop-viewport-btn"
+                type="button"
+                onClick={() => onOpenCropWorkspace('video02')}
+                className="w-full h-7 rounded bg-studio-bg hover:bg-studio-elevated border border-studio-spotify/40 text-xs font-medium text-studio-spotify flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Crop className="w-3 h-3" />
+                <span>Chỉnh vùng cắt / Viewport</span>
+              </button>
             </div>
 
             {/* Video 02 Trim & Loop Speed */}
@@ -936,17 +986,18 @@ export default function LeftPanel({
 
             <div className="space-y-2">
               {config.lyrics.map((seg, idx) => {
-                const isSelected =
-                  selectedItem.kind === 'lyric' && selectedItem.segmentId === seg.id;
+                const isSelected = selectedSegmentIds.includes(seg.id);
                 const isPlayingNow =
                   currentTime >= seg.startTime && currentTime <= seg.endTime;
 
                 return (
                   <div
                     key={seg.id}
-                    onClick={() => {
-                      onSelectItem({ kind: 'lyric', segmentId: seg.id });
-                      onSeek(seg.startTime + 0.15);
+                    onClick={(e) => {
+                      onToggleSelectSegment(seg.id, e.ctrlKey || e.metaKey);
+                      if (!e.ctrlKey && !e.metaKey) {
+                        onSeek(seg.startTime + 0.15);
+                      }
                     }}
                     className={`rounded-lg border p-2.5 cursor-pointer transition-all ${
                       isSelected
