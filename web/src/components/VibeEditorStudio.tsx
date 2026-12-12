@@ -47,7 +47,7 @@ import {
 } from '@/lib/project-storage';
 import TopBar from './TopBar';
 import LeftPanel from './LeftPanel';
-import CenterPlayer from './CenterPlayer';
+import CenterPlayer, { FullscreenController } from './CenterPlayer';
 import RightInspector from './RightInspector';
 import TimelinePanel, { SpawnAnimationOrigin } from './TimelinePanel';
 import LyricTapSyncModal from './LyricTapSyncModal';
@@ -55,6 +55,7 @@ import ExportModal, { StartBackgroundExportPayload } from './ExportModal';
 import CropViewportModal from './CropViewportModal';
 import ProjectManagerDrawer from './ProjectManagerDrawer';
 import BackgroundExportWidget from './BackgroundExportWidget';
+import StartupMediaPicker, { StartupMediaSelection } from './StartupMediaPicker';
 
 export default function VibeEditorStudio() {
   const [projects, setProjects] = useState<SavedProjectRecord[]>(() => [
@@ -66,6 +67,9 @@ export default function VibeEditorStudio() {
   ]);
   const [activeProjectId, setActiveProjectId] = useState<string>('proj-initial');
   const [storageHydrated, setStorageHydrated] = useState<boolean>(false);
+  const [hadSavedProjects, setHadSavedProjects] = useState<boolean>(false);
+  const [showStartupPicker, setShowStartupPicker] = useState<boolean>(true);
+  const [startupPickerMode, setStartupPickerMode] = useState<'startup' | 'new-project'>('startup');
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(false);
 
   const [config, setConfig] = useState<ProjectConfig>(() => createDefaultProjectConfig());
@@ -86,6 +90,9 @@ export default function VibeEditorStudio() {
 
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [isPreviewMuted, setIsPreviewMuted] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [mediaFrameTick, setMediaFrameTick] = useState<number>(0);
   const [pxPerSec, setPxPerSec] = useState<number>(48);
   const [timelineHeight, setTimelineHeight] = useState<number>(256);
   const [trackVisibility, setTrackVisibility] = useState<TrackVisibilityState>({
@@ -127,6 +134,7 @@ export default function VibeEditorStudio() {
   const video01Ref = useRef<HTMLVideoElement | null>(null);
   const video02Ref = useRef<HTMLVideoElement | null>(null);
   const fitZoomHandlerRef = useRef<(() => void) | null>(null);
+  const fullscreenControllerRef = useRef<FullscreenController | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const lastFrameWallMsRef = useRef<number>(0);
 
@@ -143,6 +151,7 @@ export default function VibeEditorStudio() {
     const loaded = loadProjectsFromStorage();
     setProjects(loaded.projects);
     setActiveProjectId(loaded.activeProjectId);
+    setHadSavedProjects(loaded.hadSavedProjects);
     const activeRec =
       loaded.projects.find((p) => p.id === loaded.activeProjectId) ?? loaded.projects[0];
     if (activeRec) {
@@ -243,6 +252,14 @@ export default function VibeEditorStudio() {
       URL.revokeObjectURL(url);
     };
   }, []);
+
+  // Keep preview audio mute & volume live-synced (never interrupts playback)
+  useEffect(() => {
+    const audio = bgmAudioRef.current;
+    if (!audio) return;
+    audio.muted = isPreviewMuted;
+    audio.volume = clamp(config.bgm.volume, 0, 1);
+  }, [config.bgm.volume, isPreviewMuted]);
 
   // ================= SELECTION HELPERS =================
   const handleSelectItem = useCallback((item: SelectedTimelineItem) => {
@@ -862,9 +879,15 @@ export default function VibeEditorStudio() {
   }, [currentTime, selectedItem, updateConfig]);
 
   // ================= FULL KEYBOARD SHORTCUTS =================
-  // Ignore ONLY when focus is inside <input>, <textarea>, or contentEditable!
+  // Ignore ONLY when focus is inside <input>, <textarea>, or contentEditable (and <select> for F)!
   useEffect(() => {
-    if (isTapSyncOpen || isExportOpen || isProjectDrawerOpen || cropWorkspaceTarget !== null) {
+    if (
+      showStartupPicker ||
+      isTapSyncOpen ||
+      isExportOpen ||
+      isProjectDrawerOpen ||
+      cropWorkspaceTarget !== null
+    ) {
       return;
     }
 
@@ -878,17 +901,52 @@ export default function VibeEditorStudio() {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (isFullscreen) {
+          fullscreenControllerRef.current?.exit();
+        } else {
+          handleClearSelection();
+        }
+        return;
+      }
+
+      if (!mod && !e.altKey && key === 'f' && tag !== 'select') {
+        e.preventDefault();
+        fullscreenControllerRef.current?.toggle();
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+        return;
+      }
+      if (e.code === 'ArrowLeft') {
+        e.preventDefault();
+        stepFrame(e.shiftKey ? -10 : -1);
+        return;
+      }
+      if (e.code === 'ArrowRight') {
+        e.preventDefault();
+        stepFrame(e.shiftKey ? 10 : 1);
+        return;
+      }
+
+      // While watching Fullscreen Preview, support M mute toggle & block editing shortcuts
+      if (isFullscreen) {
+        if (!mod && !e.altKey && key === 'm') {
+          e.preventDefault();
+          setIsPreviewMuted((v) => !v);
+        }
+        return;
+      }
+
       if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedSegmentIds.length > 0) {
           e.preventDefault();
           handleDeleteSelected();
         }
-        return;
-      }
-
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        handleClearSelection();
         return;
       }
 
@@ -933,21 +991,6 @@ export default function VibeEditorStudio() {
         return;
       }
 
-      if (e.code === 'Space') {
-        e.preventDefault();
-        togglePlay();
-        return;
-      }
-      if (e.code === 'ArrowLeft') {
-        e.preventDefault();
-        stepFrame(e.shiftKey ? -10 : -1);
-        return;
-      }
-      if (e.code === 'ArrowRight') {
-        e.preventDefault();
-        stepFrame(e.shiftKey ? 10 : 1);
-        return;
-      }
       if (activeStep === 2 && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
         e.preventDefault();
         const delta = e.code === 'ArrowUp' ? -0.002 : 0.002;
@@ -995,35 +1038,159 @@ export default function VibeEditorStudio() {
     handleTrimRightAtPlayhead,
     handleUndo,
     isExportOpen,
+    isFullscreen,
     isProjectDrawerOpen,
     isTapSyncOpen,
     selectedSegmentIds.length,
+    showStartupPicker,
     stepFrame,
     togglePlay,
     updateConfig,
   ]);
 
-  // ================= MULTI-PROJECT ACTIONS =================
+  // ================= MULTI-PROJECT & STARTUP MEDIA PICKER ACTIONS =================
   const handleCreateNewProject = useCallback(() => {
     pausePlayback();
-    const newRec = createBlankNewProject(projects.length);
-    const nextList = [newRec, ...projects];
-    setProjects(nextList);
-    setActiveProjectId(newRec.id);
-    setConfig(newRec.config);
-    saveProjectsToStorage(nextList, newRec.id);
-    undoStackRef.current = [];
-    redoStackRef.current = [];
-    setCurrentTime(0);
-    setActiveStep(1);
-    setAllControlsMode(false);
-    setTrackVisibility({ video02: true, video01: true, bgm: true });
-    setSelectedLayerIndex(null);
-    if (newRec.config.lyrics[0]) {
-      setSelectedItem({ kind: 'lyric', segmentId: newRec.config.lyrics[0].id });
-      setSelectedSegmentIds([newRec.config.lyrics[0].id]);
+    setIsFullscreen(false);
+    setIsProjectDrawerOpen(false);
+    setStartupPickerMode('new-project');
+    setShowStartupPicker(true);
+  }, [pausePlayback]);
+
+  const handleStartFromMediaPicker = useCallback(
+    (selection: StartupMediaSelection) => {
+      pausePlayback();
+
+      // Store raw Files for seamless background 1-click export
+      bgmFileRef.current = selection.bgmFile;
+      video01FileRef.current = selection.video01File;
+      const effectiveV2File =
+        selection.video02File ??
+        (selection.reuseVideo01AsVideo02 ? selection.video01File : null);
+      video02FileRef.current = effectiveV2File;
+
+      // Replace previous Object URLs safely
+      if (bgmUrl) URL.revokeObjectURL(bgmUrl);
+      if (video01Url) URL.revokeObjectURL(video01Url);
+      if (video02Url) URL.revokeObjectURL(video02Url);
+
+      const nextBgmUrl = URL.createObjectURL(selection.bgmFile);
+      const nextV1Url = URL.createObjectURL(selection.video01File);
+      const nextV2Url = effectiveV2File ? URL.createObjectURL(effectiveV2File) : null;
+
+      setBgmUrl(nextBgmUrl);
+      setVideo01Url(nextV1Url);
+      setVideo02Url(nextV2Url);
+      setWaveformPeaks(
+        selection.bgmPeaks.length > 0 ? selection.bgmPeaks : createFallbackPeaks(220)
+      );
+
+      const applyMediaToConfig = (base: ProjectConfig): ProjectConfig => {
+        const ratio = getAspectRatioValue(base.render);
+        const v1Crop = computeCenteredCropForRatio(
+          selection.video01Width,
+          selection.video01Height,
+          ratio
+        );
+        const v2Width = effectiveV2File ? selection.video02Width : base.video02.sourceWidth;
+        const v2Height = effectiveV2File ? selection.video02Height : base.video02.sourceHeight;
+        const v2Crop = effectiveV2File
+          ? computeCenteredCropForRatio(v2Width, v2Height, ratio)
+          : base.video02.crop;
+
+        return {
+          ...base,
+          projectName: selection.projectName || base.projectName,
+          bgm: {
+            ...base.bgm,
+            fileName: selection.bgmFile.name,
+            duration: selection.bgmDuration,
+            trimStart: 0,
+            trimEnd: selection.bgmDuration,
+          },
+          video01: {
+            ...base.video01,
+            fileName: selection.video01File.name,
+            sourceWidth: selection.video01Width,
+            sourceHeight: selection.video01Height,
+            duration: selection.video01Duration,
+            trimStart: 0,
+            trimEnd: selection.video01Duration,
+            crop: v1Crop,
+          },
+          video02: effectiveV2File
+            ? {
+                ...base.video02,
+                fileName: effectiveV2File.name,
+                sourceWidth: v2Width,
+                sourceHeight: v2Height,
+                duration: selection.video02Duration,
+                trimStart: 0,
+                trimEnd: selection.video02Duration,
+                crop: v2Crop,
+              }
+            : base.video02,
+          activeBar: {
+            ...base.activeBar,
+            video2StartTime: 0,
+            alignmentConfirmed: false,
+          },
+        };
+      };
+
+      if (startupPickerMode === 'new-project') {
+        const blank = createBlankNewProject(projects.length);
+        const populatedConfig = applyMediaToConfig(blank.config);
+        const newRec: SavedProjectRecord = {
+          ...blank,
+          config: populatedConfig,
+        };
+        const nextList = [newRec, ...projects];
+        setProjects(nextList);
+        setActiveProjectId(newRec.id);
+        setConfig(populatedConfig);
+        saveProjectsToStorage(nextList, newRec.id);
+        setSelectedLayerIndex(null);
+        if (populatedConfig.lyrics[0]) {
+          setSelectedItem({ kind: 'lyric', segmentId: populatedConfig.lyrics[0].id });
+          setSelectedSegmentIds([populatedConfig.lyrics[0].id]);
+        } else {
+          setSelectedItem({ kind: 'none' });
+          setSelectedSegmentIds([]);
+        }
+      } else {
+        setConfig((prev) => applyMediaToConfig(prev));
+      }
+
+      setMediaStatus({
+        bgmLoaded: true,
+        video01Loaded: true,
+        video02Loaded: Boolean(effectiveV2File),
+        isSyntheticDemo: false,
+      });
+      setHadSavedProjects(true);
+      undoStackRef.current = [];
+      redoStackRef.current = [];
+      setCurrentTime(0);
+      setActiveStep(1);
+      setAllControlsMode(false);
+      setTrackVisibility({ video02: true, video01: true, bgm: true });
+      setShowStartupPicker(false);
+
+      // Fit the newly expanded timeline (+30s headroom) into viewport once rendered
+      window.setTimeout(() => {
+        fitZoomHandlerRef.current?.();
+      }, 120);
+    },
+    [bgmUrl, pausePlayback, projects, startupPickerMode, video01Url, video02Url]
+  );
+
+  const handleOpenSavedProjectsFromPicker = useCallback(() => {
+    setShowStartupPicker(false);
+    if (startupPickerMode === 'new-project' || projects.length > 1) {
+      setIsProjectDrawerOpen(true);
     }
-  }, [pausePlayback, projects]);
+  }, [projects.length, startupPickerMode]);
 
   const handleSwitchProject = useCallback(
     (projectId: string) => {
@@ -1880,13 +2047,20 @@ export default function VibeEditorStudio() {
   return (
     <div className="w-screen h-screen bg-studio-bg text-slate-100 flex flex-col overflow-hidden relative">
       {/* Hidden synchronized HTML5 Media Elements */}
-      <audio ref={bgmAudioRef} src={bgmUrl ?? undefined} preload="auto" />
+      <audio
+        ref={bgmAudioRef}
+        src={bgmUrl ?? undefined}
+        muted={isPreviewMuted}
+        preload="auto"
+      />
       <video
         ref={video01Ref}
         src={video01Url ?? undefined}
         muted
         playsInline
         preload="auto"
+        onLoadedData={() => setMediaFrameTick((n) => n + 1)}
+        onSeeked={() => setMediaFrameTick((n) => n + 1)}
         className="hidden"
       />
       <video
@@ -1896,6 +2070,8 @@ export default function VibeEditorStudio() {
         playsInline
         loop
         preload="auto"
+        onLoadedData={() => setMediaFrameTick((n) => n + 1)}
+        onSeeked={() => setMediaFrameTick((n) => n + 1)}
         className="hidden"
       />
 
@@ -1967,8 +2143,16 @@ export default function VibeEditorStudio() {
             currentTime={currentTime}
             programDuration={programDuration}
             isPlaying={isPlaying}
+            isMuted={isPreviewMuted}
+            isFullscreen={isFullscreen}
+            mediaFrameTick={mediaFrameTick}
             mediaSources={mediaSources}
+            onFullscreenChange={setIsFullscreen}
+            onRegisterFullscreenController={(ctrl) => {
+              fullscreenControllerRef.current = ctrl;
+            }}
             onTogglePlay={togglePlay}
+            onToggleMute={() => setIsPreviewMuted((v) => !v)}
             onSeek={seekTo}
             onStepFrame={stepFrame}
             onStepChange={handleStepChange}
@@ -2134,6 +2318,25 @@ export default function VibeEditorStudio() {
         onDownloadProjectJson={handleDownloadProjectJson}
         onStartBackgroundExport={handleStartBackgroundExport}
         onUpdateConfig={updateConfig}
+      />
+
+      {/* 8. Quick Media Onboarding / New Project Picker */}
+      <StartupMediaPicker
+        isOpen={showStartupPicker}
+        mode={startupPickerMode}
+        initialProjectName={
+          startupPickerMode === 'new-project'
+            ? `Dự án mới #${projects.length + 1}`
+            : config.projectName
+        }
+        savedProjectsCount={projects.length}
+        hasSavedProjects={hadSavedProjects || projects.length > 1}
+        onStartEditing={handleStartFromMediaPicker}
+        onOpenSavedProjects={handleOpenSavedProjectsFromPicker}
+        onUseDemoSample={() => {
+          setShowStartupPicker(false);
+          void handleLoadSyntheticDemo();
+        }}
       />
     </div>
   );

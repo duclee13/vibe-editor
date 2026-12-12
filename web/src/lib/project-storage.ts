@@ -16,6 +16,7 @@ export function generateProjectId(): string {
 export function loadProjectsFromStorage(): {
   projects: SavedProjectRecord[];
   activeProjectId: string;
+  hadSavedProjects: boolean;
 } {
   if (typeof window === 'undefined') {
     const fallbackId = 'proj-default';
@@ -28,6 +29,7 @@ export function loadProjectsFromStorage(): {
         },
       ],
       activeProjectId: fallbackId,
+      hadSavedProjects: false,
     };
   }
 
@@ -50,6 +52,7 @@ export function loadProjectsFromStorage(): {
           return {
             projects: normalized,
             activeProjectId: activeExists && savedActive ? savedActive : normalized[0].id,
+            hadSavedProjects: true,
           };
         }
       }
@@ -69,6 +72,7 @@ export function loadProjectsFromStorage(): {
   return {
     projects: [initialRecord],
     activeProjectId: initialId,
+    hadSavedProjects: false,
   };
 }
 
