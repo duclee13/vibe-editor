@@ -460,7 +460,7 @@ export default function RightInspector({
           {inspectKind === 'none' && <Film className="w-3.5 h-3.5 text-white/55 shrink-0" />}
           <span className="text-[13px] font-semibold text-white truncate tracking-[-0.01em]">
             {inspectKind === 'lyric' && 'Văn bản & Hiệu ứng'}
-            {inspectKind === 'video01' && 'Video 01 (Nền 65:48)'}
+            {inspectKind === 'video01' && 'Video 01 (Nền 145:108)'}
             {inspectKind === 'video02' && 'Video 02 (Hàng 2/5)'}
             {inspectKind === 'bgm' && 'Nhạc nền (BGM)'}
             {inspectKind === 'none' && 'Tổng quan Dự án'}
@@ -488,8 +488,9 @@ export default function RightInspector({
               <div className="flex items-center justify-between">
                 <span className="text-[12.5px] font-semibold text-white">Khung hình & Xuất</span>
                 <span className="px-2 py-[1px] rounded-full bg-[#0A84FF]/15 text-[#0A84FF] text-[10.5px] font-mono tabular-nums">
-                  {config.render.aspectRatioPreset === '780:576'
-                    ? '65:48'
+                  {config.render.aspectRatioPreset === '780:576' ||
+                  config.render.aspectRatioPreset === '65:48'
+                    ? '145:108'
                     : config.render.aspectRatioPreset}
                 </span>
               </div>
@@ -519,7 +520,7 @@ export default function RightInspector({
                 className="w-full h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[12px] font-medium text-white/90 flex items-center justify-center gap-1.5 transition-colors"
               >
                 <Crop className="w-3.5 h-3.5 text-[#0A84FF]" />
-                <span>Cài đặt khung 65:48 & Hàng 2/5</span>
+                <span>Cài đặt khung 145:108 & Hàng 2/5</span>
               </button>
             </div>
 
@@ -789,7 +790,7 @@ export default function RightInspector({
             >
               <Crop className="w-3.5 h-3.5" />
               <span>
-                Căn khung 65:48 ({config.video01.crop.width}×{config.video01.crop.height})
+                Căn khung 145:108 ({config.video01.crop.width}×{config.video01.crop.height})
               </span>
             </button>
 
@@ -1086,7 +1087,7 @@ export default function RightInspector({
               <p className="text-[11px] text-white/60 leading-relaxed">
                 {isV2Unlocked
                   ? 'Đã mở khóa tạm thời để vi chỉnh ΔX / ΔY. Sẽ tự khóa lại khi chuyển mục.'
-                  : 'Video 02 tự động khớp 100% khung 65:48 của Video 01. Bấm nút đỏ nếu cần vi chỉnh lệch pixel.'}
+                  : 'Video 02 tự động khớp 100% khung 145:108 của Video 01. Bấm nút đỏ nếu cần vi chỉnh lệch pixel.'}
               </p>
             </div>
 

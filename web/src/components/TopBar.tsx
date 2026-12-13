@@ -114,7 +114,7 @@ export default function TopBar({
               id: 'topbar-tab-settings',
               label: 'Cài đặt',
               icon: <Crop className="w-3.5 h-3.5 hidden sm:block" />,
-              title: 'Căn khung 65:48 & Dải nhạc Hàng 2/5',
+              title: 'Căn khung 145:108 & Dải nhạc Hàng 2/5',
             },
           ]}
         />
@@ -172,7 +172,7 @@ export default function TopBar({
           onClick={onToggleTabletRightDrawer}
           title="Mở bảng Thuộc tính (Inspector)"
           aria-label="Mở bảng Thuộc tính"
-          className="hidden md:flex xl:hidden w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] items-center justify-center text-white/80 hover:text-white transition-colors shrink-0"
+          className="hidden md:flex lg:hidden w-8 h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] items-center justify-center text-white/80 hover:text-white transition-colors shrink-0"
         >
           <PanelRight className="w-4 h-4" />
         </button>

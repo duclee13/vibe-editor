@@ -345,10 +345,11 @@ export default function CenterPlayer({
   );
 
   const ratioBadgeLabel =
-    config.render.aspectRatioPreset === '780:576'
-      ? '65:48'
+    config.render.aspectRatioPreset === '780:576' ||
+    config.render.aspectRatioPreset === '65:48'
+      ? '145:108'
       : config.render.aspectRatioPreset === 'custom'
-        ? `${config.render.customRatioWidth ?? 650}:${config.render.customRatioHeight ?? 480}`
+        ? `${config.render.customRatioWidth ?? 870}:${config.render.customRatioHeight ?? 648}`
         : config.render.aspectRatioPreset;
 
   return (
@@ -604,7 +605,7 @@ export default function CenterPlayer({
             id="open-crop-viewport-btn"
             type="button"
             onClick={() => onOpenCropWorkspace('video01')}
-            title="Căn khung cắt 65:48 & Dải nhạc Hàng 2/5"
+            title="Căn khung cắt 145:108 & Dải nhạc Hàng 2/5"
             className="hidden sm:inline-flex h-6 px-2 rounded-full bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[11px] font-mono tabular-nums text-white/75 hover:text-white items-center gap-1 transition-colors shrink-0"
           >
             <Crop className="w-3 h-3 text-[#0A84FF]" />

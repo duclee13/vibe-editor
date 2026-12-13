@@ -444,7 +444,7 @@ export default function LeftPanel({
                   </div>
                   <div className="min-w-0">
                     <div className="text-[12.5px] font-semibold text-white truncate">
-                      Video 01 (Nền 65:48)
+                      Video 01 (Nền 145:108)
                     </div>
                     <div className="text-[11px] text-white/50 truncate">
                       {mediaStatus.video01Loaded
@@ -729,7 +729,9 @@ export default function LeftPanel({
                 {ASPECT_RATIO_OPTIONS.map((opt) => {
                   const active =
                     config.render.aspectRatioPreset === opt.preset ||
-                    (config.render.aspectRatioPreset === '780:576' && opt.preset === '65:48');
+                    ((config.render.aspectRatioPreset === '780:576' ||
+                      config.render.aspectRatioPreset === '65:48') &&
+                      opt.preset === '145:108');
                   return (
                     <button
                       key={opt.preset}

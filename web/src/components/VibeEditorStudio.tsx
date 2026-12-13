@@ -26,7 +26,6 @@ import {
   deleteLyricLayer,
   intervalsOverlap,
   reorderLyricLayer,
-  resolveNonOverlappingLane,
   sanitizeAllLyricLaneCollisions,
   trimLyricSegmentLeft,
 } from '../../../shared/timeline-utils';
@@ -615,35 +614,65 @@ export default function VibeEditorStudio() {
   }, [applyPreviewVolume]);
 
   // ================= SELECTION HELPERS =================
-  const handleSelectItem = useCallback((item: SelectedTimelineItem) => {
-    setSelectedItem(item);
-    setSelectedLayerIndex(null);
-    if (item.kind === 'lyric') {
-      setSelectedSegmentIds([item.segmentId]);
-    } else {
-      setSelectedSegmentIds([]);
-    }
-  }, []);
-
-  const handleToggleSelectSegment = useCallback((segmentId: string, multi: boolean) => {
-    setSelectedLayerIndex(null);
-    if (!multi) {
-      setSelectedSegmentIds([segmentId]);
-      setSelectedItem({ kind: 'lyric', segmentId });
-      return;
-    }
-
-    setSelectedSegmentIds((prev) => {
-      const exists = prev.includes(segmentId);
-      const next = exists ? prev.filter((id) => id !== segmentId) : [...prev, segmentId];
-      if (next.length > 0) {
-        setSelectedItem({ kind: 'lyric', segmentId: next[next.length - 1] });
+  const revealRightInspectorForText = useCallback(
+    (options?: { deferMobileSwitch?: boolean }) => {
+      setTabletLeftOpen(false);
+      if (typeof window !== 'undefined') {
+        const vw = window.innerWidth;
+        if (vw >= 768 && vw < 1024) {
+          setTabletRightOpen(true);
+        } else if (vw < 768 && !options?.deferMobileSwitch) {
+          setMobilePane('inspector');
+        }
       } else {
-        setSelectedItem({ kind: 'none' });
+        setTabletRightOpen(true);
       }
-      return next;
-    });
-  }, []);
+    },
+    []
+  );
+
+  const handleSelectItem = useCallback(
+    (item: SelectedTimelineItem) => {
+      setSelectedItem(item);
+      setSelectedLayerIndex(null);
+      if (item.kind === 'lyric') {
+        setSelectedSegmentIds([item.segmentId]);
+        revealRightInspectorForText();
+      } else {
+        setSelectedSegmentIds([]);
+      }
+    },
+    [revealRightInspectorForText]
+  );
+
+  const handleToggleSelectSegment = useCallback(
+    (
+      segmentId: string,
+      multi: boolean,
+      options?: { deferMobileSwitch?: boolean }
+    ) => {
+      setSelectedLayerIndex(null);
+      if (!multi) {
+        setSelectedSegmentIds([segmentId]);
+        setSelectedItem({ kind: 'lyric', segmentId });
+        revealRightInspectorForText(options);
+        return;
+      }
+
+      setSelectedSegmentIds((prev) => {
+        const exists = prev.includes(segmentId);
+        const next = exists ? prev.filter((id) => id !== segmentId) : [...prev, segmentId];
+        if (next.length > 0) {
+          setSelectedItem({ kind: 'lyric', segmentId: next[next.length - 1] });
+          revealRightInspectorForText(options);
+        } else {
+          setSelectedItem({ kind: 'none' });
+        }
+        return next;
+      });
+    },
+    [revealRightInspectorForText]
+  );
 
   const handleSelectLayer = useCallback(
     (laneIndex: number) => {
@@ -653,11 +682,12 @@ export default function VibeEditorStudio() {
       setSelectedSegmentIds(ids);
       if (ids.length > 0) {
         setSelectedItem({ kind: 'lyric', segmentId: ids[0] });
+        revealRightInspectorForText();
       } else {
         setSelectedItem({ kind: 'none' });
       }
     },
-    [config.lyrics]
+    [config.lyrics, revealRightInspectorForText]
   );
 
   const handleClearSelection = useCallback(() => {
@@ -973,88 +1003,13 @@ export default function VibeEditorStudio() {
       });
     });
 
-    updateConfig((prev) => {
-      const placed = [...prev.lyrics];
-      let runningLaneCount = Math.max(
-        1,
-        prev.lyricLaneCount ?? 1,
-        prev.lyrics.reduce((m, s) => Math.max(m, (s.laneIndex ?? 0) + 1), 1)
-      );
-
-      batch.forEach((src, idx) => {
-        const relOffset = src.startTime - minStart;
-        const dur = Math.max(0.3, src.endTime - src.startTime);
-        const nextStart = Number(Math.max(0, anchorStart + relOffset).toFixed(3));
-        const nextEnd = Number((nextStart + dur).toFixed(3));
-
-        const resolved = resolveNonOverlappingLane({
-          segments: placed,
-          startTime: nextStart,
-          endTime: nextEnd,
-          preferredLane: src.laneIndex ?? 0,
-          currentLaneCount: runningLaneCount,
-        });
-        runningLaneCount = resolved.nextLaneCount;
-
-        placed.push(cloneSegmentAtTime(src, newIds[idx], nextStart, resolved.laneIndex));
-      });
-
-      const sanitized = sanitizeAllLyricLaneCollisions(placed, {
-        priorityIds: new Set(newIds),
-        compactEmptyLanes: true,
-      });
-      return {
-        ...prev,
-        lyricLaneCount: sanitized.laneCount,
-        lyrics: sanitized.lyrics,
-      };
-    });
-
-    setSpawnOrigins(origins);
-    setSelectedLayerIndex(null);
-    setSelectedSegmentIds(newIds);
-    if (newIds.length > 0) {
-      setSelectedItem({ kind: 'lyric', segmentId: newIds[newIds.length - 1] });
-    }
-  }, [config, currentTime, resolveSelectedSegments, updateConfig]);
-
-  const handleDuplicateBatch = useCallback(
-    (sources: LyricSegment[]) => {
-      if (sources.length === 0) return;
-      const newIds: string[] = [];
-      const origins: SpawnAnimationOrigin[] = [];
-      const stamp = Date.now().toString(36);
-
-      sources.forEach((src, idx) => {
-        const newId = `seg-${stamp}-d${idx}-${Math.random().toString(36).slice(2, 5)}`;
-        newIds.push(newId);
-        origins.push({
-          segmentId: newId,
-          fromStartTime: src.startTime,
-          fromEndTime: src.endTime,
-          fromLaneIndex: src.laneIndex ?? 0,
-        });
-      });
-
       updateConfig((prev) => {
         const placed = [...prev.lyrics];
-        let runningLaneCount = Math.max(
-          1,
-          prev.lyricLaneCount ?? 1,
-          prev.lyrics.reduce((m, s) => Math.max(m, (s.laneIndex ?? 0) + 1), 1)
-        );
 
-        sources.forEach((src, idx) => {
-          const resolved = resolveNonOverlappingLane({
-            segments: placed,
-            startTime: src.startTime,
-            endTime: src.endTime,
-            preferredLane: src.laneIndex ?? 0,
-            currentLaneCount: runningLaneCount,
-            forceBelowPreferred: true,
-          });
-          runningLaneCount = resolved.nextLaneCount;
-          placed.push(cloneSegmentAtTime(src, newIds[idx], src.startTime, resolved.laneIndex));
+        batch.forEach((src, idx) => {
+          const relOffset = src.startTime - minStart;
+          const nextStart = Number(Math.max(0, anchorStart + relOffset).toFixed(3));
+          placed.push(cloneSegmentAtTime(src, newIds[idx], nextStart, src.laneIndex ?? 0));
         });
 
         const sanitized = sanitizeAllLyricLaneCollisions(placed, {
@@ -1073,9 +1028,59 @@ export default function VibeEditorStudio() {
       setSelectedSegmentIds(newIds);
       if (newIds.length > 0) {
         setSelectedItem({ kind: 'lyric', segmentId: newIds[newIds.length - 1] });
+        revealRightInspectorForText({ deferMobileSwitch: true });
       }
     },
-    [updateConfig]
+    [config, currentTime, resolveSelectedSegments, revealRightInspectorForText, updateConfig]
+  );
+
+  const handleDuplicateBatch = useCallback(
+    (sources: LyricSegment[]) => {
+      if (sources.length === 0) return;
+      const newIds: string[] = [];
+      const origins: SpawnAnimationOrigin[] = [];
+      const stamp = Date.now().toString(36);
+
+      sources.forEach((src, idx) => {
+        const newId = `seg-${stamp}-d${idx}-${Math.random().toString(36).slice(2, 5)}`;
+        newIds.push(newId);
+        origins.push({
+          segmentId: newId,
+          fromStartTime: src.startTime,
+          fromEndTime: src.endTime,
+          fromLaneIndex: (src.laneIndex ?? 0) + 1,
+        });
+      });
+
+      updateConfig((prev) => {
+        const placed = [...prev.lyrics];
+
+        sources.forEach((src, idx) => {
+          placed.push(
+            cloneSegmentAtTime(src, newIds[idx], src.startTime, src.laneIndex ?? 0)
+          );
+        });
+
+        const sanitized = sanitizeAllLyricLaneCollisions(placed, {
+          priorityIds: new Set(newIds),
+          compactEmptyLanes: true,
+        });
+        return {
+          ...prev,
+          lyricLaneCount: sanitized.laneCount,
+          lyrics: sanitized.lyrics,
+        };
+      });
+
+      setSpawnOrigins(origins);
+      setSelectedLayerIndex(null);
+      setSelectedSegmentIds(newIds);
+      if (newIds.length > 0) {
+        setSelectedItem({ kind: 'lyric', segmentId: newIds[newIds.length - 1] });
+        revealRightInspectorForText({ deferMobileSwitch: true });
+      }
+    },
+    [revealRightInspectorForText, updateConfig]
   );
 
   const handleDuplicateSegmentById = useCallback(
@@ -1512,7 +1517,7 @@ export default function VibeEditorStudio() {
       const applyMediaToConfig = (base: ProjectConfig): ProjectConfig => {
         const nextRender = {
           ...base.render,
-          aspectRatioPreset: '65:48' as const,
+          aspectRatioPreset: '145:108' as const,
         };
         const ratio = getAspectRatioValue(nextRender);
         const v1Crop = computeCenteredCropForRatio(
@@ -1637,7 +1642,7 @@ export default function VibeEditorStudio() {
       setTrackVisibility({ video02: true, video01: true, bgm: true });
       setShowStartupPicker(false);
 
-      // Auto-Flow: Open the 65:48 Crop / Viewport alignment step first right after media selection!
+      // Auto-Flow: Open the 145:108 Crop / Viewport alignment step first right after media selection!
       setActiveMainTab('settings');
       setCropWorkspaceTarget('video01');
 
@@ -2724,6 +2729,7 @@ export default function VibeEditorStudio() {
       onClearSpawnOrigins={() => setSpawnOrigins([])}
       onSelectItem={handleSelectItem}
       onToggleSelectSegment={handleToggleSelectSegment}
+      onRevealTextInspector={() => revealRightInspectorForText()}
       onSelectLayer={handleSelectLayer}
       onClearSelection={handleClearSelection}
       onDeleteSelected={handleDeleteSelected}
@@ -2839,11 +2845,11 @@ export default function VibeEditorStudio() {
           />
         </div>
 
-        <div className="hidden xl:flex h-full shrink-0">{rightInspectorEl}</div>
+        <div className="hidden lg:flex h-full shrink-0">{rightInspectorEl}</div>
 
         {tabletRightOpen && (
           <div
-            className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/60 backdrop-blur-sm justify-end"
+            className="hidden md:flex lg:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/60 backdrop-blur-sm justify-end"
             onClick={() => setTabletRightOpen(false)}
           >
             <div className="w-[340px] max-w-sm h-full shadow-apple-sheet" onClick={(e) => e.stopPropagation()}>
@@ -2941,7 +2947,7 @@ export default function VibeEditorStudio() {
         onImportProjectJson={(f) => void handleImportProjectJson(f)}
       />
 
-      {/* 6. Dedicated Cài đặt (65:48 Crop + Row 2/5 Music Bar + Red Safety Lock + Scrubber) */}
+      {/* 6. Dedicated Cài đặt (145:108 Crop + Row 2/5 Music Bar + Red Safety Lock + Scrubber) */}
       <CropViewportModal
         isOpen={cropWorkspaceTarget !== null}
         initialTarget={cropWorkspaceTarget ?? 'video01'}

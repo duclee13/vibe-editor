@@ -1,4 +1,12 @@
-export type AspectRatioPreset = '65:48' | '780:576' | '4:3' | '16:9' | '9:16' | '1:1' | 'custom';
+export type AspectRatioPreset =
+  | '145:108'
+  | '65:48'
+  | '780:576'
+  | '4:3'
+  | '16:9'
+  | '9:16'
+  | '1:1'
+  | 'custom';
 export type LyricColorMode = 'white-all' | 'white-accent' | 'accent-all' | 'white-to-accent';
 export type EntryDirection = 'left' | 'right' | 'top' | 'bottom' | 'none';
 export type RevealMode = 'word-by-word' | 'line-by-line';
@@ -16,7 +24,12 @@ export type EasingPreset = 'expo-out' | 'cubic-out' | 'back-out' | 'smooth' | 'l
 export const RIGHT_SCROLLBAR_TRIM_RATIO = 0.0158;
 
 /**
- * Row 2 of 5 fixed horizontal music bar inside the 65:48 frame (top: 20%, height: 20%).
+ * Primary simplified 870:648 aspect ratio (870 ÷ 6 = 145, 648 ÷ 6 = 108).
+ */
+export const PRIMARY_ASPECT_RATIO = 145 / 108;
+
+/**
+ * Row 2 of 5 fixed horizontal music bar inside the 145:108 frame (top: 20%, height: 20%).
  */
 export const MUSIC_BAR_TOTAL_ROWS = 5;
 export const MUSIC_BAR_ROW_TOP_NORM = 0.2;
@@ -187,7 +200,7 @@ export interface ProjectConfig {
     crop: CropRect;
   };
   activeBar: {
-    aspectRatio: number;            // (65/48)*5 = 6.7708 (Row 2 of 5)
+    aspectRatio: number;            // (145/108)*5 = 6.7130 (Row 2 of 5)
     yNormalized: number;            // locked to 0.20 (top 20%)
     activateAt: number;             // giây trên timeline
     blurTransitionDuration: number; // 0.5s
@@ -217,7 +230,7 @@ export interface ProjectConfig {
   render: {
     resolution: '4k' | '1440p' | '1080p'; // mặc định '4k'
     fps: 60 | 120 | 30;                   // mặc định 60, tối đa 120
-    aspectRatioPreset: AspectRatioPreset; // mặc định '65:48'
+    aspectRatioPreset: AspectRatioPreset; // mặc định '145:108'
     customRatioWidth?: number;
     customRatioHeight?: number;
     entryBezier: [number, number, number, number]; // mặc định [0.16, 1, 0.3, 1]
@@ -254,7 +267,7 @@ export const VIBE_TEMPLATES: VibeTemplateMeta[] = [
     name: 'Spotify Luminous Lyrics',
     badge: '4K · 60-120fps',
     description:
-      'Khung 65:48 tự gọt 1.58% thanh cuộn phải, dải nhạc Hàng 2/5, nền mờ Gaussian & Rich Character Auto-Glow.',
+      'Khung 145:108 tự gọt 1.58% thanh cuộn phải, dải nhạc Hàng 2/5, nền mờ Gaussian & Rich Character Auto-Glow.',
     available: true,
   },
   {
@@ -272,12 +285,12 @@ export const ASPECT_RATIO_OPTIONS: Array<{
   ratio: number;
   hint: string;
 }> = [
-  { preset: '65:48', label: '65:48', ratio: 65 / 48, hint: 'Chuẩn Spotify 5 hàng' },
+  { preset: '145:108', label: '145:108', ratio: 145 / 108, hint: 'Chuẩn Spotify 5 hàng (870:648)' },
   { preset: '4:3', label: '4:3', ratio: 4 / 3, hint: 'Cổ điển' },
   { preset: '16:9', label: '16:9', ratio: 16 / 9, hint: 'Ngang YouTube' },
   { preset: '9:16', label: '9:16', ratio: 9 / 16, hint: 'Dọc Reels / TikTok' },
   { preset: '1:1', label: '1:1', ratio: 1, hint: 'Vuông' },
-  { preset: 'custom', label: 'Tùy chỉnh', ratio: 65 / 48, hint: 'Tự do W:H' },
+  { preset: 'custom', label: 'Tùy chỉnh', ratio: 145 / 108, hint: 'Tự do W:H' },
 ];
 
 export const TIMELINE_DEFAULT_MIN_DURATION = 18;
@@ -293,9 +306,10 @@ export function getUsableSourceWidth(sourceWidth: number): number {
 
 export function getAspectRatioValue(render: ProjectConfig['render']): number {
   switch (render.aspectRatioPreset) {
+    case '145:108':
     case '65:48':
     case '780:576':
-      return 65 / 48;
+      return PRIMARY_ASPECT_RATIO;
     case '4:3':
       return 4 / 3;
     case '16:9':
@@ -305,12 +319,12 @@ export function getAspectRatioValue(render: ProjectConfig['render']): number {
     case '1:1':
       return 1;
     case 'custom': {
-      const w = render.customRatioWidth && render.customRatioWidth > 0 ? render.customRatioWidth : 650;
-      const h = render.customRatioHeight && render.customRatioHeight > 0 ? render.customRatioHeight : 480;
+      const w = render.customRatioWidth && render.customRatioWidth > 0 ? render.customRatioWidth : 870;
+      const h = render.customRatioHeight && render.customRatioHeight > 0 ? render.customRatioHeight : 648;
       return w / h;
     }
     default:
-      return 65 / 48;
+      return PRIMARY_ASPECT_RATIO;
   }
 }
 
@@ -322,8 +336,8 @@ export function normalizeCustomAspectDimensions(
   width: number,
   height: number
 ): { customRatioWidth: number; customRatioHeight: number } {
-  const safeW = Number.isFinite(width) && width > 0 ? width : 650;
-  const safeH = Number.isFinite(height) && height > 0 ? height : 480;
+  const safeW = Number.isFinite(width) && width > 0 ? width : 870;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 648;
   return {
     customRatioWidth: roundEven(Math.max(2, safeW)),
     customRatioHeight: roundEven(Math.max(2, safeH)),
@@ -491,7 +505,8 @@ export function computeCenteredCropForRatio(
 ): CropRect {
   const usableW = getUsableSourceWidth(sourceWidth || 1080);
   const sh = Math.max(16, sourceHeight || 1920);
-  const safeRatio = Number.isFinite(targetRatio) && targetRatio > 0 ? targetRatio : 65 / 48;
+  const safeRatio =
+    Number.isFinite(targetRatio) && targetRatio > 0 ? targetRatio : PRIMARY_ASPECT_RATIO;
   const srcRatio = usableW / sh;
 
   let width: number;
@@ -526,7 +541,11 @@ export function clampCropToUsableBounds(
   const usableW = getUsableSourceWidth(sourceWidth || 1080);
   const sh = Math.max(16, sourceHeight || 1920);
   if (!crop || !Number.isFinite(crop.width) || crop.width <= 0) {
-    return computeCenteredCropForRatio(sourceWidth, sourceHeight, lockedRatio || 65 / 48);
+    return computeCenteredCropForRatio(
+      sourceWidth,
+      sourceHeight,
+      lockedRatio || PRIMARY_ASPECT_RATIO
+    );
   }
 
   let width = Math.min(usableW, Math.max(16, Math.round(crop.width)));
@@ -867,12 +886,14 @@ export function createDefaultLyricLine(
 
 /**
  * Normalizes any loaded or legacy ProjectConfig (enforcing 1.58% right scrollbar pre-crop,
- * 65:48 primary preset, Row 2 of 5 music bar, rich LyricStyleConfig defaults, and explicit laneIndex).
+ * 145:108 primary preset, Row 2 of 5 music bar, rich LyricStyleConfig defaults, and explicit laneIndex).
  */
 export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   const rawPreset = raw.render?.aspectRatioPreset;
   const normalizedPreset: AspectRatioPreset =
-    rawPreset === '780:576' || !rawPreset ? '65:48' : rawPreset;
+    rawPreset === '780:576' || rawPreset === '65:48' || !rawPreset
+      ? '145:108'
+      : rawPreset;
   const normalizedRender: ProjectConfig['render'] = {
     ...raw.render,
     resolution: raw.render?.resolution ?? '4k',
@@ -891,7 +912,7 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
 
   const v1Crop = clampCropToUsableBounds(raw.video01?.crop, v1Sw, v1Sh, lockedRatio);
   const v2Crop = raw.video02?.crop
-    ? clampCropToUsableBounds(raw.video02.crop, v2Sw, v2Sh, lockedRatio)
+    ? clampCropToUsableBounds(raw.video02.crop, v2Sw, v2Sh, null)
     : mirrorCropBetweenSources(v1Crop, v1Sw, v1Sh, v2Sw, v2Sh);
 
   const lyrics: LyricSegment[] = (raw.lyrics || []).map((seg) => {
@@ -936,7 +957,7 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
     },
     activeBar: {
       ...raw.activeBar,
-      aspectRatio: (65 / 48) * MUSIC_BAR_TOTAL_ROWS,
+      aspectRatio: PRIMARY_ASPECT_RATIO * MUSIC_BAR_TOTAL_ROWS,
       yNormalized: MUSIC_BAR_ROW_TOP_NORM,
     },
     atmosphere: {
@@ -952,7 +973,7 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
 }
 
 export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - Vibe Cut'): ProjectConfig {
-  const defaultRatio = 65 / 48;
+  const defaultRatio = PRIMARY_ASPECT_RATIO;
   const defaultCrop = computeCenteredCropForRatio(1080, 1920, defaultRatio);
 
   const raw: ProjectConfig = {
@@ -992,7 +1013,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       crop: { ...defaultCrop },
     },
     activeBar: {
-      aspectRatio: (65 / 48) * MUSIC_BAR_TOTAL_ROWS,
+      aspectRatio: PRIMARY_ASPECT_RATIO * MUSIC_BAR_TOTAL_ROWS,
       yNormalized: MUSIC_BAR_ROW_TOP_NORM,
       activateAt: 3.2,
       blurTransitionDuration: 0.5,
@@ -1108,7 +1129,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
     render: {
       resolution: '4k',
       fps: 60,
-      aspectRatioPreset: '65:48',
+      aspectRatioPreset: '145:108',
       entryBezier: [0.16, 1, 0.3, 1],
     },
   };

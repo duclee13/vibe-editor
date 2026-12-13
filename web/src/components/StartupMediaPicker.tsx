@@ -507,7 +507,7 @@ export default function StartupMediaPicker({
                 {mode === 'new-project' ? 'Dự án mới' : 'Bắt đầu dựng video'}
               </h1>
               <p className="text-[12.5px] text-white/55 mt-0.5">
-                Chọn Nhạc nền & Video gốc để căn khung 65:48 (tự gọt 1.58% lề cuộn phải).
+                Chọn Nhạc nền & Video gốc để căn khung 145:108 (tự gọt 1.58% lề cuộn phải).
               </p>
             </div>
           </div>
@@ -809,7 +809,7 @@ export default function StartupMediaPicker({
                 <div className="text-[11px] text-white/40">
                   {video01
                     ? `${formatFileSize(video01.file.size)} · Nhấn để thay tệp`
-                    : 'Tự động căn giữa khung 65:48'}
+                    : 'Tự động căn giữa khung 145:108'}
                 </div>
               )}
             </div>

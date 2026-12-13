@@ -110,7 +110,7 @@ async function runSmokeTest(): Promise<void> {
     { stdio: 'inherit' }
   );
 
-  const crop = computeCenteredCropForRatio(1080, 1920, 65 / 48);
+  const crop = computeCenteredCropForRatio(1080, 1920, 145 / 108);
 
   const testConfig: ProjectConfig = {
     version: '1.0.0',
@@ -148,7 +148,7 @@ async function runSmokeTest(): Promise<void> {
       crop,
     },
     activeBar: {
-      aspectRatio: (65 / 48) * 5,
+      aspectRatio: (145 / 108) * 5,
       yNormalized: 0.2,
       activateAt: 0.85,
       blurTransitionDuration: 0.35,
@@ -241,14 +241,14 @@ async function runSmokeTest(): Promise<void> {
     render: {
       resolution: '4k',
       fps: 60,
-      aspectRatioPreset: '65:48',
+      aspectRatioPreset: '145:108',
       entryBezier: [0.16, 1, 0.3, 1],
     },
   };
 
   fs.writeFileSync(projectJsonPath, JSON.stringify(testConfig, null, 2), 'utf8');
 
-  console.log('[smoke-test] 2. Running full 4K (3840x2836 @ 60fps) hybrid FFmpeg + Skia pipeline...');
+  console.log('[smoke-test] 2. Running full 4K (3840x2860 @ 60fps) hybrid FFmpeg + Skia pipeline...');
   const result = await runHybridRenderPipeline({
     config: testConfig,
     video01Path: v1Path,
@@ -291,8 +291,8 @@ async function runSmokeTest(): Promise<void> {
   const vStream = probe.streams.find((s) => s.codec_type === 'video');
   const aStream = probe.streams.find((s) => s.codec_type === 'audio');
 
-  if (!vStream || vStream.width !== 3840 || vStream.height !== 2836) {
-    throw new Error(`Expected 3840x2836 video stream, got: ${JSON.stringify(vStream)}`);
+  if (!vStream || vStream.width !== 3840 || vStream.height !== 2860) {
+    throw new Error(`Expected 3840x2860 video stream, got: ${JSON.stringify(vStream)}`);
   }
   if (vStream.r_frame_rate !== '60/1') {
     throw new Error(`Expected 60/1 frame rate, got: ${vStream.r_frame_rate}`);

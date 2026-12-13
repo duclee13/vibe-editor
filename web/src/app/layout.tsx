@@ -25,7 +25,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: 'Vibe Studio — Trình dựng Lyric Video & Spotify 4K 60–120fps',
   description:
-    'Trình dựng video âm nhạc chuẩn Studio hỗ trợ khung 65:48, dải nhạc Hàng 2/5, Rich Character Auto-Glow, Tap-to-Sync từng từ và xuất 4K 60–120fps.',
+    'Trình dựng video âm nhạc chuẩn Studio hỗ trợ khung 145:108, dải nhạc Hàng 2/5, Rich Character Auto-Glow, Tap-to-Sync từng từ và xuất 4K 60–120fps.',
 };
 
 export default function RootLayout({

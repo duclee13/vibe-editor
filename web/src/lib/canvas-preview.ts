@@ -335,9 +335,9 @@ export function drawFullVerticalSourceFrame(
   ctx.roundRect(width * 0.34, height * 0.055, width * 0.32, width * 0.32, 14 * scale);
   ctx.fill();
 
-  // Middle playlist rows centered where default 65:48 crop sits (568..1352 on 1920px height)
-  const cropYStart = height * (568 / 1920);
-  const cropH = height * (784 / 1920);
+  // Middle playlist rows centered where default 145:108 crop sits (565..1356 on 1920px height)
+  const cropYStart = height * (565 / 1920);
+  const cropH = height * (791 / 1920);
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, cropYStart, width, cropH);

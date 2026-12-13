@@ -142,9 +142,41 @@ export function resolveNonOverlappingLane(params: {
 }
 
 /**
- * Inserts a brand-new empty layer directly BELOW `occupiedLaneIndex` (at `occupiedLaneIndex + 1`),
- * shifting all stationary segments on `>= occupiedLaneIndex + 1` down by +1.
- * Triggered after 0.75s hover over an occupied slot during drag.
+ * Inserts a brand-new empty layer directly ABOVE `occupiedLaneIndex` (at `newLaneIndex = occupiedLaneIndex`),
+ * shifting the occupied lane and all stationary segments on `>= occupiedLaneIndex` down by +1.
+ * Because smaller laneIndex (0 = L1) renders LAST / ON TOP in both Browser Canvas and 4K Skia,
+ * placing the moved or edge-extended object at `insertedLaneIndex` renders it ON TOP.
+ */
+export function insertEmptyLyricLaneAbove(
+  lyrics: LyricSegment[],
+  currentLaneCount: number,
+  occupiedLaneIndex: number,
+  excludeIds?: Set<string>
+): { lyrics: LyricSegment[]; laneCount: number; insertedLaneIndex: number } {
+  const insertedLaneIndex = Math.max(0, Math.floor(occupiedLaneIndex));
+  const updated = lyrics.map((seg) => {
+    if (excludeIds?.has(seg.id)) {
+      return seg;
+    }
+    const lane = seg.laneIndex ?? 0;
+    if (lane >= insertedLaneIndex) {
+      return { ...seg, laneIndex: lane + 1 };
+    }
+    return seg;
+  });
+
+  const maxSegLane = updated.reduce((m, s) => Math.max(m, s.laneIndex ?? 0), 0);
+  const laneCount = Math.max(currentLaneCount + 1, insertedLaneIndex + 1, maxSegLane + 1, 1);
+
+  return {
+    lyrics: updated,
+    laneCount,
+    insertedLaneIndex,
+  };
+}
+
+/**
+ * Legacy helper kept for compatibility: inserts an empty layer directly BELOW `occupiedLaneIndex`.
  */
 export function insertEmptyLyricLaneBelow(
   lyrics: LyricSegment[],
@@ -209,9 +241,10 @@ export function compactLyricLanes(lyrics: LyricSegment[]): {
 
 /**
  * Strictly enforces ZERO same-lane overlaps across all segments (used after any edit,
- * numeric start/end change, Q/W trim, import, paste, duplicate, or drop).
- * Optionally prioritizes `priorityIds` so user-edited clip(s) stay on their chosen lane
- * or cleanly resolve without ever overlapping another clip on the same lane.
+ * edge-extend, numeric start/end change, Q/W trim, import, paste, duplicate, or drop).
+ * When `priorityIds` is provided and a user-moved/extended clip collides with an occupied lane,
+ * inserts a brand-new layer directly ABOVE `prefLane` (shifting `>= prefLane` down by +1)
+ * so the moved/extended object renders ON TOP with higher depth priority.
  */
 export function sanitizeAllLyricLaneCollisions(
   lyrics: LyricSegment[],
@@ -226,7 +259,8 @@ export function sanitizeAllLyricLaneCollisions(
   }
 
   const priority = options?.priorityIds;
-  // Place stationary segments first, then priority/edited segments (or keep stable order so collisions resolve deterministically)
+  // Place stationary segments first, then priority/edited segments; if a priority segment collides,
+  // shift stationary segments on `>= prefLane` down by +1 so the priority segment lands ABOVE (ON TOP)!
   const ordered = priority
     ? [
         ...lyrics.filter((s) => !priority.has(s.id)),
@@ -235,7 +269,7 @@ export function sanitizeAllLyricLaneCollisions(
     : [...lyrics];
 
   const placedById = new Map<string, LyricSegment>();
-  const placedList: LyricSegment[] = [];
+  let placedList: LyricSegment[] = [];
   let runningLaneCount = Math.max(
     1,
     options?.minLaneCount ?? 1,
@@ -246,18 +280,40 @@ export function sanitizeAllLyricLaneCollisions(
     const safeStart = Number(Math.max(0, rawSeg.startTime).toFixed(3));
     const safeEnd = Number(Math.max(safeStart + 0.2, rawSeg.endTime).toFixed(3));
     const prefLane = Math.max(0, Math.floor(rawSeg.laneIndex ?? 0));
+    const isPrioritySeg = Boolean(priority?.has(rawSeg.id));
 
-    const resolved = resolveNonOverlappingLane({
-      segments: placedList,
-      startTime: safeStart,
-      endTime: safeEnd,
-      preferredLane: prefLane,
-      currentLaneCount: runningLaneCount,
-    });
-    runningLaneCount = resolved.nextLaneCount;
+    let targetLane = prefLane;
+
+    if (
+      isPrioritySeg &&
+      hasLaneCollision(placedList, prefLane, safeStart, safeEnd)
+    ) {
+      // Insert a new layer directly ABOVE prefLane: shift all placed segments on >= prefLane down by +1
+      placedList = placedList.map((existing) => {
+        const existingLane = existing.laneIndex ?? 0;
+        if (existingLane >= prefLane) {
+          const shifted = { ...existing, laneIndex: existingLane + 1 };
+          placedById.set(shifted.id, shifted);
+          return shifted;
+        }
+        return existing;
+      });
+      runningLaneCount = Math.max(runningLaneCount + 1, prefLane + 2);
+      targetLane = prefLane;
+    } else {
+      const resolved = resolveNonOverlappingLane({
+        segments: placedList,
+        startTime: safeStart,
+        endTime: safeEnd,
+        preferredLane: prefLane,
+        currentLaneCount: runningLaneCount,
+      });
+      runningLaneCount = resolved.nextLaneCount;
+      targetLane = resolved.laneIndex;
+    }
 
     const cleanSeg: LyricSegment =
-      resolved.laneIndex === rawSeg.laneIndex &&
+      targetLane === rawSeg.laneIndex &&
       safeStart === rawSeg.startTime &&
       safeEnd === rawSeg.endTime
         ? rawSeg
@@ -265,7 +321,7 @@ export function sanitizeAllLyricLaneCollisions(
             ...rawSeg,
             startTime: safeStart,
             endTime: safeEnd,
-            laneIndex: resolved.laneIndex,
+            laneIndex: targetLane,
           };
 
     placedList.push(cleanSeg);
@@ -359,13 +415,22 @@ export function collectTimelineSnapTargets(
   options?: {
     excludeSegmentIds?: string | Set<string>;
     includePlayheadTime?: number | null;
+    excludeV2Activate?: boolean;
+    excludeV1End?: boolean;
+    excludeBgmEnd?: boolean;
   }
 ): number[] {
   const targets = new Set<number>([0]);
 
-  targets.add(Number(config.activeBar.activateAt.toFixed(4)));
-  targets.add(Number(getEffectiveVideoDuration(config.video01).toFixed(4)));
-  targets.add(Number(getEffectiveBgmDuration(config.bgm).toFixed(4)));
+  if (!options?.excludeV2Activate) {
+    targets.add(Number(config.activeBar.activateAt.toFixed(4)));
+  }
+  if (!options?.excludeV1End) {
+    targets.add(Number(getEffectiveVideoDuration(config.video01).toFixed(4)));
+  }
+  if (!options?.excludeBgmEnd) {
+    targets.add(Number(getEffectiveBgmDuration(config.bgm).toFixed(4)));
+  }
 
   const excl = options?.excludeSegmentIds;
   for (const seg of config.lyrics) {

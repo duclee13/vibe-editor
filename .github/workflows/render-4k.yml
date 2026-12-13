@@ -151,7 +151,7 @@ jobs:
           }
 
           V1_PATH=$(find_file "${CFG_V1}" "video01" || find_file "video_01.mp4" "video*1" || true)
-          V2_PATH=$(find_file "${CFG_V2}" "video02" || find_file "video_02.mp4" "video*2" || true)
+          V2_PATH=$(find_file "${CFG_V2}" "video02" || find_file "video_02.mp4" "video*2" || echo "${V1_PATH}")
           BGM_PATH=$(find_file "${CFG_BGM}" "bgm" || find ./workspace -maxdepth 1 -type f \( -iname "*.mp3" -o -iname "*.wav" -o -iname "*.m4a" \) | head -n 1 || true)
 
           if [ -z "${V1_PATH}" ] || [ -z "${V2_PATH}" ] || [ -z "${BGM_PATH}" ]; then

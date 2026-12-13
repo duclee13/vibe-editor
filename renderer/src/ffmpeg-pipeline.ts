@@ -254,7 +254,7 @@ export async function runHybridRenderPipeline(
     v1Probe.height
   );
 
-  // Video 02 uses the exact same crop logic (synced in Step 3) + 6.58:1 active bar window + ±X/±Y offset
+  // Video 02 uses the exact same 145:108 crop logic + Row 2 of 5 active bar window + ±X/±Y offset
   const crop2Source =
     config.video02.crop && config.video02.crop.width > 0
       ? config.video02.crop
@@ -343,15 +343,15 @@ export async function runHybridRenderPipeline(
 
     `[v1_base][v1_blurred]overlay=0:0:format=auto:shortest=1[v1_bg]`,
 
-    // 3. Video 02 filter-trimmed & frame-accurately looped active bar (6.58:1) with identical crop & scale + ±X/±Y pixel offset
+    // 3. Video 02 filter-trimmed & frame-accurately looped active bar (Row 2/5 of 145:108) with untouched source Lanczos scale + ±X/±Y pixel offset
     `[1:v]trim=start=${v2Win.trimStart.toFixed(4)}:end=${v2Win.trimEnd.toFixed(4)},` +
       `setpts=(PTS-STARTPTS)/${v2Win.speed.toFixed(5)},fps=${fps},` +
-      `crop=w=${crop2.w}:h=${crop2.h}:x=${crop2.x}:y=${crop2.y},format=yuv420p,` +
+      `crop=w=${crop2.w}:h=${crop2.h}:x=${crop2.x}:y=${crop2.y},` +
       (extraLoops > 0
         ? `loop=loop=${extraLoops}:size=${loopBufferFrames}:start=0,setpts=N/(${fps}*TB),`
         : '') +
       `trim=start=${phaseEff.toFixed(4)}:duration=${activeNeededSec.toFixed(4)},setpts=PTS-STARTPTS,` +
-      `scale=${outW}:${outH}:flags=lanczos,` +
+      `scale=${outW}:${outH}:flags=lanczos,format=yuv420p,` +
       `pad=w=${outW + safetyPad * 2}:h=${outH + safetyPad * 2}:x=${safetyPad}:y=${safetyPad}:color=#121212,` +
       `crop=w=${barRect.width}:h=${barRect.height}:x=${barCropX}:y=${barCropY},` +
       (activateAt > 0.001
