@@ -183,6 +183,77 @@ export interface CropRect {
   height: number;
 }
 
+export interface VideoColorGradeConfig {
+  enabled: boolean;
+  /** Default 1.28, range 0.80..1.80 */
+  contrast: number;
+  /** Default -0.06, range -0.30..+0.20 (crushes washed-out dark gray into deep obsidian black) */
+  brightness: number;
+  /** Default 1.18, range 0.50..1.80 */
+  saturation: number;
+}
+
+export interface MusicBarShadowConfig {
+  enabled: boolean;
+  /** Default 0.82, range 0..1.0 */
+  opacity: number;
+  /** Default 48 (1080p-normalized px, scaled by width / 1080), range 0..120 */
+  spread: number;
+}
+
+export const DEFAULT_COLOR_GRADE: VideoColorGradeConfig = {
+  enabled: true,
+  contrast: 1.28,
+  brightness: -0.06,
+  saturation: 1.18,
+};
+
+export const DEFAULT_MUSIC_BAR_SHADOW: MusicBarShadowConfig = {
+  enabled: true,
+  opacity: 0.82,
+  spread: 48,
+};
+
+export function resolveColorGrade(
+  raw?: Partial<VideoColorGradeConfig> | null
+): VideoColorGradeConfig {
+  const clampNum = (v: unknown, fallback: number, min: number, max: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_COLOR_GRADE.enabled,
+    contrast: Number(
+      clampNum(raw?.contrast, DEFAULT_COLOR_GRADE.contrast, 0.8, 1.8).toFixed(4)
+    ),
+    brightness: Number(
+      clampNum(raw?.brightness, DEFAULT_COLOR_GRADE.brightness, -0.3, 0.2).toFixed(4)
+    ),
+    saturation: Number(
+      clampNum(raw?.saturation, DEFAULT_COLOR_GRADE.saturation, 0.5, 1.8).toFixed(4)
+    ),
+  };
+}
+
+export function resolveMusicBarShadow(
+  raw?: Partial<MusicBarShadowConfig> | null
+): MusicBarShadowConfig {
+  const clampNum = (v: unknown, fallback: number, min: number, max: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    enabled:
+      typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_MUSIC_BAR_SHADOW.enabled,
+    opacity: Number(
+      clampNum(raw?.opacity, DEFAULT_MUSIC_BAR_SHADOW.opacity, 0, 1).toFixed(4)
+    ),
+    spread: Number(
+      clampNum(raw?.spread, DEFAULT_MUSIC_BAR_SHADOW.spread, 0, 120).toFixed(2)
+    ),
+  };
+}
+
 export interface ProjectConfig {
   version: '1.0.0';
   projectName: string;
@@ -252,6 +323,10 @@ export interface ProjectConfig {
     outroMode: 'unblur-then-fade' | 'fade-to-black';
     outroDuration: number;
   };
+  /** High-contrast deep-black video color grade applied identically to Video 01 & Video 02 */
+  colorGrade?: VideoColorGradeConfig;
+  /** Soft outer top & bottom radiating shadow elevating the Row 2 Music Bar */
+  musicBarShadow?: MusicBarShadowConfig;
   lyrics: Array<LyricSegment>;
   render: {
     resolution: '4k' | '1440p' | '1080p'; // mặc định '4k'
@@ -1122,6 +1197,8 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
         raw.atmosphere?.outroMode === 'fade-to-black' ? 'fade-to-black' : 'unblur-then-fade',
       outroDuration: Number(raw.atmosphere?.outroDuration ?? 1.2),
     },
+    colorGrade: resolveColorGrade(raw.colorGrade),
+    musicBarShadow: resolveMusicBarShadow(raw.musicBarShadow),
     lyrics,
   };
 }
@@ -1193,6 +1270,8 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       outroMode: 'unblur-then-fade',
       outroDuration: 1.2,
     },
+    colorGrade: { ...DEFAULT_COLOR_GRADE },
+    musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
     lyrics: [
       {
         id: 'seg-1',

@@ -3,17 +3,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import {
+  DEFAULT_COLOR_GRADE,
+  DEFAULT_MUSIC_BAR_SHADOW,
   ProjectConfig,
   computeCenteredCropForRatio,
   createDefaultLyricLine,
   createDefaultLyricStyle,
+  createDefaultProjectConfig,
 } from '../../shared/schema';
 import {
   OverlayCanvasContext,
+  computeActiveBarRect,
   computeStaggeredWordStarts,
   renderOverlayFrame,
 } from '../../shared/overlay-engine';
-import { runHybridRenderPipeline } from './ffmpeg-pipeline';
+import {
+  buildFfmpegColorGradeClause,
+  runHybridRenderPipeline,
+} from './ffmpeg-pipeline';
 
 /**
  * Synthetic End-to-End 4K 60fps Smoke Test:
@@ -50,6 +57,32 @@ async function runSmokeTest(): Promise<void> {
     throw new Error(
       `Dual-duration stagger mismatch: start0=${staggerCheck.starts[0]}, finishLast=${finishLast}`
     );
+  }
+
+  // Verify default High-Contrast Color Grade & Row 2 Music Bar Outer Shadow defaults
+  const defaultProjCheck = createDefaultProjectConfig();
+  if (
+    !defaultProjCheck.colorGrade?.enabled ||
+    defaultProjCheck.colorGrade.contrast !== DEFAULT_COLOR_GRADE.contrast ||
+    defaultProjCheck.colorGrade.brightness !== DEFAULT_COLOR_GRADE.brightness ||
+    defaultProjCheck.colorGrade.saturation !== DEFAULT_COLOR_GRADE.saturation
+  ) {
+    throw new Error(
+      `Unexpected colorGrade defaults: ${JSON.stringify(defaultProjCheck.colorGrade)}`
+    );
+  }
+  if (
+    !defaultProjCheck.musicBarShadow?.enabled ||
+    defaultProjCheck.musicBarShadow.opacity !== DEFAULT_MUSIC_BAR_SHADOW.opacity ||
+    defaultProjCheck.musicBarShadow.spread !== DEFAULT_MUSIC_BAR_SHADOW.spread
+  ) {
+    throw new Error(
+      `Unexpected musicBarShadow defaults: ${JSON.stringify(defaultProjCheck.musicBarShadow)}`
+    );
+  }
+  const eqClauseCheck = buildFfmpegColorGradeClause(defaultProjCheck);
+  if (eqClauseCheck !== 'eq=contrast=1.2800:brightness=-0.0600:saturation=1.1800,') {
+    throw new Error(`Unexpected FFmpeg eq clause: ${eqClauseCheck}`);
   }
 
   execFileSync(
@@ -394,6 +427,71 @@ async function runSmokeTest(): Promise<void> {
       );
     }
     console.log(`[smoke-test] Skia Drop Shadow pixel check PASSED (+${extraShadowPixels} shadow pixels).`);
+  }
+
+  // Pixel-level Skia Row 2 Music Bar Outer Shadow check (strictly outside Row 2 & synced to activateAt)
+  {
+    const cw = 540;
+    const ch = 402;
+    const barProbeCfg: ProjectConfig = {
+      ...testConfig,
+      header: { ...testConfig.header, enabled: false },
+      atmosphere: { ...testConfig.atmosphere, lightSlashEnabled: false, outroDuration: 0 },
+      lyrics: [],
+      musicBarShadow: { enabled: true, opacity: 0.82, spread: 48 },
+    };
+    const barRect = computeActiveBarRect(cw, ch, barProbeCfg.activeBar);
+    const barTop = barRect.y;
+    const barBottom = barRect.y + barRect.height;
+
+    // 1) Before activateAt (0.2s < 0.85s): outer shadow must NOT render
+    const cInactive = createCanvas(cw, ch);
+    renderOverlayFrame(
+      cInactive.getContext('2d') as unknown as OverlayCanvasContext,
+      cw,
+      ch,
+      0.2,
+      barProbeCfg
+    );
+    const preData = cInactive.getContext('2d').getImageData(cw >> 1, barTop - 3, 1, 1).data;
+    if (preData[3] !== 0) {
+      throw new Error(`Music bar shadow rendered before activateAt: alpha=${preData[3]}`);
+    }
+
+    // 2) Active (1.6s > 0.85s + 0.35s): top & bottom outer shadows radiate strictly outside [barTop, barBottom)
+    const cActive = createCanvas(cw, ch);
+    renderOverlayFrame(
+      cActive.getContext('2d') as unknown as OverlayCanvasContext,
+      cw,
+      ch,
+      1.6,
+      barProbeCfg
+    );
+    const ctxAct = cActive.getContext('2d');
+    const topEdgeAlpha = ctxAct.getImageData(cw >> 1, barTop - 2, 1, 1).data[3];
+    const bottomEdgeAlpha = ctxAct.getImageData(cw >> 1, barBottom + 1, 1, 1).data[3];
+    const interiorMidAlpha = ctxAct.getImageData(
+      cw >> 1,
+      Math.round((barTop + barBottom) / 2),
+      1,
+      1
+    ).data[3];
+    const interiorTopAlpha = ctxAct.getImageData(cw >> 1, barTop + 1, 1, 1).data[3];
+    const interiorBottomAlpha = ctxAct.getImageData(cw >> 1, barBottom - 2, 1, 1).data[3];
+
+    if (topEdgeAlpha < 140 || bottomEdgeAlpha < 140) {
+      throw new Error(
+        `Expected strong outer shadow at Row 2 edges, got top=${topEdgeAlpha}, bottom=${bottomEdgeAlpha}`
+      );
+    }
+    if (interiorMidAlpha !== 0 || interiorTopAlpha !== 0 || interiorBottomAlpha !== 0) {
+      throw new Error(
+        `Music bar outer shadow leaked inside Row 2 interior: topIn=${interiorTopAlpha}, mid=${interiorMidAlpha}, botIn=${interiorBottomAlpha}`
+      );
+    }
+    console.log(
+      `[smoke-test] Row 2 Music Bar outer shadow check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
+    );
   }
 
   console.log('[smoke-test] 2. Running full 4K (3840x2860 @ 60fps) hybrid FFmpeg + Skia pipeline...');

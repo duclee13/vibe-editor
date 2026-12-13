@@ -69,6 +69,7 @@ import {
   SelectedTimelineItem,
 } from '@/lib/studio-types';
 import RichTextEditor, { ActiveTextSelection } from './RichTextEditor';
+import VideoPolishControls from './VideoPolishControls';
 import AppleSlider from './ui/AppleSlider';
 import AppleSwitch from './ui/AppleSwitch';
 import DualRangeSlider from './ui/DualRangeSlider';
@@ -772,6 +773,9 @@ export default function RightInspector({
               </button>
             </div>
 
+            {/* High-Contrast Deep-Black Color Grade & Row 2 Music Bar Outer Shadow */}
+            <VideoPolishControls config={config} onUpdateConfig={onUpdateConfig} />
+
             {/* Quick Media Summary */}
             <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-2">
               <div className="text-[12.5px] font-semibold text-white mb-1">Nguồn Media</div>
@@ -1111,6 +1115,10 @@ export default function RightInspector({
                   className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
                 />
               </div>
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.06]">
+              <VideoPolishControls config={config} onUpdateConfig={onUpdateConfig} />
             </div>
           </div>
         )}
@@ -1452,6 +1460,10 @@ export default function RightInspector({
                   }))
                 }
               />
+            </div>
+
+            <div className="pt-2 border-t border-white/[0.06]">
+              <VideoPolishControls config={config} onUpdateConfig={onUpdateConfig} />
             </div>
           </div>
         )}

@@ -13,6 +13,7 @@ import {
   createDefaultLyricStyle,
   ensureLineSpans,
   getProgramDuration,
+  resolveMusicBarShadow,
   tokenizeWords,
 } from './schema';
 import { clamp, solveCubicBezier } from './easing';
@@ -340,6 +341,70 @@ export function resolveLineStartTime(line: LyricLine): number {
     return words[0].startTime;
   }
   return Number.isFinite(line.manualStartTime) ? line.manualStartTime : 0;
+}
+
+/**
+ * Draws elevated soft outer shadows radiating strictly upward from `barTop` (`barTop -> barTop - spreadPx`)
+ * and strictly downward from `barBottom` (`barBottom -> barBottom + spreadPx`) so the Row 2 Music Bar
+ * visibly floats above the blurred Video 01 background without ever darkening the bar's interior.
+ */
+export function drawMusicBarOuterShadow(
+  ctx: OverlayCanvasContext,
+  width: number,
+  height: number,
+  scale1080: number,
+  activeLayerAlpha: number,
+  config: ProjectConfig
+): void {
+  const shadow = resolveMusicBarShadow(config.musicBarShadow);
+  if (!shadow.enabled) return;
+
+  const effAlpha = clamp(shadow.opacity, 0, 1) * clamp(activeLayerAlpha, 0, 1);
+  if (effAlpha <= 0.002) return;
+
+  const spreadPx = clamp(shadow.spread, 0, 120) * scale1080;
+  if (spreadPx <= 0.5) return;
+
+  const barRect = computeActiveBarRect(width, height, config.activeBar);
+  const barTop = barRect.y;
+  const barBottom = barRect.y + barRect.height;
+
+  const addEasedShadowStops = (grad: CanvasGradient): void => {
+    grad.addColorStop(0, `rgba(0, 0, 0, ${effAlpha.toFixed(4)})`);
+    grad.addColorStop(0.18, `rgba(0, 0, 0, ${(effAlpha * 0.68).toFixed(4)})`);
+    grad.addColorStop(0.4, `rgba(0, 0, 0, ${(effAlpha * 0.42).toFixed(4)})`);
+    grad.addColorStop(0.7, `rgba(0, 0, 0, ${(effAlpha * 0.13).toFixed(4)})`);
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  };
+
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0)';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+
+  // 1. Top outer shadow: strictly y in [barTop - spreadPx, barTop)
+  const topStart = Math.max(0, barTop - spreadPx);
+  const topH = barTop - topStart;
+  if (topH > 0.5) {
+    const topGrad = ctx.createLinearGradient(0, barTop, 0, barTop - spreadPx);
+    addEasedShadowStops(topGrad);
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(0, topStart, width, topH);
+  }
+
+  // 2. Bottom outer shadow: strictly y in [barBottom, barBottom + spreadPx]
+  const bottomEnd = Math.min(height, barBottom + spreadPx);
+  const bottomH = bottomEnd - barBottom;
+  if (bottomH > 0.5) {
+    const bottomGrad = ctx.createLinearGradient(0, barBottom, 0, barBottom + spreadPx);
+    addEasedShadowStops(bottomGrad);
+    ctx.fillStyle = bottomGrad;
+    ctx.fillRect(0, barBottom, width, bottomH);
+  }
+
+  ctx.restore();
 }
 
 function drawLightSlash(
@@ -1574,6 +1639,16 @@ export function renderOverlayFrame(
   }
 
   const envelope = computeTimelineEnvelope(timeSec, config);
+
+  // Elevated Top & Bottom Soft Outer Shadow strictly outside Row 2 Music Bar (synced to activeLayerAlpha)
+  drawMusicBarOuterShadow(
+    ctx,
+    width,
+    height,
+    scale1080,
+    envelope.activeLayerAlpha,
+    config
+  );
 
   // Intro Light Slash (just before blur activates)
   drawLightSlash(ctx, width, height, scale1080, timeSec, config);

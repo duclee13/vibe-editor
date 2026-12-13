@@ -2962,6 +2962,7 @@ export default function VibeEditorStudio() {
         onTogglePlay={togglePlay}
         onSeek={seekTo}
         onClose={closeCropSettings}
+        onUpdateConfig={updateConfig}
         onApply={(patch) => {
           updateConfig((prev) => ({
             ...prev,

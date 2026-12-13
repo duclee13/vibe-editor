@@ -1,9 +1,11 @@
 import {
   CropRect,
   ProjectConfig,
+  VideoColorGradeConfig,
   computeVideo02SourceTime,
   getOutputDimensions,
   getUsableSourceWidth,
+  resolveColorGrade,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import {
@@ -229,6 +231,128 @@ function resolveBrowserCrop(
   return { sx, sy, sw, sh };
 }
 
+let cachedSupportsColorFilter: boolean | null = null;
+
+function supportsCanvasColorFilter(): boolean {
+  if (cachedSupportsColorFilter !== null) return cachedSupportsColorFilter;
+  if (typeof document === 'undefined') {
+    cachedSupportsColorFilter = false;
+    return false;
+  }
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = 2;
+    probe.height = 2;
+    const pctx = probe.getContext('2d');
+    if (!pctx || !('filter' in pctx)) {
+      cachedSupportsColorFilter = false;
+      return false;
+    }
+    pctx.fillStyle = 'rgb(128, 128, 128)';
+    pctx.filter = 'brightness(0.5)';
+    pctx.fillRect(0, 0, 2, 2);
+    const px = pctx.getImageData(0, 0, 1, 1).data;
+    cachedSupportsColorFilter = px[0] < 96;
+  } catch {
+    cachedSupportsColorFilter = false;
+  }
+  return cachedSupportsColorFilter;
+}
+
+/**
+ * Builds the CSS/Canvas2D filter string matching FFmpeg's
+ * `eq=contrast=<c>:brightness=<b>:saturation=<s>` tone curve.
+ */
+export function buildCanvasColorGradeFilter(config: ProjectConfig): string | null {
+  const cg = resolveColorGrade(config.colorGrade);
+  if (!cg.enabled) return null;
+  if (
+    Math.abs(cg.contrast - 1) < 1e-4 &&
+    Math.abs(cg.brightness) < 1e-4 &&
+    Math.abs(cg.saturation - 1) < 1e-4
+  ) {
+    return null;
+  }
+  const c = clamp(cg.contrast, 0.8, 1.8);
+  const b = clamp(cg.brightness, -0.3, 0.2);
+  const s = clamp(cg.saturation, 0.5, 1.8);
+  const bFactor = clamp(1 + b, 0.5, 1.5);
+  return b <= 0
+    ? `brightness(${bFactor.toFixed(4)}) contrast(${c.toFixed(4)}) saturate(${s.toFixed(4)})`
+    : `contrast(${c.toFixed(4)}) brightness(${bFactor.toFixed(4)}) saturate(${s.toFixed(4)})`;
+}
+
+/**
+ * GPU blend-mode fallback for older Safari/iOS browsers where `CanvasRenderingContext2D.filter`
+ * is unsupported: composes `color-burn` + `color-dodge` / `screen` to reproduce FFmpeg's
+ * linear `eq` contrast + brightness black-crush curve `clamp(c * (x - 0.5) + 0.5 + b, 0, 1)`.
+ */
+function applySafariFallbackColorGrade(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  cg: VideoColorGradeConfig
+): void {
+  const c = clamp(cg.contrast, 0.8, 1.8);
+  const b = clamp(cg.brightness, -0.3, 0.2);
+  const x0 = 0.5 - (0.5 + b) / c;
+  const x1 = 0.5 + (0.5 - b) / c;
+
+  ctx.save();
+  if (x0 > 0.002) {
+    const cs1 = clamp(1 - x0, 0.25, 0.998);
+    const lvl1 = Math.round(cs1 * 255);
+    ctx.globalCompositeOperation = 'color-burn';
+    ctx.fillStyle = `rgb(${lvl1}, ${lvl1}, ${lvl1})`;
+    ctx.fillRect(x, y, width, height);
+  } else if (x0 < -0.002) {
+    const lift = Math.round(clamp(-x0 * c, 0, 0.45) * 255);
+    if (lift > 0) {
+      ctx.globalCompositeOperation = 'screen';
+      ctx.fillStyle = `rgb(${lift}, ${lift}, ${lift})`;
+      ctx.fillRect(x, y, width, height);
+    }
+  }
+
+  const effX0 = Math.max(0, x0);
+  const y1 = effX0 > 0.002 ? (Math.min(1, x1) - effX0) / (1 - effX0) : Math.min(1, x1);
+  if (y1 < 0.998) {
+    const cs2 = clamp(1 - y1, 0.002, 0.75);
+    const lvl2 = Math.round(cs2 * 255);
+    ctx.globalCompositeOperation = 'color-dodge';
+    ctx.fillStyle = `rgb(${lvl2}, ${lvl2}, ${lvl2})`;
+    ctx.fillRect(x, y, width, height);
+  }
+  ctx.restore();
+}
+
+function withCanvasColorGrade(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  config: ProjectConfig,
+  drawFn: () => void
+): void {
+  const filterStr = buildCanvasColorGradeFilter(config);
+  if (!filterStr) {
+    drawFn();
+    return;
+  }
+  if (supportsCanvasColorFilter()) {
+    ctx.save();
+    ctx.filter = filterStr;
+    drawFn();
+    ctx.restore();
+    return;
+  }
+  drawFn();
+  applySafariFallbackColorGrade(ctx, x, y, width, height, resolveColorGrade(config.colorGrade));
+}
+
 export function drawVideo01Cropped(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -237,21 +361,23 @@ export function drawVideo01Cropped(
   config: ProjectConfig,
   media: PreviewMediaSources
 ): void {
-  if (media.hasVideo01 && media.video01El && media.video01El.readyState >= 2) {
-    const v1 = media.video01El;
-    const vw = v1.videoWidth || config.video01.sourceWidth || 1080;
-    const vh = v1.videoHeight || config.video01.sourceHeight || 1920;
-    const { sx, sy, sw, sh } = resolveBrowserCrop(
-      config.video01.crop,
-      config.video01.sourceWidth,
-      config.video01.sourceHeight,
-      vw,
-      vh
-    );
-    ctx.drawImage(v1, sx, sy, sw, sh, 0, 0, width, height);
-  } else {
-    drawSyntheticSpotifyFrame(ctx, width, height, timeSec, config, false);
-  }
+  withCanvasColorGrade(ctx, 0, 0, width, height, config, () => {
+    if (media.hasVideo01 && media.video01El && media.video01El.readyState >= 2) {
+      const v1 = media.video01El;
+      const vw = v1.videoWidth || config.video01.sourceWidth || 1080;
+      const vh = v1.videoHeight || config.video01.sourceHeight || 1920;
+      const { sx, sy, sw, sh } = resolveBrowserCrop(
+        config.video01.crop,
+        config.video01.sourceWidth,
+        config.video01.sourceHeight,
+        vw,
+        vh
+      );
+      ctx.drawImage(v1, sx, sy, sw, sh, 0, 0, width, height);
+    } else {
+      drawSyntheticSpotifyFrame(ctx, width, height, timeSec, config, false);
+    }
+  });
 }
 
 export function drawVideo02Cropped(
@@ -264,28 +390,30 @@ export function drawVideo02Cropped(
   offsetXPx = 0,
   offsetYPx = 0
 ): void {
-  if (media.hasVideo02 && media.video02El && media.video02El.readyState >= 2) {
-    const v2 = media.video02El;
-    const vw = v2.videoWidth || config.video02.sourceWidth || 1080;
-    const vh = v2.videoHeight || config.video02.sourceHeight || 1920;
-    const cropSource =
-      config.video02.crop && config.video02.crop.width > 0
-        ? config.video02.crop
-        : config.video01.crop;
-    const { sx, sy, sw, sh } = resolveBrowserCrop(
-      cropSource,
-      config.video02.sourceWidth || config.video01.sourceWidth,
-      config.video02.sourceHeight || config.video01.sourceHeight,
-      vw,
-      vh
-    );
-    ctx.fillStyle = '#121212';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(v2, sx, sy, sw, sh, offsetXPx, offsetYPx, width, height);
-  } else {
-    const v2EffectiveTime = computeVideo02SourceTime(timeSec, config.video02, config.activeBar);
-    drawSyntheticSpotifyFrame(ctx, width, height, v2EffectiveTime, config, true, offsetXPx, offsetYPx);
-  }
+  withCanvasColorGrade(ctx, 0, 0, width, height, config, () => {
+    if (media.hasVideo02 && media.video02El && media.video02El.readyState >= 2) {
+      const v2 = media.video02El;
+      const vw = v2.videoWidth || config.video02.sourceWidth || 1080;
+      const vh = v2.videoHeight || config.video02.sourceHeight || 1920;
+      const cropSource =
+        config.video02.crop && config.video02.crop.width > 0
+          ? config.video02.crop
+          : config.video01.crop;
+      const { sx, sy, sw, sh } = resolveBrowserCrop(
+        cropSource,
+        config.video02.sourceWidth || config.video01.sourceWidth,
+        config.video02.sourceHeight || config.video01.sourceHeight,
+        vw,
+        vh
+      );
+      ctx.fillStyle = '#121212';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(v2, sx, sy, sw, sh, offsetXPx, offsetYPx, width, height);
+    } else {
+      const v2EffectiveTime = computeVideo02SourceTime(timeSec, config.video02, config.activeBar);
+      drawSyntheticSpotifyFrame(ctx, width, height, v2EffectiveTime, config, true, offsetXPx, offsetYPx);
+    }
+  });
 }
 
 /**
@@ -440,16 +568,26 @@ export function drawCropPanZoomStage(
     ctx.clip();
     ctx.fillStyle = '#09090B';
     ctx.fillRect(viewport.x, viewport.y, viewport.width, viewport.height);
-    ctx.drawImage(
-      realVideoEl,
-      sx,
-      sy,
-      sw,
-      sh,
-      viewport.x + offsetXPx,
-      viewport.y + offsetYPx,
+    withCanvasColorGrade(
+      ctx,
+      viewport.x,
+      viewport.y,
       viewport.width,
-      viewport.height
+      viewport.height,
+      config,
+      () => {
+        ctx.drawImage(
+          realVideoEl,
+          sx,
+          sy,
+          sw,
+          sh,
+          viewport.x + offsetXPx,
+          viewport.y + offsetYPx,
+          viewport.width,
+          viewport.height
+        );
+      }
     );
     ctx.restore();
     return;
@@ -501,22 +639,33 @@ export function drawCropPanZoomStage(
   ctx.clip();
   ctx.fillStyle = '#09090B';
   ctx.fillRect(viewport.x, viewport.y, viewport.width, viewport.height);
-  ctx.drawImage(
-    offscreenCropDemo,
-    sx,
-    sy,
-    sw,
-    sh,
-    viewport.x + offsetXPx,
-    viewport.y + offsetYPx,
+  withCanvasColorGrade(
+    ctx,
+    viewport.x,
+    viewport.y,
     viewport.width,
-    viewport.height
+    viewport.height,
+    config,
+    () => {
+      ctx.drawImage(
+        offscreenCropDemo!,
+        sx,
+        sy,
+        sw,
+        sh,
+        viewport.x + offsetXPx,
+        viewport.y + offsetYPx,
+        viewport.width,
+        viewport.height
+      );
+    }
   );
   ctx.restore();
 }
 
 let offscreenBase: HTMLCanvasElement | null = null;
 let offscreenBlur: HTMLCanvasElement | null = null;
+let offscreenV2Bar: HTMLCanvasElement | null = null;
 let offscreenDown1: HTMLCanvasElement | null = null;
 let offscreenDown2: HTMLCanvasElement | null = null;
 let cachedSupportsCanvasFilter: boolean | null = null;
@@ -671,6 +820,15 @@ function getOffscreenPair(width: number, height: number): {
   return { baseCanvas: offscreenBase, blurCanvas: offscreenBlur };
 }
 
+function getOffscreenV2Bar(width: number, height: number): HTMLCanvasElement {
+  if (!offscreenV2Bar) offscreenV2Bar = document.createElement('canvas');
+  if (offscreenV2Bar.width !== width || offscreenV2Bar.height !== height) {
+    offscreenV2Bar.width = width;
+    offscreenV2Bar.height = height;
+  }
+  return offscreenV2Bar;
+}
+
 /**
  * Renders the complete live preview frame (100% mathematically identical to 4K Skia renderer).
  */
@@ -709,18 +867,32 @@ export function renderLiveCompositePreview(
       envelope.activeLayerAlpha
     );
 
-    ctx.save();
-    ctx.globalAlpha = envelope.activeLayerAlpha;
-
     const barRect = computeActiveBarRect(width, height, config.activeBar);
     const offsetXPx = (config.activeBar.video2OffsetX || 0) * scale1080;
     const offsetYPx = (config.activeBar.video2OffsetY || 0) * scale1080;
 
-    ctx.beginPath();
-    ctx.rect(barRect.x, barRect.y, barRect.width, barRect.height);
-    ctx.clip();
-    drawVideo02Cropped(ctx, width, height, timeSec, config, media, offsetXPx, offsetYPx);
-    ctx.restore();
+    const v2BarCanvas = getOffscreenV2Bar(barRect.width, barRect.height);
+    const v2BarCtx = v2BarCanvas.getContext('2d');
+    if (v2BarCtx) {
+      v2BarCtx.save();
+      v2BarCtx.clearRect(0, 0, barRect.width, barRect.height);
+      v2BarCtx.translate(-barRect.x, -barRect.y);
+      drawVideo02Cropped(v2BarCtx, width, height, timeSec, config, media, offsetXPx, offsetYPx);
+      v2BarCtx.restore();
+
+      ctx.save();
+      ctx.globalAlpha = clamp(envelope.activeLayerAlpha, 0, 1);
+      ctx.drawImage(v2BarCanvas, barRect.x, barRect.y);
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.globalAlpha = clamp(envelope.activeLayerAlpha, 0, 1);
+      ctx.beginPath();
+      ctx.rect(barRect.x, barRect.y, barRect.width, barRect.height);
+      ctx.clip();
+      drawVideo02Cropped(ctx, width, height, timeSec, config, media, offsetXPx, offsetYPx);
+      ctx.restore();
+    }
   }
 
   const mont = getCanvasMontserratFamily();

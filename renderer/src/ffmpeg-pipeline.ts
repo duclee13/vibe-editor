@@ -10,6 +10,7 @@ import {
   getProgramDuration,
   getUsableSourceWidth,
   normalizeProjectConfig,
+  resolveColorGrade,
   resolveVideo02LoopWindow,
   roundEven,
 } from '../../shared/schema';
@@ -94,6 +95,23 @@ export function buildAtempoChain(speed: number): string {
   }
 
   return stages.join(',');
+}
+
+/**
+ * Builds FFmpeg `eq` color-grade clause (`eq=contrast=...:brightness=...:saturation=...,`)
+ * when high-contrast deep-black grading is enabled, without altering source files on disk.
+ */
+export function buildFfmpegColorGradeClause(config: ProjectConfig): string {
+  const cg = resolveColorGrade(config.colorGrade);
+  if (!cg.enabled) return '';
+  if (
+    Math.abs(cg.contrast - 1) < 1e-4 &&
+    Math.abs(cg.brightness) < 1e-4 &&
+    Math.abs(cg.saturation - 1) < 1e-4
+  ) {
+    return '';
+  }
+  return `eq=contrast=${cg.contrast.toFixed(4)}:brightness=${cg.brightness.toFixed(4)}:saturation=${cg.saturation.toFixed(4)},`;
 }
 
 /**
@@ -300,6 +318,8 @@ export async function runHybridRenderPipeline(
       ? `,fade=t=out:st=${envelope.blackFadeStart.toFixed(4)}:d=${envelope.blackFadeDuration.toFixed(4)}:color=black`
       : '';
 
+  const colorGradeClause = buildFfmpegColorGradeClause(effectiveConfig);
+
   // Audio chain filters (supports dynamic timeline extending past BGM via apad)
   const bgmActiveDur = Math.min(totalDur, bgmEffDur);
   const bgmVolume = clamp(config.bgm.volume ?? 1, 0, 3);
@@ -325,11 +345,12 @@ export async function runHybridRenderPipeline(
 
   // Single-pass complex filtergraph
   const filterComplex = [
-    // 1. Video 01: trim -> speed -> crop -> 4K Lanczos scale -> fps -> clone-last-frame pad -> split
+    // 1. Video 01: trim -> speed -> crop -> 4K Lanczos scale -> fps -> eq color grade -> clone-last-frame pad -> split
     `[0:v]trim=start=${v1Start.toFixed(4)}:end=${Math.max(v1Start + 0.05, v1End).toFixed(4)},` +
       `setpts=(PTS-STARTPTS)/${v1Speed.toFixed(5)},` +
       `crop=w=${crop1.w}:h=${crop1.h}:x=${crop1.x}:y=${crop1.y},` +
       `scale=${outW}:${outH}:flags=lanczos,fps=${fps},format=yuv420p,` +
+      `${colorGradeClause}` +
       `tpad=stop_mode=clone:stop_duration=${v1PadDur.toFixed(3)},` +
       `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
       `split=2[v1_base][v1_blur_in]`,
@@ -354,6 +375,7 @@ export async function runHybridRenderPipeline(
       `scale=${outW}:${outH}:flags=lanczos,format=yuv420p,` +
       `pad=w=${outW + safetyPad * 2}:h=${outH + safetyPad * 2}:x=${safetyPad}:y=${safetyPad}:color=#121212,` +
       `crop=w=${barRect.width}:h=${barRect.height}:x=${barCropX}:y=${barCropY},` +
+      `${colorGradeClause}` +
       (activateAt > 0.001
         ? `tpad=start_mode=clone:start_duration=${activateAt.toFixed(4)},`
         : '') +

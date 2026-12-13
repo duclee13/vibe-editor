@@ -37,6 +37,7 @@ import { formatTimecode } from '@/lib/audio-utils';
 import { CropWorkspaceTarget } from '@/lib/studio-types';
 import AppleSlider from './ui/AppleSlider';
 import SegmentedControl from './ui/SegmentedControl';
+import VideoPolishControls from './VideoPolishControls';
 
 const MIN_ZOOM = 1.0;
 const MAX_ZOOM = 3.0;
@@ -54,6 +55,7 @@ interface CropViewportModalProps {
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onClose: () => void;
+  onUpdateConfig?: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
   onApply: (patch: {
     aspectRatioPreset: AspectRatioPreset;
     customRatioWidth?: number;
@@ -340,6 +342,7 @@ export default function CropViewportModal({
   onTogglePlay,
   onSeek,
   onClose,
+  onUpdateConfig,
   onApply,
 }: CropViewportModalProps) {
   const [targetTab, setTargetTab] = useState<'video01' | 'video02'>(
@@ -1550,6 +1553,10 @@ export default function CropViewportModal({
                 </div>
               )}
             </div>
+
+            {onUpdateConfig && (
+              <VideoPolishControls config={config} onUpdateConfig={onUpdateConfig} />
+            )}
           </div>
         </div>
 
