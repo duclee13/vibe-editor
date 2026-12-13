@@ -214,6 +214,155 @@ export const DEFAULT_MUSIC_BAR_SHADOW: MusicBarShadowConfig = {
   spread: 48,
 };
 
+export const DEFAULT_BLUR_RAMP_DURATION = 1.0;
+
+export interface EndFadeOutConfig {
+  enabled: boolean;
+  /** Default 1.8s, adjustable 0.5s..5.0s */
+  duration: number;
+  /** Fade entire composite frame (bg, Row 2 bar, header, star, lyrics) to pure #000000 */
+  fadeVideo: boolean;
+  /** Smoothly attenuate final audio stream down to 0 */
+  fadeAudio: boolean;
+}
+
+export const DEFAULT_END_FADE_OUT: EndFadeOutConfig = {
+  enabled: true,
+  duration: 1.8,
+  fadeVideo: true,
+  fadeAudio: true,
+};
+
+export function resolveEndFadeOut(
+  raw?: Partial<EndFadeOutConfig> | null
+): EndFadeOutConfig {
+  const rawDur =
+    typeof raw?.duration === 'number' && Number.isFinite(raw.duration)
+      ? raw.duration
+      : DEFAULT_END_FADE_OUT.duration;
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_END_FADE_OUT.enabled,
+    duration: Number(Math.min(5.0, Math.max(0.5, rawDur)).toFixed(2)),
+    fadeVideo:
+      typeof raw?.fadeVideo === 'boolean' ? raw.fadeVideo : DEFAULT_END_FADE_OUT.fadeVideo,
+    fadeAudio:
+      typeof raw?.fadeAudio === 'boolean' ? raw.fadeAudio : DEFAULT_END_FADE_OUT.fadeAudio,
+  };
+}
+
+export function resolveBlurRampDuration(
+  activeBar?: Partial<ProjectConfig['activeBar']> | null,
+  topLevelBlurRamp?: number
+): number {
+  const candidate =
+    typeof topLevelBlurRamp === 'number' && Number.isFinite(topLevelBlurRamp)
+      ? topLevelBlurRamp
+      : typeof activeBar?.blurRampDuration === 'number' &&
+          Number.isFinite(activeBar.blurRampDuration)
+        ? activeBar.blurRampDuration
+        : typeof activeBar?.blurTransitionDuration === 'number' &&
+            Number.isFinite(activeBar.blurTransitionDuration) &&
+            Math.abs(activeBar.blurTransitionDuration - 0.5) > 1e-3
+          ? activeBar.blurTransitionDuration
+          : DEFAULT_BLUR_RAMP_DURATION;
+  return Number(Math.min(2.5, Math.max(0, candidate)).toFixed(3));
+}
+
+const VERSION_KEYWORD_RE =
+  /(?:^|[\s([\-–—|+_/])(remix|rmx|mashup|lofi|lo-fi|cover|ver|version|edit|slowed|speed\s*up|sped\s*up|rework|bootleg|nightcore|flip)(?=$|[\s)\]\-–—|+_/.,!])/i;
+
+const OFFICIAL_NOISE_RE =
+  /^\s*(?:official\s*(?:music\s*)?(?:video|audio|mv|lyric[s]?\s*video)|mv\s*official|lyric[s]?\s*video|audio|hd|4k|hq|visualizer)\s*$/i;
+
+/**
+ * Smart filename parser for BGM imports:
+ * - Detects modified-track version keywords (`remix`, `mashup`, `lofi`, `cover`, `ver`, `edit`, `slowed`, `speed up`)
+ *   and splits into `{ songTitle, subtitle }` (activating 3-line Editorial Header mode `[ subtitle ]`).
+ * - Leaves `subtitle` empty (`""`) for original tracks (activating clean 2-line Editorial Header mode).
+ */
+export function parseEditorialHeaderFromFilename(fileName: string): {
+  songTitle: string;
+  subtitle: string;
+  isModifiedTrack: boolean;
+} {
+  const base = (fileName || '')
+    .replace(/^.*[\\/]/, '')
+    .replace(/\.[^/.]+$/, '')
+    .replace(/(?:[_-]extracted|[_-]audio)$/i, '')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!base) {
+    return { songTitle: '', subtitle: '', isModifiedTrack: false };
+  }
+
+  const versionChunks: string[] = [];
+
+  // 1. Inspect (...) and [...] groups first
+  let workTitle = base.replace(/\(([^()]+)\)|\[([^\[\]]+)\]/g, (full, p1, p2) => {
+    const inner = String(p1 ?? p2 ?? '').trim();
+    if (!inner) return ' ';
+    if (VERSION_KEYWORD_RE.test(inner)) {
+      versionChunks.push(inner);
+      return ' ';
+    }
+    if (OFFICIAL_NOISE_RE.test(inner)) {
+      return ' ';
+    }
+    return full;
+  });
+
+  workTitle = workTitle.replace(/\s+/g, ' ').trim();
+
+  // 2. Inspect spaced dash / pipe segments (" - ", " – ", " | ")
+  const parts = workTitle.split(/\s+(?:[-–—|]|\/\/)\s+/);
+  if (parts.length > 1) {
+    const keptParts: string[] = [];
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      if (VERSION_KEYWORD_RE.test(trimmed)) {
+        versionChunks.push(trimmed);
+      } else if (!OFFICIAL_NOISE_RE.test(trimmed)) {
+        keptParts.push(trimmed);
+      }
+    }
+    if (keptParts.length > 0) {
+      workTitle = keptParts.join(' - ');
+    }
+  }
+
+  // 3. Fallback for unbracketed trailing version phrases (e.g. "Thành Đô lofi ver", "Thành Đô slowed + reverb")
+  if (versionChunks.length === 0 && VERSION_KEYWORD_RE.test(workTitle)) {
+    const trailingMatch = workTitle.match(
+      /^(.*?)\s+((?:(?:lofi|lo-fi|chill|acoustic|piano|guitar|sad|deep|vinahouse)\s+)?(?:remix|rmx|mashup|lofi|lo-fi|cover|ver|version|edit|slowed|speed\s*up|sped\s*up|rework|bootleg|nightcore|flip)\b.*)$/i
+    );
+    if (trailingMatch && trailingMatch[1]?.trim()) {
+      workTitle = trailingMatch[1].trim();
+      versionChunks.push(trailingMatch[2].trim());
+    }
+  }
+
+  const cleanSubtitle = versionChunks
+    .map((s) => s.replace(/^[\[\]()\-–—\s]+|[\[\]()\-–—\s]+$/g, '').trim())
+    .filter(Boolean)
+    .join(' · ')
+    .toLocaleLowerCase('vi-VN');
+
+  const cleanTitle = workTitle
+    .replace(/^[\[\]()\-–—\s]+|[\[\]()\-–—\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLocaleUpperCase('vi-VN');
+
+  return {
+    songTitle: cleanTitle || base.toLocaleUpperCase('vi-VN'),
+    subtitle: cleanSubtitle,
+    isModifiedTrack: cleanSubtitle.length > 0,
+  };
+}
+
 export function resolveColorGrade(
   raw?: Partial<VideoColorGradeConfig> | null
 ): VideoColorGradeConfig {
@@ -299,8 +448,10 @@ export interface ProjectConfig {
   activeBar: {
     aspectRatio: number;            // (145/108)*5 = 6.7130 (Row 2 of 5)
     yNormalized: number;            // locked to 0.20 (top 20%)
-    activateAt: number;             // giây trên timeline
-    blurTransitionDuration: number; // 0.5s
+    activateAt: number;             // giây trên timeline (blurStartTime)
+    blurTransitionDuration: number; // mirrored with blurRampDuration (default 1.0s)
+    /** Progressive blur + dim + Row 2 shadow ramp duration (default 1.0s, range 0.0..2.5s) */
+    blurRampDuration?: number;
     blurStrength: number;           // sigma (hệ 1080px)
     dimOpacity: number;             // 0..0.8
     video2OffsetX: number;          // ±px (hệ 1080px)
@@ -308,11 +459,18 @@ export interface ProjectConfig {
     video2StartTime: number;        // giây bắt đầu của video 02
     alignmentConfirmed: boolean;
   };
+  /** Optional top-level alias synced with activeBar.blurRampDuration */
+  blurRampDuration?: number;
   header: {
     enabled: boolean;
     songTitle: string;
+    /** Optional Remix/Mashup/Cover version tag; empty = 2-line Original mode, non-empty = 3-line `[ subtitle ]` mode */
+    subtitle?: string;
     artistName: string;
+    /** Wrap credit/artist line with flanking dashes `-  CREDIT  -` (default true) */
+    flankingDashes?: boolean;
     showStar: boolean;
+    /** Smooth star rotation speed in deg/sec (default 40°/s ≈ 1 rev / 9s) */
     starRotationSpeed: number;
     yNormalized: number | null;
   };
@@ -323,6 +481,8 @@ export interface ProjectConfig {
     outroMode: 'unblur-then-fade' | 'fade-to-black';
     outroDuration: number;
   };
+  /** Master cinematic end fade-out (composite video to #000000 + audio to 0) */
+  fadeOut?: EndFadeOutConfig;
   /** High-contrast deep-black video color grade applied identically to Video 01 & Video 02 */
   colorGrade?: VideoColorGradeConfig;
   /** Soft outer top & bottom radiating shadow elevating the Row 2 Music Bar */
@@ -1170,11 +1330,25 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
 
   const maxLane = lyrics.reduce((m, s) => Math.max(m, s.laneIndex), 0);
   const lyricLaneCount = Math.max(raw.lyricLaneCount ?? 1, maxLane + 1, 1);
+  const blurRampDuration = resolveBlurRampDuration(raw.activeBar, raw.blurRampDuration);
+  const rawStarSpeed = Number(raw.header?.starRotationSpeed ?? 40);
+  const normalizedStarSpeed =
+    !Number.isFinite(rawStarSpeed) || rawStarSpeed < 0
+      ? 40
+      : rawStarSpeed > 0 && rawStarSpeed <= 3
+        ? Math.round(rawStarSpeed * 40)
+        : Math.min(360, rawStarSpeed);
+  const rawHeaderY = raw.header?.yNormalized;
+  const normalizedHeaderY =
+    typeof rawHeaderY === 'number' && Number.isFinite(rawHeaderY)
+      ? Math.min(0.74, Math.max(0.36, rawHeaderY))
+      : null;
 
   return {
     ...raw,
     lyricLaneCount,
     customFonts: Array.isArray(raw.customFonts) ? raw.customFonts : [],
+    blurRampDuration,
     render: normalizedRender,
     video01: {
       ...raw.video01,
@@ -1188,15 +1362,29 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
       ...raw.activeBar,
       aspectRatio: PRIMARY_ASPECT_RATIO * MUSIC_BAR_TOTAL_ROWS,
       yNormalized: MUSIC_BAR_ROW_TOP_NORM,
+      blurTransitionDuration: blurRampDuration,
+      blurRampDuration,
+    },
+    header: {
+      enabled: Boolean(raw.header?.enabled ?? true),
+      songTitle: String(raw.header?.songTitle ?? 'CHÚNG TA CỦA HIỆN TẠI'),
+      subtitle: typeof raw.header?.subtitle === 'string' ? raw.header.subtitle : '',
+      artistName: String(raw.header?.artistName ?? 'SƠN TÙNG M-TP'),
+      flankingDashes:
+        typeof raw.header?.flankingDashes === 'boolean' ? raw.header.flankingDashes : true,
+      showStar: Boolean(raw.header?.showStar ?? true),
+      starRotationSpeed: normalizedStarSpeed,
+      yNormalized: normalizedHeaderY,
     },
     atmosphere: {
       lightSlashEnabled: Boolean(raw.atmosphere?.lightSlashEnabled ?? true),
       lightSlashTime: Number(raw.atmosphere?.lightSlashTime ?? 2.95),
       lightSlashDuration: Number(raw.atmosphere?.lightSlashDuration ?? 0.55),
       outroMode:
-        raw.atmosphere?.outroMode === 'fade-to-black' ? 'fade-to-black' : 'unblur-then-fade',
-      outroDuration: Number(raw.atmosphere?.outroDuration ?? 1.2),
+        raw.atmosphere?.outroMode === 'unblur-then-fade' ? 'unblur-then-fade' : 'fade-to-black',
+      outroDuration: Number(raw.atmosphere?.outroDuration ?? 1.8),
     },
+    fadeOut: resolveEndFadeOut(raw.fadeOut),
     colorGrade: resolveColorGrade(raw.colorGrade),
     musicBarShadow: resolveMusicBarShadow(raw.musicBarShadow),
     lyrics,
@@ -1221,7 +1409,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       speed: 1,
       volume: 1,
       fadeIn: 0.4,
-      fadeOut: 1.2,
+      fadeOut: 0,
     },
     video01: {
       fileName: 'video01.mp4',
@@ -1247,7 +1435,8 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       aspectRatio: PRIMARY_ASPECT_RATIO * MUSIC_BAR_TOTAL_ROWS,
       yNormalized: MUSIC_BAR_ROW_TOP_NORM,
       activateAt: 3.2,
-      blurTransitionDuration: 0.5,
+      blurTransitionDuration: DEFAULT_BLUR_RAMP_DURATION,
+      blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
       blurStrength: 26,
       dimOpacity: 0.28,
       video2OffsetX: 0,
@@ -1255,21 +1444,25 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       video2StartTime: 0,
       alignmentConfirmed: true,
     },
+    blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
     header: {
       enabled: true,
       songTitle: 'CHÚNG TA CỦA HIỆN TẠI',
+      subtitle: '',
       artistName: 'SƠN TÙNG M-TP',
+      flankingDashes: true,
       showStar: true,
-      starRotationSpeed: 50,
+      starRotationSpeed: 40,
       yNormalized: null,
     },
     atmosphere: {
       lightSlashEnabled: true,
       lightSlashTime: 2.95,
       lightSlashDuration: 0.55,
-      outroMode: 'unblur-then-fade',
-      outroDuration: 1.2,
+      outroMode: 'fade-to-black',
+      outroDuration: 1.8,
     },
+    fadeOut: { ...DEFAULT_END_FADE_OUT },
     colorGrade: { ...DEFAULT_COLOR_GRADE },
     musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
     lyrics: [

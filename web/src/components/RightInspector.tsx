@@ -54,6 +54,7 @@ import {
   getOutputDimensions,
   joinLinesToUnifiedSpans,
   mirrorCropBetweenSources,
+  resolveBlurRampDuration,
   splitUnifiedSpansToLines,
   syncLineTextAndWordsFromSpans,
 } from '../../../shared/schema';
@@ -1118,7 +1119,11 @@ export default function RightInspector({
             </div>
 
             <div className="pt-2 border-t border-white/[0.06]">
-              <VideoPolishControls config={config} onUpdateConfig={onUpdateConfig} />
+              <VideoPolishControls
+                config={config}
+                onUpdateConfig={onUpdateConfig}
+                showEditorialAndFade={false}
+              />
             </div>
           </div>
         )}
@@ -1132,7 +1137,7 @@ export default function RightInspector({
               min={0}
               max={Math.max(1, programDuration - 0.4)}
               step={0.05}
-              defaultValue={3.4}
+              defaultValue={3.2}
               value={config.activeBar.activateAt}
               formatValue={(v) => `${v.toFixed(2)}s`}
               onChange={(val) =>
@@ -1144,6 +1149,28 @@ export default function RightInspector({
                   },
                 }))
               }
+            />
+
+            <AppleSlider
+              label="Chuyển mờ nền (Blur Ramp)"
+              min={0}
+              max={2.5}
+              step={0.05}
+              defaultValue={1.0}
+              value={resolveBlurRampDuration(config.activeBar, config.blurRampDuration)}
+              formatValue={(v) => `${v.toFixed(2)}s`}
+              onChange={(val) => {
+                const nextRamp = Number(val.toFixed(2));
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  blurRampDuration: nextRamp,
+                  activeBar: {
+                    ...prev.activeBar,
+                    blurRampDuration: nextRamp,
+                    blurTransitionDuration: nextRamp,
+                  },
+                }));
+              }}
             />
 
             <AppleSlider
@@ -1463,7 +1490,11 @@ export default function RightInspector({
             </div>
 
             <div className="pt-2 border-t border-white/[0.06]">
-              <VideoPolishControls config={config} onUpdateConfig={onUpdateConfig} />
+              <VideoPolishControls
+                config={config}
+                onUpdateConfig={onUpdateConfig}
+                showEditorialAndFade={false}
+              />
             </div>
           </div>
         )}

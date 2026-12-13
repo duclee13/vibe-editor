@@ -25,6 +25,7 @@ import AppleSwitch from './ui/AppleSwitch';
 export interface StartupMediaSelection {
   projectName: string;
   bgmFile: File;
+  bgmOriginalFileName?: string;
   bgmDuration: number;
   bgmPeaks: number[];
   video01File: File;
@@ -51,6 +52,7 @@ interface StartupMediaPickerProps {
 
 interface ProbedAudioState {
   file: File;
+  originalFileName: string;
   objectUrl: string;
   duration: number;
   peaks: number[];
@@ -308,6 +310,7 @@ export default function StartupMediaPicker({
 
       setBgm({
         file,
+        originalFileName: file.name,
         objectUrl: '',
         duration: 0,
         peaks: createFallbackPeaks(48),
@@ -339,6 +342,7 @@ export default function StartupMediaPicker({
 
           setBgm({
             file: prepared.audioFile,
+            originalFileName: file.name,
             objectUrl: finalUrl,
             duration: prepared.duration,
             peaks: prepared.peaks,
@@ -458,8 +462,9 @@ export default function StartupMediaPicker({
     setIsPlayingBgmPreview(false);
 
     onStartEditing({
-      projectName: projectName.trim() || cleanFileTitle(bgm.file.name) || 'Dự án Vibe',
+      projectName: projectName.trim() || cleanFileTitle(bgm.originalFileName || bgm.file.name) || 'Dự án Vibe',
       bgmFile: bgm.file,
+      bgmOriginalFileName: bgm.originalFileName || bgm.file.name,
       bgmDuration: Math.max(1, bgm.duration || 18),
       bgmPeaks: bgm.peaks,
       video01File: video01.file,

@@ -17,6 +17,8 @@ import {
   getProgramDuration,
   mirrorCropBetweenSources,
   normalizeProjectConfig,
+  parseEditorialHeaderFromFilename,
+  resolveEndFadeOut,
   resolveVideo02LoopWindow,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
@@ -608,10 +610,34 @@ export default function VibeEditorStudio() {
     [config.bgm.volume, isPreviewMuted]
   );
 
+  const computeAudioFadeGainAtTime = useCallback(
+    (timeSec: number): number => {
+      let fadeGain = 1;
+      const bgmEff = getEffectiveBgmDuration(config.bgm);
+      if (config.bgm.fadeIn > 0.01 && timeSec < config.bgm.fadeIn) {
+        fadeGain *= clamp(timeSec / config.bgm.fadeIn, 0, 1);
+      }
+      if (config.bgm.fadeOut > 0.01 && timeSec > bgmEff - config.bgm.fadeOut) {
+        fadeGain *= clamp((bgmEff - timeSec) / config.bgm.fadeOut, 0, 1);
+      }
+      const endFade = resolveEndFadeOut(config.fadeOut);
+      if (endFade.enabled && endFade.fadeAudio && programDuration > 0.05) {
+        const masterDur = Math.min(programDuration, clamp(endFade.duration, 0.5, 5.0));
+        const masterStart = Math.max(0, programDuration - masterDur);
+        if (masterDur > 0.02 && timeSec > masterStart) {
+          // Linear triangular (`curve=tri`) master audio fade-out matching FFmpeg `afade`
+          fadeGain *= clamp((programDuration - timeSec) / masterDur, 0, 1);
+        }
+      }
+      return fadeGain;
+    },
+    [config.bgm, config.fadeOut, programDuration]
+  );
+
   // Keep preview audio mute & true 0-200% GainNode volume live-synced (never interrupts playback)
   useEffect(() => {
-    applyPreviewVolume(1);
-  }, [applyPreviewVolume]);
+    applyPreviewVolume(computeAudioFadeGainAtTime(currentTimeRef.current));
+  }, [applyPreviewVolume, computeAudioFadeGainAtTime]);
 
   // ================= SELECTION HELPERS =================
   const revealRightInspectorForText = useCallback(
@@ -778,6 +804,7 @@ export default function VibeEditorStudio() {
       const bgmEff = getEffectiveBgmDuration(config.bgm);
       if (audio && bgmUrl) {
         if (clamped < bgmEff) {
+          applyPreviewVolume(computeAudioFadeGainAtTime(clamped));
           const targetAudioSec = config.bgm.trimStart + clamped * config.bgm.speed;
           if (Number.isFinite(targetAudioSec)) {
             try {
@@ -792,7 +819,15 @@ export default function VibeEditorStudio() {
       }
       syncVideoElementsToTime(clamped, isPlaying);
     },
-    [bgmUrl, config.bgm, isPlaying, syncVideoElementsToTime, timelineLimit]
+    [
+      applyPreviewVolume,
+      bgmUrl,
+      computeAudioFadeGainAtTime,
+      config.bgm,
+      isPlaying,
+      syncVideoElementsToTime,
+      timelineLimit,
+    ]
   );
 
   const pausePlayback = useCallback(() => {
@@ -845,7 +880,7 @@ export default function VibeEditorStudio() {
     const bgmEff = getEffectiveBgmDuration(config.bgm);
     if (audio && bgmUrl && startAt < bgmEff) {
       ensureAudioGainGraph();
-      applyPreviewVolume(1);
+      applyPreviewVolume(computeAudioFadeGainAtTime(startAt));
       audio.playbackRate = clamp(config.bgm.speed || 1, 0.25, 4);
       try {
         audio.currentTime = config.bgm.trimStart + startAt * config.bgm.speed;
@@ -861,6 +896,7 @@ export default function VibeEditorStudio() {
   }, [
     applyPreviewVolume,
     bgmUrl,
+    computeAudioFadeGainAtTime,
     config.bgm,
     ensureAudioGainGraph,
     isPlaying,
@@ -886,14 +922,7 @@ export default function VibeEditorStudio() {
           0,
           (audio.currentTime - config.bgm.trimStart) / Math.max(0.25, config.bgm.speed)
         );
-        let fadeGain = 1;
-        if (config.bgm.fadeIn > 0.01 && nextTime < config.bgm.fadeIn) {
-          fadeGain *= clamp(nextTime / config.bgm.fadeIn, 0, 1);
-        }
-        if (config.bgm.fadeOut > 0.01 && nextTime > bgmEff - config.bgm.fadeOut) {
-          fadeGain *= clamp((bgmEff - nextTime) / config.bgm.fadeOut, 0, 1);
-        }
-        applyPreviewVolume(fadeGain);
+        applyPreviewVolume(computeAudioFadeGainAtTime(nextTime));
       } else {
         if (audio && !audio.paused && prevTime >= bgmEff) {
           audio.pause();
@@ -921,6 +950,7 @@ export default function VibeEditorStudio() {
     };
   }, [
     applyPreviewVolume,
+    computeAudioFadeGainAtTime,
     config.bgm,
     isPlaying,
     pausePlayback,
@@ -1535,6 +1565,10 @@ export default function VibeEditorStudio() {
           v2Height
         );
 
+        const parsedHeader = parseEditorialHeaderFromFilename(
+          selection.bgmOriginalFileName || selection.bgmFile.name
+        );
+
         return {
           ...base,
           projectName: selection.projectName || base.projectName,
@@ -1545,6 +1579,11 @@ export default function VibeEditorStudio() {
             duration: selection.bgmDuration,
             trimStart: 0,
             trimEnd: selection.bgmDuration,
+          },
+          header: {
+            ...base.header,
+            songTitle: parsedHeader.songTitle || base.header.songTitle,
+            subtitle: parsedHeader.subtitle,
           },
           video01: {
             ...base.video01,
@@ -2446,6 +2485,8 @@ export default function VibeEditorStudio() {
         prepared.audioFile.name
       ).then(() => refreshSavedMediaIndex());
 
+      const parsedHeader = parseEditorialHeaderFromFilename(file.name);
+
       updateConfig((prev) => ({
         ...prev,
         bgm: {
@@ -2454,6 +2495,11 @@ export default function VibeEditorStudio() {
           duration: prepared.duration,
           trimStart: 0,
           trimEnd: prepared.duration,
+        },
+        header: {
+          ...prev.header,
+          songTitle: parsedHeader.songTitle || prev.header.songTitle,
+          subtitle: parsedHeader.subtitle,
         },
       }));
       setMediaStatus((s) => ({ ...s, bgmLoaded: true, isSyntheticDemo: false }));

@@ -33,6 +33,7 @@ import {
   mirrorCropBetweenSources,
   normalizeCustomAspectDimensions,
   normalizeProjectConfig,
+  resolveEndFadeOut,
 } from '../../../shared/schema';
 import {
   compactLyricLanes,
@@ -835,7 +836,7 @@ export default function LeftPanel({
             </DisclosureSection>
 
             <DisclosureSection
-              title="Tiêu đề & Sao xoay ★"
+              title="Tiêu đề & Ngôi sao ★"
               icon={<Star className="w-3.5 h-3.5" />}
               defaultOpen
               rightSlot={
@@ -852,7 +853,7 @@ export default function LeftPanel({
             >
               <div className={!config.header.enabled ? 'opacity-40 pointer-events-none space-y-2.5' : 'space-y-2.5'}>
                 <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Tên bài hát</label>
+                  <label className="block text-[11px] text-white/50 mb-1">Tiêu đề</label>
                   <input
                     type="text"
                     value={config.header.songTitle}
@@ -862,12 +863,42 @@ export default function LeftPanel({
                         header: { ...prev.header, songTitle: e.target.value },
                       }))
                     }
-                    placeholder="Nhập tiêu đề bài hát..."
+                    placeholder="VD: THÀNH ĐÔ"
                     className="w-full h-8 px-2.5 text-xs apple-input"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Nghệ sĩ</label>
+                  <label className="block text-[11px] text-white/50 mb-1">
+                    Phụ đề Remix/Mashup (để trống = 2 dòng)
+                  </label>
+                  <input
+                    type="text"
+                    value={config.header.subtitle ?? ''}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, subtitle: e.target.value },
+                      }))
+                    }
+                    placeholder="VD: duyviet x hanhan remix"
+                    className="w-full h-8 px-2.5 text-xs apple-input"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-[11px] text-white/50">Credit / Kênh</label>
+                    <AppleSwitch
+                      label="Gạch -  -"
+                      color="blue"
+                      checked={config.header.flankingDashes !== false}
+                      onChange={(next) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, flankingDashes: next },
+                        }))
+                      }
+                    />
+                  </div>
                   <input
                     type="text"
                     value={config.header.artistName}
@@ -877,40 +908,44 @@ export default function LeftPanel({
                         header: { ...prev.header, artistName: e.target.value },
                       }))
                     }
-                    placeholder="Tên ca sĩ / tác giả..."
+                    placeholder="VD: GURBANE"
                     className="w-full h-8 px-2.5 text-xs apple-input"
                   />
                 </div>
                 <AppleSlider
                   label="Vị trí dọc Y"
-                  min={0.04}
-                  max={0.22}
+                  min={0.38}
+                  max={0.68}
                   step={0.005}
-                  defaultValue={0.08}
-                  value={config.header.yNormalized ?? 0.08}
-                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  defaultValue={0.445}
+                  value={config.header.yNormalized ?? 0.445}
+                  formatValue={(v) =>
+                    config.header.yNormalized === null
+                      ? `Tự động (${Math.round(v * 100)}%)`
+                      : `${Math.round(v * 100)}%`
+                  }
                   onChange={(yVal) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
-                      header: { ...prev.header, yNormalized: yVal },
+                      header: { ...prev.header, yNormalized: Number(yVal.toFixed(3)) },
                     }))
                   }
                 />
                 <AppleSlider
-                  label="Tốc độ sao xoay ★"
+                  label="Tốc độ xoay ★"
                   min={0}
-                  max={3}
-                  step={0.1}
-                  defaultValue={0.5}
-                  value={config.header.starRotationSpeed}
-                  formatValue={(v) => `${v.toFixed(1)}×`}
+                  max={120}
+                  step={2}
+                  defaultValue={40}
+                  value={config.header.showStar ? config.header.starRotationSpeed : 0}
+                  formatValue={(v) => (v <= 0 ? 'Ẩn ★' : `${Math.round(v)}°/s`)}
                   onChange={(spd) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
                       header: {
                         ...prev.header,
                         showStar: spd > 0,
-                        starRotationSpeed: spd,
+                        starRotationSpeed: Math.round(spd),
                       },
                     }))
                   }
@@ -1005,45 +1040,70 @@ export default function LeftPanel({
               )}
 
               <div className="pt-2 border-t border-white/[0.06] space-y-2.5">
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Kiểu kết bài (Outro)</label>
-                  <select
-                    value={config.atmosphere.outroMode}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        atmosphere: {
-                          ...prev.atmosphere,
-                          outroMode: e.target.value as ProjectConfig['atmosphere']['outroMode'],
-                        },
-                      }))
-                    }
-                    className="w-full h-8 px-2 text-xs apple-input"
-                  >
-                    <option value="unblur-then-fade" className="bg-[#18181C]">
-                      Hiện rõ nền → Tối dần
-                    </option>
-                    <option value="fade-to-black" className="bg-[#18181C]">
-                      Tối dần trực tiếp
-                    </option>
-                  </select>
-                </div>
+                {(() => {
+                  const fo = resolveEndFadeOut(config.fadeOut);
+                  return (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[12px] text-white/80">Kết thúc (Fade Out)</span>
+                        <AppleSwitch
+                          checked={fo.enabled}
+                          onChange={(checked) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              fadeOut: { ...resolveEndFadeOut(prev.fadeOut), enabled: checked },
+                            }))
+                          }
+                        />
+                      </div>
 
-                <AppleSlider
-                  label="Thời lượng Outro"
-                  min={0.3}
-                  max={4}
-                  step={0.1}
-                  defaultValue={1.6}
-                  value={config.atmosphere.outroDuration}
-                  formatValue={(v) => `${v.toFixed(1)}s`}
-                  onChange={(dur) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      atmosphere: { ...prev.atmosphere, outroDuration: dur },
-                    }))
-                  }
-                />
+                      <div className={!fo.enabled ? 'opacity-40 pointer-events-none space-y-2' : 'space-y-2'}>
+                        <AppleSlider
+                          label="Thời lượng Fade Out"
+                          min={0.5}
+                          max={5}
+                          step={0.1}
+                          defaultValue={1.8}
+                          value={fo.duration}
+                          formatValue={(v) => `${v.toFixed(1)}s`}
+                          onChange={(dur) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              fadeOut: {
+                                ...resolveEndFadeOut(prev.fadeOut),
+                                duration: Number(dur.toFixed(1)),
+                              },
+                            }))
+                          }
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <AppleSwitch
+                            label="Hình"
+                            color="blue"
+                            checked={fo.fadeVideo}
+                            onChange={(next) =>
+                              onUpdateConfig((prev) => ({
+                                ...prev,
+                                fadeOut: { ...resolveEndFadeOut(prev.fadeOut), fadeVideo: next },
+                              }))
+                            }
+                          />
+                          <AppleSwitch
+                            label="Nhạc"
+                            color="blue"
+                            checked={fo.fadeAudio}
+                            onChange={(next) =>
+                              onUpdateConfig((prev) => ({
+                                ...prev,
+                                fadeOut: { ...resolveEndFadeOut(prev.fadeOut), fadeAudio: next },
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </DisclosureSection>
           </>

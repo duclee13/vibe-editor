@@ -10,7 +10,9 @@ import {
   getProgramDuration,
   getUsableSourceWidth,
   normalizeProjectConfig,
+  resolveBlurRampDuration,
   resolveColorGrade,
+  resolveEndFadeOut,
   resolveVideo02LoopWindow,
   roundEven,
 } from '../../shared/schema';
@@ -258,7 +260,8 @@ export async function runHybridRenderPipeline(
 
   const envelope = computeTimelineEnvelope(totalDur * 0.5, effectiveConfig);
   const activateAt = clamp(config.activeBar.activateAt || 0, 0, totalDur);
-  const blurTrans = Math.max(0.05, config.activeBar.blurTransitionDuration || 0.5);
+  const blurRampSec = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
+  const ffmpegRampDur = Math.max(1 / fps, blurRampSec);
   const blurSigma = clamp((config.activeBar.blurStrength || 26) * scale1080, 0.5, 250);
   const dimOpacity = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
 
@@ -305,18 +308,12 @@ export async function runHybridRenderPipeline(
     Math.max(2, Math.ceil(v2Win.effectiveLoopDuration * fps) + Math.ceil(fps))
   );
 
-  const hasUnblurOutro =
-    config.atmosphere.outroMode === 'unblur-then-fade' &&
-    (config.atmosphere.outroDuration || 0) > 0.05;
+  const endFade = resolveEndFadeOut(config.fadeOut);
+  const hasVideoEndFade = endFade.enabled && endFade.fadeVideo && totalDur > 0.1;
 
-  const unblurFadeClause = hasUnblurOutro
-    ? `,fade=t=out:st=${envelope.unblurStart.toFixed(4)}:d=${envelope.unblurDuration.toFixed(4)}:alpha=1`
+  const finalBlackFadeClause = hasVideoEndFade
+    ? `,fade=t=out:st=${envelope.blackFadeStart.toFixed(4)}:d=${envelope.blackFadeDuration.toFixed(4)}:color=black`
     : '';
-
-  const finalBlackFadeClause =
-    (config.atmosphere.outroDuration || 0) > 0.05
-      ? `,fade=t=out:st=${envelope.blackFadeStart.toFixed(4)}:d=${envelope.blackFadeDuration.toFixed(4)}:color=black`
-      : '';
 
   const colorGradeClause = buildFfmpegColorGradeClause(effectiveConfig);
 
@@ -342,10 +339,19 @@ export async function runHybridRenderPipeline(
     audioFilters.push(`apad=whole_dur=${totalDur.toFixed(4)}`);
   }
   audioFilters.push(`atrim=0:${totalDur.toFixed(4)}`, 'asetpts=PTS-STARTPTS');
+  if (endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
+    const endAudioDur = Math.min(totalDur, clamp(endFade.duration, 0.5, 5.0));
+    const endAudioStart = Math.max(0, totalDur - endAudioDur);
+    if (endAudioDur > 0.02) {
+      audioFilters.push(
+        `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=tri`
+      );
+    }
+  }
 
   // Single-pass complex filtergraph
   const filterComplex = [
-    // 1. Video 01: trim -> speed -> crop -> 4K Lanczos scale -> fps -> eq color grade -> clone-last-frame pad -> split
+    // 1. Video 01: trim -> speed -> crop -> 4K Lanczos scale -> fps -> eq color grade -> clone-last-frame pad -> split into sharp & blur streams
     `[0:v]trim=start=${v1Start.toFixed(4)}:end=${Math.max(v1Start + 0.05, v1End).toFixed(4)},` +
       `setpts=(PTS-STARTPTS)/${v1Speed.toFixed(5)},` +
       `crop=w=${crop1.w}:h=${crop1.h}:x=${crop1.x}:y=${crop1.y},` +
@@ -353,16 +359,15 @@ export async function runHybridRenderPipeline(
       `${colorGradeClause}` +
       `tpad=stop_mode=clone:stop_duration=${v1PadDur.toFixed(3)},` +
       `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
-      `split=2[v1_base][v1_blur_in]`,
+      `split=2[v1_sharp][v1_blur_in]`,
 
-    // 2. Blurred + dimmed Video 01 copy with dynamic alpha transition at activateAt (& unblur outro)
+    // 2. Static Gaussian blur + dim on Video 01, crossfaded smoothly over [blurStartTime, blurStartTime + blurRampDuration]
     `[v1_blur_in]gblur=sigma=${blurSigma.toFixed(2)},` +
       `drawbox=x=0:y=0:w=iw:h=ih:color=black@${dimOpacity.toFixed(4)}:t=fill,` +
       `format=yuva420p,` +
-      `fade=t=in:st=${activateAt.toFixed(4)}:d=${blurTrans.toFixed(4)}:alpha=1` +
-      `${unblurFadeClause}[v1_blurred]`,
+      `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v1_blurred]`,
 
-    `[v1_base][v1_blurred]overlay=0:0:format=auto:shortest=1[v1_bg]`,
+    `[v1_sharp][v1_blurred]overlay=0:0:format=auto:shortest=1[v1_bg]`,
 
     // 3. Video 02 filter-trimmed & frame-accurately looped active bar (Row 2/5 of 145:108) with untouched source Lanczos scale + ±X/±Y pixel offset
     `[1:v]trim=start=${v2Win.trimStart.toFixed(4)}:end=${v2Win.trimEnd.toFixed(4)},` +
@@ -381,8 +386,7 @@ export async function runHybridRenderPipeline(
         : '') +
       `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
       `format=yuva420p,` +
-      `fade=t=in:st=${activateAt.toFixed(4)}:d=${blurTrans.toFixed(4)}:alpha=1` +
-      `${unblurFadeClause}[v2_bar]`,
+      `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v2_bar]`,
 
     `[v1_bg][v2_bar]overlay=x=0:y=${barRect.y}:format=auto:shortest=1[bg_with_bar]`,
 

@@ -1,12 +1,16 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ChevronRight, Contrast, Layers, RotateCcw } from 'lucide-react';
+import { ChevronRight, Contrast, Layers, Moon, RotateCcw, Star } from 'lucide-react';
 import {
+  DEFAULT_BLUR_RAMP_DURATION,
   DEFAULT_COLOR_GRADE,
+  DEFAULT_END_FADE_OUT,
   DEFAULT_MUSIC_BAR_SHADOW,
   ProjectConfig,
+  resolveBlurRampDuration,
   resolveColorGrade,
+  resolveEndFadeOut,
   resolveMusicBarShadow,
 } from '../../../shared/schema';
 import AppleSlider from './ui/AppleSlider';
@@ -15,25 +19,237 @@ import AppleSwitch from './ui/AppleSwitch';
 interface VideoPolishControlsProps {
   config: ProjectConfig;
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
+  /** When false (e.g. inside Video 01/02 track inspector), shows only Video Grade & Bar Shadow/Ramp */
+  showEditorialAndFade?: boolean;
+  defaultOpenHeader?: boolean;
   defaultOpenColorGrade?: boolean;
   defaultOpenBarShadow?: boolean;
+  defaultOpenFadeOut?: boolean;
 }
 
 export default function VideoPolishControls({
   config,
   onUpdateConfig,
+  showEditorialAndFade = true,
+  defaultOpenHeader = false,
   defaultOpenColorGrade = false,
   defaultOpenBarShadow = false,
+  defaultOpenFadeOut = false,
 }: VideoPolishControlsProps) {
+  const [openHeader, setOpenHeader] = useState(defaultOpenHeader);
   const [openColorGrade, setOpenColorGrade] = useState(defaultOpenColorGrade);
   const [openBarShadow, setOpenBarShadow] = useState(defaultOpenBarShadow);
+  const [openFadeOut, setOpenFadeOut] = useState(defaultOpenFadeOut);
 
   const colorGrade = resolveColorGrade(config.colorGrade);
   const barShadow = resolveMusicBarShadow(config.musicBarShadow);
+  const blurRamp = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
+  const fadeOut = resolveEndFadeOut(config.fadeOut);
+
+  const subtitleTrimmed = (config.header.subtitle ?? '')
+    .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
+    .trim();
+  const isThreeLineHeader = subtitleTrimmed.length > 0;
+  const flankingDashes = config.header.flankingDashes !== false;
+  const autoHeaderYNorm = isThreeLineHeader ? 0.442 : 0.452;
 
   return (
     <div className="space-y-1.5">
-      {/* 1. High-Contrast Deep-Black Video Color Grade */}
+      {/* 1. Editorial 2-Line / 3-Line Header + Slow Rotating Star */}
+      {showEditorialAndFade && (
+        <div className="rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden">
+          <div className="h-9 px-3 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setOpenHeader((v) => !v)}
+              className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left group"
+            >
+              <ChevronRight
+                className={`w-3.5 h-3.5 text-white/40 group-hover:text-white/75 shrink-0 transition-transform duration-150 ${
+                  openHeader ? 'rotate-90 text-white/75' : ''
+                }`}
+              />
+              <Star className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
+              <span className="text-[12px] font-medium text-white/90 group-hover:text-white truncate">
+                Tiêu đề & Ngôi sao
+              </span>
+            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+                {config.header.enabled
+                  ? isThreeLineHeader
+                    ? '3 dòng · [remix]'
+                    : '2 dòng'
+                  : 'Tắt'}
+              </span>
+              <AppleSwitch
+                checked={config.header.enabled}
+                onChange={(next) => {
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    header: { ...prev.header, enabled: next },
+                  }));
+                  if (next && !openHeader) {
+                    setOpenHeader(true);
+                  }
+                }}
+                title="Bật/tắt cụm Tiêu đề 2–3 dòng & Ngôi sao xoay chậm kèm hiệu ứng Ghost Fade-In"
+              />
+            </div>
+          </div>
+
+          {openHeader && (
+            <div
+              className={`px-3 pb-3 pt-2 border-t border-white/[0.06] bg-black/[0.16] space-y-2.5 ${
+                config.header.enabled ? '' : 'opacity-45 pointer-events-none'
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] text-white/55">Tiêu đề chính</label>
+                  <span className="text-[10px] font-mono text-white/35">UPPERCASE</span>
+                </div>
+                <input
+                  type="text"
+                  value={config.header.songTitle}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: { ...prev.header, songTitle: e.target.value },
+                    }))
+                  }
+                  placeholder="VD: THÀNH ĐÔ"
+                  className="w-full h-7.5 px-2.5 py-1 text-xs apple-input"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] text-white/55">
+                    Phụ đề Remix/Mashup{' '}
+                    <span className="text-white/35">(trống = 2 dòng)</span>
+                  </label>
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-[0.5px] rounded ${
+                      isThreeLineHeader
+                        ? 'bg-[#0A84FF]/15 text-[#0A84FF]'
+                        : 'bg-white/[0.05] text-white/40'
+                    }`}
+                  >
+                    {isThreeLineHeader ? '3 dòng' : '2 dòng'}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={config.header.subtitle ?? ''}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: { ...prev.header, subtitle: e.target.value },
+                    }))
+                  }
+                  placeholder="VD: duyviet x hanhan remix"
+                  className="w-full h-7.5 px-2.5 py-1 text-xs apple-input"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] text-white/55">Credit / Kênh</label>
+                  <AppleSwitch
+                    label="Gạch -  -"
+                    color="blue"
+                    checked={flankingDashes}
+                    onChange={(next) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, flankingDashes: next },
+                      }))
+                    }
+                    title="Bọc dòng Credit bằng dấu gạch hai bên (VD: -  G U R B A N E  -)"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={config.header.artistName}
+                  onChange={(e) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: { ...prev.header, artistName: e.target.value },
+                    }))
+                  }
+                  placeholder="VD: GURBANE"
+                  className="w-full h-7.5 px-2.5 py-1 text-xs apple-input"
+                />
+              </div>
+
+              <AppleSlider
+                label="Tốc độ xoay ★"
+                min={0}
+                max={120}
+                step={2}
+                defaultValue={40}
+                value={config.header.showStar ? config.header.starRotationSpeed : 0}
+                formatValue={(v) => (v <= 0 ? 'Ẩn ★' : `${Math.round(v)}°/s`)}
+                onChange={(spd) =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    header: {
+                      ...prev.header,
+                      showStar: spd > 0,
+                      starRotationSpeed: Math.round(spd),
+                    },
+                  }))
+                }
+              />
+
+              <div className="space-y-1">
+                <AppleSlider
+                  label="Vị trí dọc Y"
+                  min={0.38}
+                  max={0.68}
+                  step={0.005}
+                  defaultValue={autoHeaderYNorm}
+                  value={config.header.yNormalized ?? autoHeaderYNorm}
+                  formatValue={(v) =>
+                    config.header.yNormalized === null
+                      ? `Tự động (${Math.round(v * 100)}%)`
+                      : `${Math.round(v * 100)}%`
+                  }
+                  onChange={(yVal) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: {
+                        ...prev.header,
+                        yNormalized: Number(yVal.toFixed(3)),
+                      },
+                    }))
+                  }
+                />
+                {config.header.yNormalized !== null && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, yNormalized: null },
+                        }))
+                      }
+                      className="text-[10.5px] text-[#0A84FF] hover:underline"
+                    >
+                      Đặt về vị trí tự động (Hàng 3–4)
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 2. High-Contrast Deep-Black Video Color Grade */}
       <div className="rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden">
         <div className="h-9 px-3 flex items-center justify-between gap-2">
           <button
@@ -161,7 +377,7 @@ export default function VideoPolishControls({
         )}
       </div>
 
-      {/* 2. Elevated Top & Bottom Soft Outer Shadow on Row 2 Music Bar */}
+      {/* 3. Elevated Row 2 Music Bar Outer Shadow + 1s Progressive Blur Ramp */}
       <div className="rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden">
         <div className="h-9 px-3 flex items-center justify-between gap-2">
           <button
@@ -183,8 +399,8 @@ export default function VideoPolishControls({
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-[10.5px] font-mono tabular-nums text-white/45">
               {barShadow.enabled
-                ? `${Math.round(barShadow.opacity * 100)}% · ${Math.round(barShadow.spread)}px`
-                : 'Tắt'}
+                ? `${Math.round(barShadow.opacity * 100)}% · ${blurRamp.toFixed(1)}s`
+                : `Tắt · ${blurRamp.toFixed(1)}s`}
             </span>
             <AppleSwitch
               checked={barShadow.enabled}
@@ -206,50 +422,75 @@ export default function VideoPolishControls({
         </div>
 
         {openBarShadow && (
-          <div
-            className={`px-3 pb-3 pt-2 border-t border-white/[0.06] bg-black/[0.16] space-y-2.5 ${
-              barShadow.enabled ? '' : 'opacity-45 pointer-events-none'
-            }`}
-          >
+          <div className="px-3 pb-3 pt-2 border-t border-white/[0.06] bg-black/[0.16] space-y-2.5">
             <AppleSlider
-              label="Độ đậm"
-              accentColor="green"
+              label="Chuyển mờ nền (Blur Ramp)"
+              accentColor="blue"
               min={0}
-              max={1}
-              step={0.02}
-              defaultValue={DEFAULT_MUSIC_BAR_SHADOW.opacity}
-              value={barShadow.opacity}
-              formatValue={(v) => `${Math.round(v * 100)}%`}
-              onChange={(val) =>
+              max={2.5}
+              step={0.05}
+              defaultValue={DEFAULT_BLUR_RAMP_DURATION}
+              value={blurRamp}
+              formatValue={(v) => `${v.toFixed(2)}s`}
+              onChange={(val) => {
+                const nextRamp = Number(val.toFixed(2));
                 onUpdateConfig((prev) => ({
                   ...prev,
-                  musicBarShadow: {
-                    ...resolveMusicBarShadow(prev.musicBarShadow),
-                    opacity: Number(val.toFixed(2)),
+                  blurRampDuration: nextRamp,
+                  activeBar: {
+                    ...prev.activeBar,
+                    blurRampDuration: nextRamp,
+                    blurTransitionDuration: nextRamp,
                   },
-                }))
-              }
+                }));
+              }}
             />
 
-            <AppleSlider
-              label="Độ tỏa"
-              accentColor="green"
-              min={0}
-              max={120}
-              step={1}
-              defaultValue={DEFAULT_MUSIC_BAR_SHADOW.spread}
-              value={barShadow.spread}
-              formatValue={(v) => `${Math.round(v)}px`}
-              onChange={(val) =>
-                onUpdateConfig((prev) => ({
-                  ...prev,
-                  musicBarShadow: {
-                    ...resolveMusicBarShadow(prev.musicBarShadow),
-                    spread: Math.round(val),
-                  },
-                }))
-              }
-            />
+            <div
+              className={`space-y-2.5 pt-1 border-t border-white/[0.05] ${
+                barShadow.enabled ? '' : 'opacity-45 pointer-events-none'
+              }`}
+            >
+              <AppleSlider
+                label="Độ đậm bóng"
+                accentColor="green"
+                min={0}
+                max={1}
+                step={0.02}
+                defaultValue={DEFAULT_MUSIC_BAR_SHADOW.opacity}
+                value={barShadow.opacity}
+                formatValue={(v) => `${Math.round(v * 100)}%`}
+                onChange={(val) =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    musicBarShadow: {
+                      ...resolveMusicBarShadow(prev.musicBarShadow),
+                      opacity: Number(val.toFixed(2)),
+                    },
+                  }))
+                }
+              />
+
+              <AppleSlider
+                label="Độ tỏa bóng"
+                accentColor="green"
+                min={0}
+                max={120}
+                step={1}
+                defaultValue={DEFAULT_MUSIC_BAR_SHADOW.spread}
+                value={barShadow.spread}
+                formatValue={(v) => `${Math.round(v)}px`}
+                onChange={(val) =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    musicBarShadow: {
+                      ...resolveMusicBarShadow(prev.musicBarShadow),
+                      spread: Math.round(val),
+                    },
+                  }))
+                }
+              />
+            </div>
 
             <div className="pt-0.5 flex justify-end">
               <button
@@ -257,6 +498,12 @@ export default function VideoPolishControls({
                 onClick={() =>
                   onUpdateConfig((prev) => ({
                     ...prev,
+                    blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
+                    activeBar: {
+                      ...prev.activeBar,
+                      blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
+                      blurTransitionDuration: DEFAULT_BLUR_RAMP_DURATION,
+                    },
                     musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
                   }))
                 }
@@ -269,6 +516,116 @@ export default function VideoPolishControls({
           </div>
         )}
       </div>
+
+      {/* 4. Master Cinematic End Fade-Out (Video -> Black + Audio -> 0) */}
+      {showEditorialAndFade && (
+        <div className="rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden">
+          <div className="h-9 px-3 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setOpenFadeOut((v) => !v)}
+              className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left group"
+            >
+              <ChevronRight
+                className={`w-3.5 h-3.5 text-white/40 group-hover:text-white/75 shrink-0 transition-transform duration-150 ${
+                  openFadeOut ? 'rotate-90 text-white/75' : ''
+                }`}
+              />
+              <Moon className="w-3.5 h-3.5 text-[#BF5AF2] shrink-0" />
+              <span className="text-[12px] font-medium text-white/90 group-hover:text-white truncate">
+                Kết thúc (Fade Out)
+              </span>
+            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+                {fadeOut.enabled ? `${fadeOut.duration.toFixed(1)}s` : 'Tắt'}
+              </span>
+              <AppleSwitch
+                checked={fadeOut.enabled}
+                onChange={(next) => {
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    fadeOut: {
+                      ...resolveEndFadeOut(prev.fadeOut),
+                      enabled: next,
+                    },
+                  }));
+                  if (next && !openFadeOut) {
+                    setOpenFadeOut(true);
+                  }
+                }}
+                title="Bật/tắt hiệu ứng tối dần khung hình và nhỏ dần âm thanh ở cuối video"
+              />
+            </div>
+          </div>
+
+          {openFadeOut && (
+            <div
+              className={`px-3 pb-3 pt-2 border-t border-white/[0.06] bg-black/[0.16] space-y-2.5 ${
+                fadeOut.enabled ? '' : 'opacity-45 pointer-events-none'
+              }`}
+            >
+              <AppleSlider
+                label="Thời lượng Fade Out"
+                min={0.5}
+                max={5.0}
+                step={0.1}
+                defaultValue={DEFAULT_END_FADE_OUT.duration}
+                value={fadeOut.duration}
+                formatValue={(v) => `${v.toFixed(1)}s`}
+                onChange={(dur) =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    fadeOut: {
+                      ...resolveEndFadeOut(prev.fadeOut),
+                      duration: Number(dur.toFixed(1)),
+                    },
+                  }))
+                }
+              />
+
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <div className="rounded-lg bg-white/[0.035] border border-white/[0.06] px-2.5 py-1.5 flex items-center justify-between">
+                  <span className="text-[11.5px] text-white/80">Hình</span>
+                  <AppleSwitch
+                    color="blue"
+                    checked={fadeOut.fadeVideo}
+                    onChange={(next) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        fadeOut: {
+                          ...resolveEndFadeOut(prev.fadeOut),
+                          fadeVideo: next,
+                        },
+                      }))
+                    }
+                    title="Làm tối dần toàn bộ khung hình (nền, thanh nhạc, tiêu đề, chữ) về màu đen"
+                  />
+                </div>
+
+                <div className="rounded-lg bg-white/[0.035] border border-white/[0.06] px-2.5 py-1.5 flex items-center justify-between">
+                  <span className="text-[11.5px] text-white/80">Nhạc</span>
+                  <AppleSwitch
+                    color="blue"
+                    checked={fadeOut.fadeAudio}
+                    onChange={(next) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        fadeOut: {
+                          ...resolveEndFadeOut(prev.fadeOut),
+                          fadeAudio: next,
+                        },
+                      }))
+                    }
+                    title="Giảm dần âm lượng nhạc nền về 0 ở cuối video"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -13,6 +13,8 @@ import {
   createDefaultLyricStyle,
   ensureLineSpans,
   getProgramDuration,
+  resolveBlurRampDuration,
+  resolveEndFadeOut,
   resolveMusicBarShadow,
   tokenizeWords,
 } from './schema';
@@ -103,39 +105,33 @@ export function computeTimelineEnvelope(
 ): TimelineEnvelope {
   const totalDuration = getProgramDuration(config);
   const activateAt = Math.max(0, config.activeBar.activateAt);
-  const blurTrans = Math.max(0.05, config.activeBar.blurTransitionDuration || 0.5);
-  const outroDur = clamp(config.atmosphere.outroDuration || 0, 0, totalDuration);
-  const outroStart = Math.max(0, totalDuration - outroDur);
+  const blurRamp = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
 
-  const entryFactor =
-    timeSec < activateAt ? 0 : clamp((timeSec - activateAt) / blurTrans, 0, 1);
+  let entryFactor = 0;
+  if (timeSec >= activateAt) {
+    if (blurRamp <= 0.005) {
+      entryFactor = 1;
+    } else {
+      const rawRamp = clamp((timeSec - activateAt) / blurRamp, 0, 1);
+      // Smooth ease-out curve over [blurStartTime, blurStartTime + blurRampDuration]
+      entryFactor = 1 - Math.pow(1 - rawRamp, 2);
+    }
+  }
 
-  let unblurStart = totalDuration;
-  let unblurDuration = 0.05;
-  let blackFadeStart = outroStart;
-  let blackFadeDuration = Math.max(0.05, outroDur);
-  let overlayOutroFactor = 1;
+  const endFade = resolveEndFadeOut(config.fadeOut);
+  const unblurStart = totalDuration;
+  const unblurDuration = 0.05;
+  const overlayOutroFactor = 1;
+  let blackFadeStart = totalDuration;
+  let blackFadeDuration = 0.05;
   let blackFadeAlpha = 0;
 
-  if (outroDur > 0.05) {
-    if (config.atmosphere.outroMode === 'unblur-then-fade') {
-      unblurStart = outroStart;
-      unblurDuration = Math.max(0.08, outroDur * 0.42);
-      blackFadeStart = outroStart + outroDur * 0.45;
-      blackFadeDuration = Math.max(0.08, outroDur * 0.55);
-
-      if (timeSec >= unblurStart) {
-        overlayOutroFactor = 1 - clamp((timeSec - unblurStart) / unblurDuration, 0, 1);
-      }
-      if (timeSec >= blackFadeStart) {
-        blackFadeAlpha = clamp((timeSec - blackFadeStart) / blackFadeDuration, 0, 1);
-      }
-    } else {
-      blackFadeStart = outroStart;
-      blackFadeDuration = outroDur;
-      if (timeSec >= blackFadeStart) {
-        blackFadeAlpha = clamp((timeSec - blackFadeStart) / blackFadeDuration, 0, 1);
-      }
+  if (endFade.enabled && endFade.fadeVideo && totalDuration > 0.1) {
+    const effFadeDur = Math.min(totalDuration, clamp(endFade.duration, 0.5, 5.0));
+    blackFadeStart = Math.max(0, totalDuration - effFadeDur);
+    blackFadeDuration = Math.max(0.05, effFadeDur);
+    if (timeSec >= blackFadeStart) {
+      blackFadeAlpha = clamp((timeSec - blackFadeStart) / blackFadeDuration, 0, 1);
     }
   }
 
@@ -467,88 +463,160 @@ export interface OverlayFontFamilies {
   familyMap?: Record<string, string>;
 }
 
+/**
+ * Flexible 2-Line / 3-Line Editorial Header + Slow Rotating 5-Point Star + Ghost Fade-In Intro:
+ * - Positioned cleanly in the Row 3–4 zone below the Row 2 Music Bar (leaving generous room below for lyrics).
+ * - 2-Line Mode (`subtitle` empty): Title (`Montserrat ExtraBold`) + Credit (`-  G U R B A N E  -`) + Star (`★`).
+ * - 3-Line Mode (`subtitle` non-empty): Title + `[ subtitle ]` version tag + Credit + Star (`★` shifted smoothly down).
+ * - Ghost Fade-In Intro (~0.85s, `cubic-bezier(0.16, 1, 0.3, 1)`): translucent ghost `0 -> 1`, center-outward
+ *   letter-spacing expansion, and gentle scale `0.94 -> 1.0`.
+ */
 function drawHeaderAndStar(
   ctx: OverlayCanvasContext,
   width: number,
   height: number,
   scale1080: number,
   timeSec: number,
-  headerAlpha: number,
+  overlayOutroFactor: number,
   config: ProjectConfig,
   fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>
 ): void {
-  if (!config.header.enabled || headerAlpha <= 0.002) return;
+  if (!config.header.enabled) return;
+
+  const blurStartTime = Math.max(0, config.activeBar.activateAt);
+  if (timeSec < blurStartTime) return;
+
+  const ghostIntroDur = 0.85;
+  const introProgress = clamp((timeSec - blurStartTime) / ghostIntroDur, 0, 1);
+  const introEased = solveCubicBezier(introProgress, [0.16, 1, 0.3, 1]);
+  const effAlpha = clamp(introEased * overlayOutroFactor, 0, 1);
+  if (effAlpha <= 0.002) return;
+
+  const introScale = 0.94 + 0.06 * introEased;
+  const trackingExpand = 0.72 + 0.28 * introEased;
+
+  const rawTitle = (config.header.songTitle || '').trim();
+  const rawSubtitle = (config.header.subtitle || '')
+    .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
+    .trim();
+  const hasSubtitle = rawSubtitle.length > 0;
+  const rawCredit = (config.header.artistName || '')
+    .replace(/^[-–—\s]+|[-–—\s]+$/g, '')
+    .trim();
+  const useFlankingDashes = config.header.flankingDashes !== false;
 
   const barRect = computeActiveBarRect(width, height, config.activeBar);
-  const titleSize = Math.max(12, Math.round(28 * scale1080));
-  const artistSize = Math.max(9, Math.round(titleSize * 0.45));
+  const titleSize = Math.max(13, Math.round(29 * scale1080));
+  const subtitleSize = Math.max(9, Math.round(titleSize * 0.45));
+  const creditSize = Math.max(9, Math.round(titleSize * 0.43));
 
+  const defaultTopOffset = (hasSubtitle ? 34 : 42) * scale1080;
   const headerTopY =
     config.header.yNormalized !== null && config.header.yNormalized !== undefined
-      ? config.header.yNormalized * height
-      : barRect.y + barRect.height + 36 * scale1080;
+      ? clamp(config.header.yNormalized, 0.05, 0.85) * height
+      : barRect.y + barRect.height + defaultTopOffset;
 
   const centerX = width / 2;
 
+  // Pre-compute vertical layout rhythm in Row 3–4 zone so Ghost scale anchors cleanly around block midpoint
+  let yCursor = headerTopY;
+  const titleY = yCursor;
+  if (rawTitle.length > 0) {
+    yCursor += titleSize * (hasSubtitle ? 1.38 : 1.48);
+  }
+  const subtitleY = yCursor;
+  if (hasSubtitle) {
+    yCursor += subtitleSize * 1.66;
+  }
+  const creditY = yCursor;
+  if (rawCredit.length > 0) {
+    yCursor += creditSize * 1.82;
+  }
+
+  const starGap = (hasSubtitle ? 18 : 20) * scale1080;
+  const starY = yCursor + starGap;
+  const blockBottomY = config.header.showStar ? starY + 12 * scale1080 : yCursor;
+  const blockMidY = (headerTopY + blockBottomY) * 0.5;
+
   ctx.save();
-  ctx.globalAlpha = clamp(headerAlpha, 0, 1);
+  ctx.globalAlpha = effAlpha;
+  if (Math.abs(introScale - 1) > 0.001) {
+    ctx.translate(centerX, blockMidY);
+    ctx.scale(introScale, introScale);
+    ctx.translate(-centerX, -blockMidY);
+  }
   ctx.textBaseline = 'top';
 
-  const rawTitle = (config.header.songTitle || '').trim();
-  let currentY = headerTopY;
-
+  // 1. Title Line: Bold uppercase Montserrat ExtraBold + wide tracking + crisp diacritic drop shadow + soft white Auto-Glow
   if (rawTitle.length > 0) {
     const upperTitle = rawTitle.toLocaleUpperCase('vi-VN');
+    const titleTracking = 7.4 * scale1080 * trackingExpand;
     ctx.font = `800 ${titleSize}px ${fonts.extraBold}`;
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.97)';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.86)';
-    ctx.shadowBlur = 12 * scale1080;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 3.5 * scale1080;
 
-    drawTrackedTextCentered(ctx, upperTitle, centerX, currentY, 5.5 * scale1080);
-    currentY += titleSize * 1.42;
+    // Pass A: Subtle drop shadow so Vietnamese diacritics (À, Ô, Ư...) stay razor-sharp
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
+    ctx.shadowBlur = 11 * scale1080;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 3 * scale1080;
+    drawTrackedTextCentered(ctx, upperTitle, centerX, titleY, titleTracking);
+
+    // Pass B: Soft balanced white Auto-Glow + pure white glyph core
+    ctx.fillStyle = '#FFFFFF';
+    ctx.shadowColor = 'rgba(255, 250, 244, 0.44)';
+    ctx.shadowBlur = 17 * scale1080;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    drawTrackedTextCentered(ctx, upperTitle, centerX, titleY, titleTracking);
   }
 
-  const rawArtist = (config.header.artistName || '').trim();
-  if (rawArtist.length > 0) {
-    const formattedArtist = `–  ${rawArtist.toLocaleUpperCase('vi-VN')}  –`;
-    ctx.font = `600 ${artistSize}px ${fonts.semiBold}`;
-    ctx.fillStyle = 'rgba(235, 239, 245, 0.86)';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
-    ctx.shadowBlur = 9 * scale1080;
+  // 2. Optional 3-Line Subtitle / Version Tag: `[ duyviet x hanhan remix ]`
+  if (hasSubtitle) {
+    const formattedSub = `[ ${rawSubtitle.toLocaleLowerCase('vi-VN')} ]`;
+    const subTracking = 2.2 * scale1080 * trackingExpand;
+    ctx.font = `600 ${subtitleSize}px ${fonts.semiBold}`;
+    ctx.fillStyle = 'rgba(235, 239, 246, 0.88)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+    ctx.shadowBlur = 8 * scale1080;
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 2.5 * scale1080;
-
-    drawTrackedTextCentered(ctx, formattedArtist, centerX, currentY, 4.2 * scale1080);
-    currentY += artistSize * 1.7;
+    ctx.shadowOffsetY = 2 * scale1080;
+    drawTrackedTextCentered(ctx, formattedSub, centerX, subtitleY, subTracking);
   }
 
+  // 3. Credit / Artist Line: small uppercase with extra-wide tracking & optional flanking dashes (`-  G U R B A N E  -`)
+  if (rawCredit.length > 0) {
+    const upperCredit = rawCredit.toLocaleUpperCase('vi-VN');
+    const formattedCredit = useFlankingDashes ? `-  ${upperCredit}  -` : upperCredit;
+    const creditTracking = 5.0 * scale1080 * trackingExpand;
+    ctx.font = `600 ${creditSize}px ${fonts.semiBold}`;
+    ctx.fillStyle = 'rgba(226, 231, 240, 0.85)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
+    ctx.shadowBlur = 8.5 * scale1080;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2.2 * scale1080;
+    drawTrackedTextCentered(ctx, formattedCredit, centerX, creditY, creditTracking);
+  }
+
+  // 4. Slow Rotating 5-Point Star (~40°/sec ≈ 1 full revolution every 9 seconds)
   if (config.header.showStar) {
-    const lyricsAnchorTop = height * 0.72;
-    const starY =
-      currentY + 22 * scale1080 < lyricsAnchorTop
-        ? currentY + Math.min(44 * scale1080, (lyricsAnchorTop - currentY) * 0.46)
-        : currentY + 26 * scale1080;
-
     const speedDeg = Number.isFinite(config.header.starRotationSpeed)
       ? config.header.starRotationSpeed
-      : 50;
-    const elapsedSinceActivate = Math.max(0, timeSec - config.activeBar.activateAt);
+      : 40;
+    const elapsedSinceActivate = Math.max(0, timeSec - blurStartTime);
     const angleRad = (elapsedSinceActivate * speedDeg * Math.PI) / 180;
 
-    const outerR = 10.5 * scale1080;
-    const innerR = 4.4 * scale1080;
+    const outerR = 10.2 * scale1080;
+    const innerR = 4.3 * scale1080;
 
     ctx.fillStyle = '#FFFFFF';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = 10 * scale1080;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.84)';
+    ctx.shadowBlur = 9.5 * scale1080;
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 2.5 * scale1080;
+    ctx.shadowOffsetY = 2.2 * scale1080;
     drawFivePointStar(ctx, centerX, starY, outerR, innerR, angleRad);
 
-    ctx.shadowColor = 'rgba(255, 250, 240, 0.72)';
-    ctx.shadowBlur = 16 * scale1080;
+    ctx.shadowColor = 'rgba(255, 250, 242, 0.66)';
+    ctx.shadowBlur = 15 * scale1080;
     ctx.shadowOffsetY = 0;
     drawFivePointStar(ctx, centerX, starY, outerR, innerR, angleRad);
   }
@@ -1653,14 +1721,14 @@ export function renderOverlayFrame(
   // Intro Light Slash (just before blur activates)
   drawLightSlash(ctx, width, height, scale1080, timeSec, config);
 
-  // Static Header + Artist + Rotating 5-point Star
+  // Editorial 2-Line / 3-Line Header + Ghost Fade-In Intro + Slow Rotating 5-point Star
   drawHeaderAndStar(
     ctx,
     width,
     height,
     scale1080,
     timeSec,
-    envelope.activeLayerAlpha,
+    envelope.overlayOutroFactor,
     config,
     fonts
   );

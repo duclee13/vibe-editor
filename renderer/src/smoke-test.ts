@@ -3,18 +3,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import {
+  DEFAULT_BLUR_RAMP_DURATION,
   DEFAULT_COLOR_GRADE,
+  DEFAULT_END_FADE_OUT,
   DEFAULT_MUSIC_BAR_SHADOW,
   ProjectConfig,
   computeCenteredCropForRatio,
   createDefaultLyricLine,
   createDefaultLyricStyle,
   createDefaultProjectConfig,
+  parseEditorialHeaderFromFilename,
 } from '../../shared/schema';
 import {
   OverlayCanvasContext,
   computeActiveBarRect,
   computeStaggeredWordStarts,
+  computeTimelineEnvelope,
   renderOverlayFrame,
 } from '../../shared/overlay-engine';
 import {
@@ -83,6 +87,40 @@ async function runSmokeTest(): Promise<void> {
   const eqClauseCheck = buildFfmpegColorGradeClause(defaultProjCheck);
   if (eqClauseCheck !== 'eq=contrast=1.2800:brightness=-0.0600:saturation=1.1800,') {
     throw new Error(`Unexpected FFmpeg eq clause: ${eqClauseCheck}`);
+  }
+  if (
+    defaultProjCheck.blurRampDuration !== DEFAULT_BLUR_RAMP_DURATION ||
+    defaultProjCheck.activeBar.blurRampDuration !== DEFAULT_BLUR_RAMP_DURATION
+  ) {
+    throw new Error(
+      `Expected default blurRampDuration ${DEFAULT_BLUR_RAMP_DURATION}, got ${defaultProjCheck.blurRampDuration}`
+    );
+  }
+  if (
+    !defaultProjCheck.fadeOut?.enabled ||
+    defaultProjCheck.fadeOut.duration !== DEFAULT_END_FADE_OUT.duration ||
+    !defaultProjCheck.fadeOut.fadeVideo ||
+    !defaultProjCheck.fadeOut.fadeAudio
+  ) {
+    throw new Error(`Unexpected default fadeOut: ${JSON.stringify(defaultProjCheck.fadeOut)}`);
+  }
+
+  // Verify smart BGM filename parser for 3-line Remix/Mashup vs 2-line Original mode
+  const parsedRemix = parseEditorialHeaderFromFilename('Thành Đô (duyviet x hanhan remix).mp3');
+  if (
+    parsedRemix.songTitle !== 'THÀNH ĐÔ' ||
+    parsedRemix.subtitle !== 'duyviet x hanhan remix' ||
+    !parsedRemix.isModifiedTrack
+  ) {
+    throw new Error(`3-line filename parse failed: ${JSON.stringify(parsedRemix)}`);
+  }
+  const parsedOrig = parseEditorialHeaderFromFilename('Thành Đô (Official Audio).mp3');
+  if (
+    parsedOrig.songTitle !== 'THÀNH ĐÔ' ||
+    parsedOrig.subtitle !== '' ||
+    parsedOrig.isModifiedTrack
+  ) {
+    throw new Error(`2-line filename parse failed: ${JSON.stringify(parsedOrig)}`);
   }
 
   execFileSync(
@@ -206,7 +244,8 @@ async function runSmokeTest(): Promise<void> {
       aspectRatio: (145 / 108) * 5,
       yNormalized: 0.2,
       activateAt: 0.85,
-      blurTransitionDuration: 0.35,
+      blurTransitionDuration: 1.0,
+      blurRampDuration: 1.0,
       blurStrength: 26,
       dimOpacity: 0.28,
       video2OffsetX: 0,
@@ -214,20 +253,29 @@ async function runSmokeTest(): Promise<void> {
       video2StartTime: 0,
       alignmentConfirmed: true,
     },
+    blurRampDuration: 1.0,
     header: {
       enabled: true,
-      songTitle: 'CHÚNG TA CỦA HIỆN TẠI',
-      artistName: 'SƠN TÙNG M-TP',
+      songTitle: 'THÀNH ĐÔ',
+      subtitle: 'duyviet x hanhan remix',
+      artistName: 'GURBANE',
+      flankingDashes: true,
       showStar: true,
-      starRotationSpeed: 50,
+      starRotationSpeed: 40,
       yNormalized: null,
     },
     atmosphere: {
       lightSlashEnabled: true,
       lightSlashTime: 0.68,
       lightSlashDuration: 0.4,
-      outroMode: 'unblur-then-fade',
-      outroDuration: 0.7,
+      outroMode: 'fade-to-black',
+      outroDuration: 1.0,
+    },
+    fadeOut: {
+      enabled: true,
+      duration: 1.0,
+      fadeVideo: true,
+      fadeAudio: true,
     },
     lyrics: [
       // Lower lane (laneIndex: 1) placed first in array — must still render BEHIND laneIndex: 0!
@@ -458,13 +506,13 @@ async function runSmokeTest(): Promise<void> {
       throw new Error(`Music bar shadow rendered before activateAt: alpha=${preData[3]}`);
     }
 
-    // 2) Active (1.6s > 0.85s + 0.35s): top & bottom outer shadows radiate strictly outside [barTop, barBottom)
+    // 2) Active (2.0s >= 0.85s + 1.0s ramp): top & bottom outer shadows radiate strictly outside [barTop, barBottom)
     const cActive = createCanvas(cw, ch);
     renderOverlayFrame(
       cActive.getContext('2d') as unknown as OverlayCanvasContext,
       cw,
       ch,
-      1.6,
+      2.0,
       barProbeCfg
     );
     const ctxAct = cActive.getContext('2d');
@@ -491,6 +539,83 @@ async function runSmokeTest(): Promise<void> {
     }
     console.log(
       `[smoke-test] Row 2 Music Bar outer shadow check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
+    );
+  }
+
+  // Verify 1.0s ease-out blur ramp, master end black fade envelope, and 3-line vs 2-line Editorial Header + Ghost Fade-In
+  {
+    const envPre = computeTimelineEnvelope(0.5, testConfig);
+    const envMidRamp = computeTimelineEnvelope(0.85 + 0.5, testConfig);
+    const envFullRamp = computeTimelineEnvelope(0.85 + 1.05, testConfig);
+    const envMidFadeOut = computeTimelineEnvelope(3.5, testConfig);
+    const envEnd = computeTimelineEnvelope(4.0, testConfig);
+
+    if (
+      envPre.activeLayerAlpha !== 0 ||
+      !(envMidRamp.activeLayerAlpha > 0.6 && envMidRamp.activeLayerAlpha < 0.85) ||
+      Math.abs(envFullRamp.activeLayerAlpha - 1) > 1e-4
+    ) {
+      throw new Error(
+        `1s ease-out blur ramp envelope mismatch: pre=${envPre.activeLayerAlpha}, mid=${envMidRamp.activeLayerAlpha}, full=${envFullRamp.activeLayerAlpha}`
+      );
+    }
+    if (!(envMidFadeOut.blackFadeAlpha > 0.4 && envMidFadeOut.blackFadeAlpha < 0.6) || Math.abs(envEnd.blackFadeAlpha - 1) > 1e-4) {
+      throw new Error(
+        `Master end fadeOut envelope mismatch: mid=${envMidFadeOut.blackFadeAlpha}, end=${envEnd.blackFadeAlpha}`
+      );
+    }
+
+    // Skia 3-line (`[ duyviet x hanhan remix ]`) vs 2-line (`subtitle: ''`) Editorial Header check
+    const hw = 640;
+    const hh = 480;
+    const baseHeaderCfg: ProjectConfig = {
+      ...testConfig,
+      atmosphere: { ...testConfig.atmosphere, lightSlashEnabled: false },
+      musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
+      fadeOut: { enabled: false, duration: 1.8, fadeVideo: false, fadeAudio: false },
+      lyrics: [],
+    };
+
+    const measureMaxLitY = (cfg: ProjectConfig, t: number): { litCount: number; maxY: number } => {
+      const c = createCanvas(hw, hh);
+      renderOverlayFrame(c.getContext('2d') as unknown as OverlayCanvasContext, hw, hh, t, cfg);
+      const d = c.getContext('2d').getImageData(0, 0, hw, hh).data;
+      let litCount = 0;
+      let maxY = 0;
+      for (let y = 0; y < hh; y++) {
+        for (let x = 0; x < hw; x++) {
+          if (d[(y * hw + x) * 4 + 3] > 24) {
+            litCount++;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      return { litCount, maxY };
+    };
+
+    const ghostPre = measureMaxLitY(baseHeaderCfg, 0.8);
+    const ghostEarly = measureMaxLitY(baseHeaderCfg, 0.85 + 0.08);
+    const settled3Line = measureMaxLitY(baseHeaderCfg, 2.2);
+    const settled2Line = measureMaxLitY(
+      {
+        ...baseHeaderCfg,
+        header: { ...baseHeaderCfg.header, subtitle: '' },
+      },
+      2.2
+    );
+
+    if (ghostPre.litCount !== 0 || !(ghostEarly.litCount > 0 && ghostEarly.litCount < settled3Line.litCount)) {
+      throw new Error(
+        `Editorial Header Ghost Fade-In check failed: pre=${ghostPre.litCount}, early=${ghostEarly.litCount}, settled=${settled3Line.litCount}`
+      );
+    }
+    if (!(settled3Line.litCount > settled2Line.litCount && settled3Line.maxY > settled2Line.maxY)) {
+      throw new Error(
+        `Expected 3-line Editorial Header to render extra [remix] row & lower star: 3line=${JSON.stringify(settled3Line)}, 2line=${JSON.stringify(settled2Line)}`
+      );
+    }
+    console.log(
+      `[smoke-test] Editorial Header 3-line [remix] vs 2-line + Ghost Intro + 1s Blur Ramp + End Fade-Out checks PASSED.`
     );
   }
 
