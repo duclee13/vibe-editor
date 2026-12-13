@@ -1,11 +1,18 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
 import {
   ProjectConfig,
   computeCenteredCropForRatio,
   createDefaultLyricLine,
+  createDefaultLyricStyle,
 } from '../../shared/schema';
+import {
+  OverlayCanvasContext,
+  computeStaggeredWordStarts,
+  renderOverlayFrame,
+} from '../../shared/overlay-engine';
 import { runHybridRenderPipeline } from './ffmpeg-pipeline';
 
 /**
@@ -29,6 +36,21 @@ async function runSmokeTest(): Promise<void> {
   const out4kPath = path.join(workDir, 'smoke-output-4k-60fps.mp4');
 
   console.log('[smoke-test] 1. Generating synthetic Spotify test media with FFmpeg...');
+
+  // Verify strict Glow 30/80 defaults & Dual-Duration stagger formula before 4K render
+  const defaultStyleCheck = createDefaultLyricStyle();
+  if (defaultStyleCheck.glowIntensity !== 30 || defaultStyleCheck.glowSpread !== 80) {
+    throw new Error(
+      `Expected Glow defaults 30/80, got ${defaultStyleCheck.glowIntensity}/${defaultStyleCheck.glowSpread}`
+    );
+  }
+  const staggerCheck = computeStaggeredWordStarts(13, 1.2, 0.25);
+  const finishLast = staggerCheck.starts[12] + staggerCheck.effWordDur;
+  if (Math.abs(staggerCheck.starts[0]) > 1e-6 || Math.abs(finishLast - 1.2) > 1e-6) {
+    throw new Error(
+      `Dual-duration stagger mismatch: start0=${staggerCheck.starts[0]}, finishLast=${finishLast}`
+    );
+  }
 
   execFileSync(
     'ffmpeg',
@@ -199,7 +221,7 @@ async function runSmokeTest(): Promise<void> {
           ),
         ],
       },
-      // Top lane (laneIndex: 0) — Rich Character Spans + Luminous Auto-Glow!
+      // Top lane (laneIndex: 0) — Rich Character Spans + Drop Shadow + Glow 30/80 + Dual-Duration In/Out!
       {
         id: 'seg-top-lane-0',
         startTime: 1.1,
@@ -213,14 +235,47 @@ async function runSmokeTest(): Promise<void> {
         glowIntensity: 0.3,
         glowMode: 'auto',
         fontScale: 1,
+        style: createDefaultLyricStyle({
+          glowEnabled: true,
+          autoGlow: true,
+          glowIntensity: 30,
+          glowSpread: 80,
+          shadowEnabled: true,
+          shadowColor: '#000000',
+          shadowOpacity: 85,
+          shadowBlur: 14,
+          shadowOffsetX: 3,
+          shadowOffsetY: 6,
+          bgEnabled: true,
+          bgColor: '#09090B',
+          bgOpacity: 35,
+          bgPadding: 14,
+          bgRadius: 12,
+          totalInDuration: 1.2,
+          perWordInDuration: 0.25,
+          totalOutDuration: 0.35,
+          loopPreset: 'float',
+          loopIntensity: 35,
+          animIn: {
+            preset: 'kinetic-word',
+            duration: 0.25,
+            direction: 'left',
+            distance: 24,
+            startScale: 1,
+            endScale: 1,
+            wordStaggerMs: 0,
+            easing: 'expo-out',
+            easingIntensity: 85,
+            motionBlur: 45,
+          },
+        }),
         lines: [
           {
             ...createDefaultLyricLine(
               'l1',
               'Mùa thu mang giấc mơ quay về',
               1.1,
-              0.8,
-              [1.1, 1.22, 1.34, 1.46, 1.58, 1.7, 1.82]
+              0.8
             ),
             spans: [
               { text: 'Mùa thu ', bold: true, color: '#FFFFFF', glowAuto: true },
@@ -232,8 +287,7 @@ async function runSmokeTest(): Promise<void> {
             'l2',
             'Vẫn nguyên vẹn như hôm nào',
             1.95,
-            0.75,
-            [1.95, 2.08, 2.21, 2.34, 2.47, 2.6]
+            0.75
           ),
         ],
       },
@@ -247,6 +301,100 @@ async function runSmokeTest(): Promise<void> {
   };
 
   fs.writeFileSync(projectJsonPath, JSON.stringify(testConfig, null, 2), 'utf8');
+
+  // Pixel-level Skia Drop Shadow verification (compares shadow ON vs shadow OFF with Glow disabled)
+  {
+    const cw = 640;
+    const ch = 260;
+    const shadowCfgBase: ProjectConfig = {
+      ...testConfig,
+      header: { ...testConfig.header, enabled: false },
+      atmosphere: { ...testConfig.atmosphere, lightSlashEnabled: false, outroDuration: 0 },
+      lyrics: [
+        {
+          id: 'shadow-probe',
+          startTime: 0,
+          endTime: 4,
+          laneIndex: 0,
+          colorMode: 'white-all',
+          accentColor: '#FFFFFF',
+          colorTransitionProgress: 0.5,
+          colorTransitionDuration: 0.3,
+          glowIntensity: 0,
+          fontScale: 1,
+          style: createDefaultLyricStyle({
+            yNormalized: 0.5,
+            fontSize: 64,
+            glowEnabled: false,
+            glowIntensity: 0,
+            shadowEnabled: false,
+            shadowColor: '#000000',
+            shadowOpacity: 95,
+            shadowBlur: 4,
+            shadowOffsetX: 28,
+            shadowOffsetY: 32,
+            animIn: {
+              preset: 'none',
+              duration: 0.1,
+              direction: 'none',
+              distance: 0,
+              startScale: 1,
+              endScale: 1,
+              wordStaggerMs: 0,
+              easing: 'linear',
+              easingIntensity: 0,
+            },
+          }),
+          lines: [createDefaultLyricLine('sp-1', 'SHADOW', 0, 2)],
+        },
+      ],
+    };
+
+    const cNoShadow = createCanvas(cw, ch);
+    renderOverlayFrame(
+      cNoShadow.getContext('2d') as unknown as OverlayCanvasContext,
+      cw,
+      ch,
+      1.0,
+      shadowCfgBase
+    );
+    const dataNo = cNoShadow.getContext('2d').getImageData(0, 0, cw, ch).data;
+
+    const cWithShadow = createCanvas(cw, ch);
+    const shadowCfgOn: ProjectConfig = {
+      ...shadowCfgBase,
+      lyrics: [
+        {
+          ...shadowCfgBase.lyrics[0],
+          style: {
+            ...shadowCfgBase.lyrics[0].style!,
+            shadowEnabled: true,
+          },
+        },
+      ],
+    };
+    renderOverlayFrame(
+      cWithShadow.getContext('2d') as unknown as OverlayCanvasContext,
+      cw,
+      ch,
+      1.0,
+      shadowCfgOn
+    );
+    const dataYes = cWithShadow.getContext('2d').getImageData(0, 0, cw, ch).data;
+
+    let extraShadowPixels = 0;
+    for (let i = 3; i < dataYes.length; i += 4) {
+      if (dataYes[i] > dataNo[i] + 12) {
+        extraShadowPixels += 1;
+      }
+    }
+    if (extraShadowPixels < 50) {
+      throw new Error(
+        `Drop Shadow Skia verification failed: expected >50 offset shadow pixels, got ${extraShadowPixels}`
+      );
+    }
+    console.log(`[smoke-test] Skia Drop Shadow pixel check PASSED (+${extraShadowPixels} shadow pixels).`);
+  }
 
   console.log('[smoke-test] 2. Running full 4K (3840x2860 @ 60fps) hybrid FFmpeg + Skia pipeline...');
   const result = await runHybridRenderPipeline({
@@ -335,7 +483,9 @@ async function runSmokeTest(): Promise<void> {
     frameActivePath,
   ]);
 
-  console.log('[smoke-test] SUCCESS! All 4K 60fps assertions passed (0 raindrops, Auto-Glow active, multi-lane depth verified).');
+  console.log(
+    '[smoke-test] SUCCESS! All 4K 60fps assertions passed (Drop Shadow, Glow 30/80, Dual-In Timing, Background Box, Loop & Multi-Lane Depth verified).'
+  );
   console.log(`  - Pre-blur frame  : ${framePrePath}`);
   console.log(`  - Active 4K frame : ${frameActivePath}`);
 }

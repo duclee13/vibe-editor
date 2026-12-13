@@ -376,7 +376,7 @@ export default function LyricTapSyncModal({
         accentColor: prevSeg?.accentColor ?? '#D93838',
         colorTransitionProgress: prevSeg?.colorTransitionProgress ?? 0.65,
         colorTransitionDuration: prevSeg?.colorTransitionDuration ?? 0.45,
-        glowIntensity: prevSeg?.glowIntensity ?? 0.8,
+        glowIntensity: prevSeg?.glowIntensity ?? 0.3,
         glowMode: prevSeg?.glowMode ?? 'auto',
         customGlowColor: prevSeg?.customGlowColor,
         fontScale: prevSeg?.fontScale ?? 1,

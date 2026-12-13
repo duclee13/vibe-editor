@@ -14,7 +14,14 @@ export type LyricGlowMode = 'auto' | 'custom';
 
 export type TextAlignMode = 'left' | 'center' | 'right';
 export type TextCaseMode = 'normal' | 'uppercase' | 'lowercase';
-export type TextAnimationPreset = 'kinetic-word' | 'slide' | 'fade' | 'pop' | 'none';
+export type TextAnimationPreset =
+  | 'kinetic-word'
+  | 'slide'
+  | 'fade'
+  | 'pop'
+  | 'shrink'
+  | 'none';
+export type TextLoopPreset = 'none' | 'float' | 'wobble' | 'pulse';
 export type EasingPreset = 'expo-out' | 'cubic-out' | 'back-out' | 'smooth' | 'linear';
 
 /**
@@ -75,6 +82,8 @@ export interface TextAnimationParams {
   wordStaggerMs: number;
   easing: EasingPreset;
   easingIntensity: number; // 0..100
+  /** 0..100 horizontal directional motion blur during entrance */
+  motionBlur?: number;
 }
 
 export interface LyricStyleConfig {
@@ -83,6 +92,7 @@ export interface LyricStyleConfig {
   yNormalized: number; // 0..1 (default 0.78)
   rotationDeg: number; // -180..180
   opacity: number;     // 0..100
+  color?: string;      // optional whole-object base text color
   fontFamily: string;
   fontSize: number;    // px @1080p reference (default 37)
   bold: boolean;
@@ -91,18 +101,34 @@ export interface LyricStyleConfig {
   letterSpacing: number; // px @1080p
   lineHeight: number;    // multiplier (default 1.48)
   textCase: TextCaseMode;
+  glowEnabled: boolean;  // default true (ON)
   autoGlow: boolean;     // default true (ON)
   glowColor: string;     // manual glow color when autoGlow === false
-  glowIntensity: number; // 0..100 (default 30)
-  glowSpread: number;    // 0..100 (default 80)
-  strokeEnabled: boolean;
+  glowIntensity: number; // 0..100 (strictly default 30)
+  glowSpread: number;    // 0..100 (strictly default 80)
+  strokeEnabled: boolean; // default false (OFF)
   strokeColor: string;
   strokeWidth: number;   // px @1080p
-  shadowEnabled: boolean;
+  shadowEnabled: boolean; // default false (OFF)
+  shadowColor: string;
   shadowOpacity: number; // 0..100
   shadowBlur: number;    // px @1080p
   shadowOffsetX: number; // px @1080p
   shadowOffsetY: number; // px @1080p
+  bgEnabled: boolean;    // default false (OFF)
+  bgColor: string;
+  bgOpacity: number;     // 0..100
+  bgPadding: number;     // px @1080p
+  bgRadius: number;      // px @1080p
+  /** Exact time from clip start until 100% of words finish entering (s) */
+  totalInDuration: number;
+  /** Individual word entrance duration (s, 0.05..totalInDuration) */
+  perWordInDuration: number;
+  /** Exact exit duration at the end of the clip (s) */
+  totalOutDuration: number;
+  /** Continuous hold/loop animation between In and Out */
+  loopPreset: TextLoopPreset;
+  loopIntensity: number; // 0..100
   animIn: TextAnimationParams;
   animOut: TextAnimationParams;
 }
@@ -610,6 +636,30 @@ export function createDefaultLyricStyle(
   );
   const defaultReveal = firstLine?.revealMode ?? 'word-by-word';
 
+  const defaultPerWordIn = Number.isFinite(partial?.perWordInDuration)
+    ? Math.max(0.05, Number(partial!.perWordInDuration))
+    : Number.isFinite(partial?.animIn?.duration)
+      ? Math.max(0.05, Number(partial!.animIn!.duration))
+      : firstLine?.entryDuration ?? 0.3;
+
+  const segClipDur =
+    legacySeg &&
+    typeof legacySeg.startTime === 'number' &&
+    typeof legacySeg.endTime === 'number' &&
+    legacySeg.endTime > legacySeg.startTime
+      ? legacySeg.endTime - legacySeg.startTime
+      : 3.6;
+
+  const defaultOutDur = Number.isFinite(partial?.totalOutDuration)
+    ? Math.max(0, Number(partial!.totalOutDuration))
+    : Number.isFinite(partial?.animOut?.duration)
+      ? Math.max(0, Number(partial!.animOut!.duration))
+      : firstLine?.exitDuration ?? 0.35;
+
+  const defaultTotalIn = Number.isFinite(partial?.totalInDuration)
+    ? Math.max(0.05, Number(partial!.totalInDuration))
+    : Math.min(Math.max(defaultPerWordIn, 1.2), Math.max(0.2, segClipDur - defaultOutDur));
+
   return {
     align: partial?.align ?? 'center',
     xNormalized: Number.isFinite(partial?.xNormalized) ? Number(partial!.xNormalized) : 0.5,
@@ -622,6 +672,7 @@ export function createDefaultLyricStyle(
         : 0.78,
     rotationDeg: Number.isFinite(partial?.rotationDeg) ? Number(partial!.rotationDeg) : 0,
     opacity: Number.isFinite(partial?.opacity) ? Number(partial!.opacity) : 100,
+    color: partial?.color,
     fontFamily: partial?.fontFamily || 'Montserrat',
     fontSize: Number.isFinite(partial?.fontSize) ? Number(partial!.fontSize) : baseFontPx,
     bold: partial?.bold ?? true,
@@ -630,6 +681,7 @@ export function createDefaultLyricStyle(
     letterSpacing: Number.isFinite(partial?.letterSpacing) ? Number(partial!.letterSpacing) : 0,
     lineHeight: Number.isFinite(partial?.lineHeight) ? Number(partial!.lineHeight) : 1.48,
     textCase: partial?.textCase ?? 'uppercase',
+    glowEnabled: partial?.glowEnabled ?? true,
     autoGlow:
       partial?.autoGlow !== undefined
         ? partial.autoGlow
@@ -644,18 +696,27 @@ export function createDefaultLyricStyle(
     strokeEnabled: partial?.strokeEnabled ?? false,
     strokeColor: partial?.strokeColor || '#000000',
     strokeWidth: Number.isFinite(partial?.strokeWidth) ? Number(partial!.strokeWidth) : 2,
-    shadowEnabled: partial?.shadowEnabled ?? true,
-    shadowOpacity: Number.isFinite(partial?.shadowOpacity) ? Number(partial!.shadowOpacity) : 85,
-    shadowBlur: Number.isFinite(partial?.shadowBlur) ? Number(partial!.shadowBlur) : 16,
+    shadowEnabled: partial?.shadowEnabled ?? false,
+    shadowColor: partial?.shadowColor || '#000000',
+    shadowOpacity: Number.isFinite(partial?.shadowOpacity) ? Number(partial!.shadowOpacity) : 75,
+    shadowBlur: Number.isFinite(partial?.shadowBlur) ? Number(partial!.shadowBlur) : 14,
     shadowOffsetX: Number.isFinite(partial?.shadowOffsetX) ? Number(partial!.shadowOffsetX) : 0,
-    shadowOffsetY: Number.isFinite(partial?.shadowOffsetY) ? Number(partial!.shadowOffsetY) : 3.5,
+    shadowOffsetY: Number.isFinite(partial?.shadowOffsetY) ? Number(partial!.shadowOffsetY) : 5,
+    bgEnabled: partial?.bgEnabled ?? false,
+    bgColor: partial?.bgColor || '#000000',
+    bgOpacity: Number.isFinite(partial?.bgOpacity) ? Number(partial!.bgOpacity) : 55,
+    bgPadding: Number.isFinite(partial?.bgPadding) ? Number(partial!.bgPadding) : 16,
+    bgRadius: Number.isFinite(partial?.bgRadius) ? Number(partial!.bgRadius) : 12,
+    totalInDuration: defaultTotalIn,
+    perWordInDuration: Math.min(defaultPerWordIn, Math.max(0.05, defaultTotalIn)),
+    totalOutDuration: defaultOutDur,
+    loopPreset: partial?.loopPreset ?? 'none',
+    loopIntensity: Number.isFinite(partial?.loopIntensity) ? Number(partial!.loopIntensity) : 40,
     animIn: {
       preset:
         partial?.animIn?.preset ??
         (defaultReveal === 'line-by-line' ? 'slide' : 'kinetic-word'),
-      duration: Number.isFinite(partial?.animIn?.duration)
-        ? Number(partial!.animIn!.duration)
-        : firstLine?.entryDuration ?? 0.35,
+      duration: defaultPerWordIn,
       direction: partial?.animIn?.direction ?? firstLine?.entryDirection ?? 'left',
       distance: Number.isFinite(partial?.animIn?.distance)
         ? Number(partial!.animIn!.distance)
@@ -673,12 +734,13 @@ export function createDefaultLyricStyle(
       easingIntensity: Number.isFinite(partial?.animIn?.easingIntensity)
         ? Number(partial!.animIn!.easingIntensity)
         : 85,
+      motionBlur: Number.isFinite(partial?.animIn?.motionBlur)
+        ? Number(partial!.animIn!.motionBlur)
+        : 0,
     },
     animOut: {
       preset: partial?.animOut?.preset ?? 'fade',
-      duration: Number.isFinite(partial?.animOut?.duration)
-        ? Number(partial!.animOut!.duration)
-        : firstLine?.exitDuration ?? 0.3,
+      duration: defaultOutDur,
       direction: partial?.animOut?.direction ?? 'none',
       distance: Number.isFinite(partial?.animOut?.distance)
         ? Number(partial!.animOut!.distance)
@@ -853,9 +915,101 @@ export function syncLineTextAndWordsFromSpans(
     spans: merged,
     words: tokens.map((tok, idx) => ({
       text: tok,
-      startTime: line.words[idx]?.startTime ?? null,
+      startTime: line.words[idx]?.text === tok ? line.words[idx]?.startTime ?? null : null,
     })),
   };
+}
+
+/**
+ * Joins all `LyricLine[]` of a segment into ONE unified multi-line `TextSpan[]`
+ * separated by `\n` so the single WYSIWYG editor edits multi-line text naturally.
+ */
+export function joinLinesToUnifiedSpans(
+  lines: LyricLine[],
+  lineFallbackColor?: (lineIdx: number) => string | undefined
+): TextSpan[] {
+  if (!lines || lines.length === 0) return [];
+  const raw: TextSpan[] = [];
+  lines.forEach((ln, idx) => {
+    if (idx > 0) {
+      raw.push({ text: '\n' });
+    }
+    const lineSpans = ensureLineSpans(ln);
+    const fallbackHex = lineFallbackColor ? lineFallbackColor(idx) : undefined;
+    for (const sp of lineSpans) {
+      raw.push(fallbackHex && !sp.color ? { ...sp, color: fallbackHex } : { ...sp });
+    }
+  });
+  return mergeAdjacentSpans(raw);
+}
+
+/**
+ * Splits a unified multi-line `TextSpan[]` on `\n` back into `LyricLine[]`,
+ * preserving every newline (including trailing empty lines while pressing Enter!)
+ * and retaining existing Tap-Sync timestamps for matching words.
+ */
+export function splitUnifiedSpansToLines(
+  unifiedSpans: TextSpan[],
+  prevLines: LyricLine[],
+  segmentStartTime: number,
+  style?: LyricStyleConfig
+): LyricLine[] {
+  const lineBuckets: TextSpan[][] = [[]];
+
+  for (const span of unifiedSpans) {
+    if (!span || !span.text) continue;
+    const { text, ...restStyle } = span;
+    const parts = text.split('\n');
+    parts.forEach((part, pIdx) => {
+      if (pIdx > 0) {
+        lineBuckets.push([]);
+      }
+      if (part.length > 0) {
+        lineBuckets[lineBuckets.length - 1].push({ text: part, ...restStyle });
+      }
+    });
+  }
+
+  if (lineBuckets.length === 0) {
+    lineBuckets.push([]);
+  }
+
+  const stamp = Date.now().toString(36);
+  return lineBuckets.map((bucket, idx) => {
+    const merged = mergeAdjacentSpans(bucket);
+    const plain = merged.map((s) => s.text).join('');
+    const tokens = tokenizeWords(plain);
+    const prev = prevLines[idx];
+
+    if (prev) {
+      return {
+        ...prev,
+        text: plain,
+        spans: merged,
+        words: tokens.map((tok, wIdx) => ({
+          text: tok,
+          startTime:
+            prev.words[wIdx]?.text === tok ? prev.words[wIdx]?.startTime ?? null : null,
+        })),
+      };
+    }
+
+    const created = createDefaultLyricLine(
+      `ln-${stamp}-${idx + 1}`,
+      plain,
+      Number((segmentStartTime + idx * 0.6).toFixed(2)),
+      1.4
+    );
+    return {
+      ...created,
+      spans: merged,
+      revealMode: style?.animIn.preset === 'kinetic-word' ? 'word-by-word' : 'line-by-line',
+      entryDuration: style?.perWordInDuration ?? 0.3,
+      entryDirection: style?.animIn.direction ?? 'left',
+      entryDistance: style?.animIn.distance ?? 24,
+      exitDuration: style?.totalOutDuration ?? 0.35,
+    };
+  });
 }
 
 export function createDefaultLyricLine(
@@ -1057,15 +1211,13 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
             'seg-1-line-1',
             'Mùa thu mang giấc mơ quay về',
             3.8,
-            1.7,
-            [3.8, 4.05, 4.3, 4.58, 4.86, 5.14, 5.4]
+            1.7
           ),
           createDefaultLyricLine(
             'seg-1-line-2',
             'Vẫn nguyên vẹn như hôm nào',
             5.7,
-            1.7,
-            [5.7, 5.98, 6.28, 6.58, 6.86, 7.15]
+            1.7
           ),
         ],
       },
@@ -1086,15 +1238,13 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
             'seg-2-line-1',
             'Lá bay theo gió xôn xao',
             8.4,
-            1.8,
-            [8.4, 8.7, 9.0, 9.3, 9.6, 9.9]
+            1.8
           ),
           createDefaultLyricLine(
             'seg-2-line-2',
             'Chốn xưa anh chờ',
             10.4,
-            1.6,
-            [10.4, 10.75, 11.1, 11.45]
+            1.6
           ),
         ],
       },

@@ -8,17 +8,16 @@ import {
 } from '../../../shared/schema';
 
 export interface ActiveTextSelection {
-  lineId: string;
+  segmentId: string;
   start: number;
   end: number;
 }
 
 interface RichTextEditorProps {
-  lineId: string;
-  lineIndex: number;
+  segmentId: string;
   spans: TextSpan[];
   baseStyle: LyricStyleConfig;
-  defaultLineColorHex: string;
+  defaultColorHex: string;
   activeSelection: ActiveTextSelection | null;
   onSelectionChange: (sel: ActiveTextSelection | null) => void;
   onChangeSpans: (nextSpans: TextSpan[]) => void;
@@ -39,6 +38,17 @@ function codePointIndexToUtf16Offset(str: string, cpIndex: number): number {
   return chars.slice(0, cpIndex).join('').length;
 }
 
+function extractPlainTextFromContainer(container: HTMLElement): string {
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let out = '';
+  let node = walker.nextNode();
+  while (node) {
+    out += node.textContent || '';
+    node = walker.nextNode();
+  }
+  return out.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
 function getSelectionCodePointRange(
   container: HTMLElement
 ): { start: number; end: number } | null {
@@ -46,7 +56,10 @@ function getSelectionCodePointRange(
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return null;
   const range = sel.getRangeAt(0);
-  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
+  if (
+    !container.contains(range.startContainer) ||
+    !container.contains(range.endContainer)
+  ) {
     return null;
   }
 
@@ -54,7 +67,10 @@ function getSelectionCodePointRange(
   let endCp: number | null = null;
   let runningCp = 0;
 
-  const resolveContainerPoint = (targetNode: Node, targetOffset: number): number | null => {
+  const resolveContainerPoint = (
+    targetNode: Node,
+    targetOffset: number
+  ): number | null => {
     if (targetNode === container) {
       let acc = 0;
       for (let i = 0; i < Math.min(targetOffset, container.childNodes.length); i++) {
@@ -62,7 +78,10 @@ function getSelectionCodePointRange(
       }
       return acc;
     }
-    if (targetNode.nodeType === Node.ELEMENT_NODE && container.contains(targetNode)) {
+    if (
+      targetNode.nodeType === Node.ELEMENT_NODE &&
+      container.contains(targetNode)
+    ) {
       let acc = 0;
       const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
       let t = walker.nextNode();
@@ -194,7 +213,7 @@ function populateEditorDom(
   container: HTMLElement,
   spans: TextSpan[],
   baseStyle: LyricStyleConfig,
-  defaultLineColorHex: string
+  defaultColorHex: string
 ): void {
   container.innerHTML = '';
   if (!spans || spans.length === 0) {
@@ -202,17 +221,19 @@ function populateEditorDom(
   }
 
   const baseSize = Math.max(12, baseStyle.fontSize || 37);
+  let fullPlain = '';
 
   for (const span of spans) {
     if (!span.text) continue;
+    fullPlain += span.text;
     const el = document.createElement('span');
     const bold = span.bold ?? baseStyle.bold;
     const italic = span.italic ?? baseStyle.italic;
     const underline = span.underline ?? baseStyle.underline;
     const family = span.fontFamily || baseStyle.fontFamily || 'Montserrat';
-    const color = span.color || defaultLineColorHex || '#FFFFFF';
+    const color = span.color || baseStyle.color || defaultColorHex || '#FFFFFF';
     const spanSize = span.fontSize && span.fontSize > 0 ? span.fontSize : baseSize;
-    const displayPx = Math.max(12, Math.min(24, Math.round(14 * (spanSize / 37))));
+    const displayPx = Math.max(12, Math.min(22, Math.round(13.5 * (spanSize / 37))));
 
     el.style.fontWeight = bold ? '800' : '500';
     el.style.fontStyle = italic ? 'italic' : 'normal';
@@ -230,14 +251,20 @@ function populateEditorDom(
     el.textContent = span.text;
     container.appendChild(el);
   }
+
+  // Sentinel <br> ensures a trailing '\n' renders a visible blank line in pre-wrap contentEditable
+  if (fullPlain.endsWith('\n')) {
+    const br = document.createElement('br');
+    br.setAttribute('data-trailing-sentinel', '1');
+    container.appendChild(br);
+  }
 }
 
 export default function RichTextEditor({
-  lineId,
-  lineIndex,
+  segmentId,
   spans,
   baseStyle,
-  defaultLineColorHex,
+  defaultColorHex,
   activeSelection,
   onSelectionChange,
   onChangeSpans,
@@ -246,45 +273,47 @@ export default function RichTextEditor({
   const isComposingRef = useRef<boolean>(false);
   const skipNextDomSyncSigRef = useRef<string>('');
   const lastRenderedSigRef = useRef<string>('');
-  const lastLineIdRef = useRef<string>('');
+  const lastSegmentIdRef = useRef<string>('');
 
-  const currentSig = serializeSpansSignature(spans, baseStyle, defaultLineColorHex);
+  const currentSig = serializeSpansSignature(spans, baseStyle, defaultColorHex);
 
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
     if (isComposingRef.current) return;
 
-    const lineChanged = lastLineIdRef.current !== lineId;
-    lastLineIdRef.current = lineId;
+    const segChanged = lastSegmentIdRef.current !== segmentId;
+    lastSegmentIdRef.current = segmentId;
 
-    if (!lineChanged && skipNextDomSyncSigRef.current === currentSig) {
+    if (!segChanged && skipNextDomSyncSigRef.current === currentSig) {
       lastRenderedSigRef.current = currentSig;
       return;
     }
 
-    if (!lineChanged && lastRenderedSigRef.current === currentSig) {
+    if (!segChanged && lastRenderedSigRef.current === currentSig) {
       return;
     }
 
     const hadFocus = document.activeElement === el;
     const prevSel = hadFocus
       ? getSelectionCodePointRange(el)
-      : activeSelection && activeSelection.lineId === lineId
+      : activeSelection && activeSelection.segmentId === segmentId
         ? { start: activeSelection.start, end: activeSelection.end }
         : null;
 
-    populateEditorDom(el, spans, baseStyle, defaultLineColorHex);
+    populateEditorDom(el, spans, baseStyle, defaultColorHex);
     lastRenderedSigRef.current = currentSig;
 
     if (
       prevSel &&
       (hadFocus ||
-        (activeSelection && activeSelection.lineId === lineId && prevSel.end > prevSel.start))
+        (activeSelection &&
+          activeSelection.segmentId === segmentId &&
+          prevSel.end > prevSel.start))
     ) {
       restoreSelectionCodePointRange(el, prevSel.start, prevSel.end);
     }
-  }, [activeSelection, baseStyle, currentSig, defaultLineColorHex, lineId, spans]);
+  }, [activeSelection, baseStyle, currentSig, defaultColorHex, segmentId, spans]);
 
   const emitCurrentSelection = useCallback(() => {
     const el = editorRef.current;
@@ -292,47 +321,81 @@ export default function RichTextEditor({
     const range = getSelectionCodePointRange(el);
     if (range) {
       onSelectionChange({
-        lineId,
+        segmentId,
         start: range.start,
         end: range.end,
       });
     }
-  }, [lineId, onSelectionChange]);
+  }, [onSelectionChange, segmentId]);
+
+  const spliceTextAtSelection = useCallback(
+    (insertedPlain: string) => {
+      const el = editorRef.current;
+      if (!el) return;
+      const currPlain = spans.map((s) => s.text).join('');
+      const chars = Array.from(currPlain);
+      const range = getSelectionCodePointRange(el) ?? {
+        start: chars.length,
+        end: chars.length,
+      };
+      const lo = Math.max(0, Math.min(chars.length, range.start));
+      const hi = Math.max(lo, Math.min(chars.length, range.end));
+      const insertedChars = Array.from(insertedPlain);
+
+      const nextPlain = [
+        ...chars.slice(0, lo),
+        ...insertedChars,
+        ...chars.slice(hi),
+      ].join('');
+      const nextCaret = lo + insertedChars.length;
+
+      const nextSpans = applyPlainTextEditToSpans(spans, nextPlain);
+      const nextSig = serializeSpansSignature(nextSpans, baseStyle, defaultColorHex);
+      populateEditorDom(el, nextSpans, baseStyle, defaultColorHex);
+      skipNextDomSyncSigRef.current = nextSig;
+      lastRenderedSigRef.current = nextSig;
+      restoreSelectionCodePointRange(el, nextCaret, nextCaret);
+      onChangeSpans(nextSpans);
+      onSelectionChange({ segmentId, start: nextCaret, end: nextCaret });
+    },
+    [baseStyle, defaultColorHex, onChangeSpans, onSelectionChange, segmentId, spans]
+  );
 
   const commitPlainTextFromDom = useCallback(() => {
     const el = editorRef.current;
     if (!el) return;
-    const rawText = (el.textContent || '').replace(/\r?\n/g, ' ');
+    const caret = getSelectionCodePointRange(el);
+    const rawText = extractPlainTextFromContainer(el);
     const nextSpans = applyPlainTextEditToSpans(spans, rawText);
-    const nextSig = serializeSpansSignature(nextSpans, baseStyle, defaultLineColorHex);
+    const nextSig = serializeSpansSignature(nextSpans, baseStyle, defaultColorHex);
+
+    // Ensure trailing '\n' sentinel stays synced if user deleted back to a newline
+    if (rawText.endsWith('\n') && !el.querySelector('br[data-trailing-sentinel="1"]')) {
+      populateEditorDom(el, nextSpans, baseStyle, defaultColorHex);
+      if (caret) {
+        restoreSelectionCodePointRange(el, caret.start, caret.end);
+      }
+    }
+
     skipNextDomSyncSigRef.current = nextSig;
     lastRenderedSigRef.current = nextSig;
     onChangeSpans(nextSpans);
     emitCurrentSelection();
-  }, [baseStyle, defaultLineColorHex, emitCurrentSelection, onChangeSpans, spans]);
+  }, [baseStyle, defaultColorHex, emitCurrentSelection, onChangeSpans, spans]);
 
-  const isThisLineHighlighted =
+  const isHighlighted =
     activeSelection !== null &&
-    activeSelection.lineId === lineId &&
+    activeSelection.segmentId === segmentId &&
     activeSelection.end > activeSelection.start;
 
   return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between text-[10.5px]">
-        <span className="text-white/45 font-medium">Dòng {lineIndex + 1}</span>
-        {isThisLineHighlighted ? (
-          <span className="px-1.5 py-[0.5px] rounded-full bg-[#0A84FF]/20 text-[#0A84FF] font-mono tabular-nums">
-            Chọn {activeSelection.end - activeSelection.start} ký tự
-          </span>
-        ) : (
-          <span className="text-white/35">Bôi đen để chỉnh riêng ký tự</span>
-        )}
-      </div>
-
+    <div className="relative">
       <div
+        id="unified-rich-text-editor"
         ref={editorRef}
         role="textbox"
-        aria-label={`Nội dung dòng ${lineIndex + 1}`}
+        aria-multiline="true"
+        aria-label="Nội dung chữ (Enter để xuống dòng)"
         contentEditable
         suppressContentEditableWarning
         spellCheck={false}
@@ -351,26 +414,38 @@ export default function RichTextEditor({
           commitPlainTextFromDom();
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') {
+          if (e.key === 'Enter' && !isComposingRef.current) {
             e.preventDefault();
+            spliceTextAtSelection('\n');
           }
         }}
         onPaste={(e) => {
           e.preventDefault();
-          const plain = e.clipboardData.getData('text/plain').replace(/\r?\n/g, ' ');
+          const plain = e.clipboardData
+            .getData('text/plain')
+            .replace(/\r\n/g, '\n')
+            .replace(/\r/g, '\n');
           if (!plain) return;
-          document.execCommand('insertText', false, plain);
+          spliceTextAtSelection(plain);
         }}
         style={{
           textAlign: baseStyle.align,
+          whiteSpace: 'pre-wrap',
+          wordBreak: 'break-word',
         }}
-        data-placeholder={`Nhập nội dung dòng ${lineIndex + 1}...`}
-        className={`min-h-[40px] w-full rounded-[10px] bg-[#0B0B0E] border px-3 py-2 leading-snug focus:outline-none transition-all empty:before:content-[attr(data-placeholder)] empty:before:text-white/25 empty:before:text-xs ${
-          isThisLineHighlighted
+        data-placeholder="Nhập nội dung chữ (Enter để xuống dòng)..."
+        className={`min-h-[62px] max-h-[120px] overflow-y-auto w-full rounded-[10px] bg-[#0B0B0E] border px-3 py-2 leading-[1.45] focus:outline-none transition-all empty:before:content-[attr(data-placeholder)] empty:before:text-white/25 empty:before:text-xs ${
+          isHighlighted
             ? 'border-[#0A84FF] ring-2 ring-[#0A84FF]/25'
             : 'border-white/[0.09] focus:border-[#0A84FF] focus:ring-2 focus:ring-[#0A84FF]/20'
         }`}
       />
+
+      {isHighlighted && activeSelection && (
+        <span className="pointer-events-none absolute right-2 bottom-1.5 px-1.5 py-[1px] rounded-full bg-[#0A84FF] text-white text-[9.5px] font-mono tabular-nums shadow">
+          {activeSelection.end - activeSelection.start} ký tự
+        </span>
+      )}
     </div>
   );
 }

@@ -2830,12 +2830,14 @@ export default function VibeEditorStudio() {
             isPlaying={isPlaying}
             isMuted={isPreviewMuted}
             isFullscreen={isFullscreen}
+            selectedItem={selectedItem}
             mediaFrameTick={mediaFrameTick}
             mediaSources={mediaSources}
             onFullscreenChange={setIsFullscreen}
             onRegisterFullscreenController={(ctrl) => {
               fullscreenControllerRef.current = ctrl;
             }}
+            onSelectItem={handleSelectItem}
             onTogglePlay={togglePlay}
             onToggleMute={() => setIsPreviewMuted((v) => !v)}
             onSeek={seekTo}

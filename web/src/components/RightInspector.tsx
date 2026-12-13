@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -10,8 +10,10 @@ import {
   ArrowRight,
   ArrowUp,
   Bold,
+  Check,
+  ChevronRight,
+  CopyCheck,
   Crop,
-  Crosshair,
   FileAudio,
   Film,
   Italic,
@@ -19,10 +21,10 @@ import {
   Lock,
   Mic2,
   Music,
-  Palette,
-  Plus,
+  Pipette,
   RotateCcw,
   Sparkles,
+  Square,
   Sun,
   Trash2,
   Type,
@@ -32,12 +34,9 @@ import {
   Video,
 } from 'lucide-react';
 import {
-  ACCENT_COLOR_PRESETS,
   BUILT_IN_FONTS,
   EasingPreset,
   EntryDirection,
-  LyricColorMode,
-  LyricLine,
   LyricSegment,
   LyricStyleConfig,
   ProjectConfig,
@@ -45,27 +44,25 @@ import {
   TextAnimationParams,
   TextAnimationPreset,
   TextCaseMode,
+  TextLoopPreset,
   TextSpan,
   applySpanPatchToRange,
-  computeCenteredCropForRatio,
-  createDefaultLyricLine,
   createDefaultLyricStyle,
   ensureLineSpans,
-  getAspectRatioValue,
   getEffectiveBgmDuration,
   getEffectiveVideoDuration,
   getOutputDimensions,
+  joinLinesToUnifiedSpans,
   mirrorCropBetweenSources,
-  normalizeCustomAspectDimensions,
+  splitUnifiedSpansToLines,
   syncLineTextAndWordsFromSpans,
 } from '../../../shared/schema';
-import { clamp } from '../../../shared/easing';
 import {
-  compactLyricLanes,
-  resolveNonOverlappingLane,
-  sanitizeAllLyricLaneCollisions,
-  trimLyricSegmentLeft,
-} from '../../../shared/timeline-utils';
+  resolveSegmentAnimTiming,
+  resolveSegmentWordStartTimes,
+} from '../../../shared/overlay-engine';
+import { clamp } from '../../../shared/easing';
+import { sanitizeAllLyricLaneCollisions } from '../../../shared/timeline-utils';
 import {
   CropWorkspaceTarget,
   LoadedMediaStatus,
@@ -74,7 +71,7 @@ import {
 import RichTextEditor, { ActiveTextSelection } from './RichTextEditor';
 import AppleSlider from './ui/AppleSlider';
 import AppleSwitch from './ui/AppleSwitch';
-import DisclosureSection from './ui/DisclosureSection';
+import DualRangeSlider from './ui/DualRangeSlider';
 import SegmentedControl from './ui/SegmentedControl';
 
 interface RightInspectorProps {
@@ -95,15 +92,24 @@ interface RightInspectorProps {
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
 }
 
-const QUICK_SWATCHES = [
-  '#FFFFFF',
-  '#D93838',
-  '#FFD60A',
-  '#0A84FF',
-  '#30D158',
-  '#BF5AF2',
-  '#FF9F0A',
-];
+type LyricInspectorTab = 'text' | 'effects' | 'rhythm';
+type EyeDropperWindow = Window & {
+  EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> };
+};
+
+const QUICK_SWATCHES = ['#FFFFFF', '#D93838', '#FFD60A', '#0A84FF', '#30D158'];
+
+function normalizeHexInput(raw: string, fallback = '#FFFFFF'): string {
+  const cleaned = raw.trim().replace(/[^#0-9a-fA-F]/g, '');
+  const hex = cleaned.startsWith('#') ? cleaned.slice(1) : cleaned;
+  if (hex.length === 3) {
+    return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`.toUpperCase();
+  }
+  if (hex.length === 6) {
+    return `#${hex}`.toUpperCase();
+  }
+  return fallback.toUpperCase();
+}
 
 function inspectSelectionStyle(
   spans: TextSpan[],
@@ -121,31 +127,32 @@ function inspectSelectionStyle(
   glowColor: string;
 } {
   if (!sel || sel.end <= sel.start || spans.length === 0) {
+    const firstColored = spans.find((s) => s.text !== '\n' && s.color)?.color;
     return {
       bold: baseStyle.bold,
       italic: baseStyle.italic,
       underline: baseStyle.underline,
-      color: fallbackColor,
+      color: (baseStyle.color || firstColored || fallbackColor).toUpperCase(),
       fontFamily: baseStyle.fontFamily,
       fontSize: baseStyle.fontSize,
       glowAuto: baseStyle.autoGlow,
-      glowColor: baseStyle.glowColor,
+      glowColor: (baseStyle.glowColor || '#FFFFFF').toUpperCase(),
     };
   }
 
   let cursor = 0;
   for (const sp of spans) {
     const len = Array.from(sp.text).length;
-    if (cursor + len > sel.start) {
+    if (cursor + len > sel.start && sp.text !== '\n') {
       return {
         bold: sp.bold ?? baseStyle.bold,
         italic: sp.italic ?? baseStyle.italic,
         underline: sp.underline ?? baseStyle.underline,
-        color: sp.color || fallbackColor,
+        color: (sp.color || baseStyle.color || fallbackColor).toUpperCase(),
         fontFamily: sp.fontFamily || baseStyle.fontFamily,
         fontSize: sp.fontSize || baseStyle.fontSize,
         glowAuto: sp.glowAuto ?? baseStyle.autoGlow,
-        glowColor: sp.glowColor || baseStyle.glowColor,
+        glowColor: (sp.glowColor || baseStyle.glowColor || '#FFFFFF').toUpperCase(),
       };
     }
     cursor += len;
@@ -155,12 +162,83 @@ function inspectSelectionStyle(
     bold: baseStyle.bold,
     italic: baseStyle.italic,
     underline: baseStyle.underline,
-    color: fallbackColor,
+    color: (baseStyle.color || fallbackColor).toUpperCase(),
     fontFamily: baseStyle.fontFamily,
     fontSize: baseStyle.fontSize,
     glowAuto: baseStyle.autoGlow,
-    glowColor: baseStyle.glowColor,
+    glowColor: (baseStyle.glowColor || '#FFFFFF').toUpperCase(),
   };
+}
+
+interface CompactToggleRowProps {
+  title: string;
+  icon: React.ReactNode;
+  enabled: boolean;
+  expanded: boolean;
+  summaryText?: string;
+  onToggleExpand: () => void;
+  onToggleEnabled: (next: boolean) => void;
+  children: React.ReactNode;
+}
+
+/**
+ * 1-line compact Apple toggle disclosure row:
+ * - Collapsed = 1 clean 34px line with chevron, title, optional micro-summary, and AppleSwitch
+ * - Toggling switch ON from OFF automatically expands sliders
+ */
+function CompactToggleRow({
+  title,
+  icon,
+  enabled,
+  expanded,
+  summaryText,
+  onToggleExpand,
+  onToggleEnabled,
+  children,
+}: CompactToggleRowProps) {
+  return (
+    <div className="rounded-[10px] bg-[#16161A] border border-white/[0.07] overflow-hidden">
+      <div className="h-[34px] px-2.5 flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          aria-expanded={expanded}
+          className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left hover:text-white transition-colors"
+        >
+          <ChevronRight
+            className={`w-3.5 h-3.5 text-white/40 shrink-0 transition-transform duration-150 ${
+              expanded ? 'rotate-90 text-white/75' : ''
+            }`}
+          />
+          <span className={enabled ? 'text-[#0A84FF] shrink-0' : 'text-white/40 shrink-0'}>
+            {icon}
+          </span>
+          <span
+            className={`text-[12px] font-medium truncate ${
+              enabled ? 'text-white/95' : 'text-white/65'
+            }`}
+          >
+            {title}
+          </span>
+          {summaryText && (
+            <span className="text-[10.5px] font-mono tabular-nums text-white/40 shrink-0 ml-auto pr-1">
+              {summaryText}
+            </span>
+          )}
+        </button>
+
+        <div onClick={(e) => e.stopPropagation()} className="shrink-0 flex items-center">
+          <AppleSwitch checked={enabled} onChange={onToggleEnabled} />
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="px-2.5 pb-2.5 pt-2 border-t border-white/[0.06] space-y-2.5">
+          {children}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function RightInspector({
@@ -168,7 +246,6 @@ export default function RightInspector({
   mediaStatus,
   selectedItem,
   selectedSegmentIds,
-  currentTime,
   programDuration,
   onOpenCropWorkspace,
   onDeleteSelected,
@@ -180,9 +257,19 @@ export default function RightInspector({
   onUploadCustomFont,
   onUpdateConfig,
 }: RightInspectorProps) {
+  const [lyricTab, setLyricTab] = useState<LyricInspectorTab>('text');
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
-  const [animTab, setAnimTab] = useState<'in' | 'out'>('in');
   const [isUploadingFont, setIsUploadingFont] = useState(false);
+  const [appliedAllFlash, setAppliedAllFlash] = useState(false);
+  const [hexDraft, setHexDraft] = useState<string>('#FFFFFF');
+  const [supportsEyeDropper, setSupportsEyeDropper] = useState(false);
+
+  // Compact accordion states for Tab 1 (each row collapsed to 1 clean line by default)
+  const [openEffectRow, setOpenEffectRow] = useState<
+    'glow' | 'shadow' | 'stroke' | 'bg' | 'coords' | null
+  >(null);
+  const [advAnimOpen, setAdvAnimOpen] = useState(false);
+  const [wordGridOpen, setWordGridOpen] = useState(false);
 
   // Video 02 Red Safety Lock — ALWAYS defaults to LOCKED and auto-relocks whenever selection changes
   const [isV2Unlocked, setIsV2Unlocked] = useState<boolean>(false);
@@ -193,6 +280,12 @@ export default function RightInspector({
   const v2QuickInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && 'EyeDropper' in window) {
+      setSupportsEyeDropper(true);
+    }
+  }, []);
+
+  useEffect(() => {
     setIsV2Unlocked(false);
   }, [selectedItem]);
 
@@ -200,15 +293,16 @@ export default function RightInspector({
   const effectiveV1Dur = getEffectiveVideoDuration(config.video01);
   const outputDims = getOutputDimensions(config.render);
 
-  const activeSegment: LyricSegment | null = (() => {
+  const activeSegment: LyricSegment | null = useMemo(() => {
     if (selectedItem.kind === 'lyric') {
       return config.lyrics.find((s) => s.id === selectedItem.segmentId) ?? null;
     }
     return null;
-  })();
+  }, [config.lyrics, selectedItem]);
 
   useEffect(() => {
     setActiveSelection(null);
+    setAppliedAllFlash(false);
   }, [activeSegment?.id]);
 
   const updateSegment = (
@@ -252,32 +346,15 @@ export default function RightInspector({
           ...ln,
           revealMode:
             nextStyle.animIn.preset === 'kinetic-word' ? 'word-by-word' : 'line-by-line',
-          entryDuration: nextStyle.animIn.duration,
+          entryDuration: nextStyle.perWordInDuration,
           entryDirection: nextStyle.animIn.direction,
           entryDistance: nextStyle.animIn.distance,
-          exitDuration: nextStyle.animOut.duration,
+          exitDuration: nextStyle.totalOutDuration,
         })),
       };
     });
   };
 
-  const updateLine = (
-    segId: string,
-    lineId: string,
-    patcher: (line: LyricLine) => LyricLine
-  ) => {
-    updateSegment(segId, (seg) => ({
-      ...seg,
-      lines: seg.lines.map((ln) => (ln.id === lineId ? patcher(ln) : ln)),
-    }));
-  };
-
-  const laneCount = Math.max(
-    config.lyricLaneCount ?? 1,
-    config.lyrics.reduce((m, s) => Math.max(m, (s.laneIndex ?? 0) + 1), 1)
-  );
-
-  // Context-aware inspector target: respects 'none' when user deselects!
   const inspectKind: 'none' | 'bgm' | 'video01' | 'video02' | 'lyric' =
     selectedItem.kind === 'lyric'
       ? activeSegment
@@ -285,43 +362,71 @@ export default function RightInspector({
         : 'none'
       : selectedItem.kind;
 
-  const hasSubstringHighlight = Boolean(
-    activeSegment &&
-      activeSelection &&
-      activeSelection.end > activeSelection.start &&
-      activeSegment.lines.some((l) => l.id === activeSelection.lineId)
+  const activeStyle = useMemo(
+    () =>
+      activeSegment
+        ? createDefaultLyricStyle(activeSegment.style, activeSegment)
+        : null,
+    [activeSegment]
   );
 
-  const activeStyle = activeSegment
-    ? createDefaultLyricStyle(activeSegment.style, activeSegment)
-    : null;
-
-  const highlightedLine =
-    activeSegment && activeSelection
-      ? activeSegment.lines.find((l) => l.id === activeSelection.lineId) ?? null
-      : null;
-  const highlightedLineIdx =
-    activeSegment && highlightedLine
-      ? activeSegment.lines.findIndex((l) => l.id === highlightedLine.id)
-      : 0;
-
   const lineDefaultHex = (seg: LyricSegment, idx: number): string => {
+    if (seg.style?.color) return seg.style.color;
     if (seg.colorMode === 'accent-all') return seg.accentColor || '#D93838';
     if (seg.colorMode === 'white-accent' && idx > 0) return seg.accentColor || '#D93838';
     return '#FFFFFF';
   };
 
-  const selectionFormatting =
-    activeSegment && activeStyle
-      ? inspectSelectionStyle(
-          highlightedLine ? ensureLineSpans(highlightedLine) : [],
-          hasSubstringHighlight && activeSelection
-            ? { start: activeSelection.start, end: activeSelection.end }
-            : null,
-          activeStyle,
-          lineDefaultHex(activeSegment, Math.max(0, highlightedLineIdx))
-        )
-      : null;
+  const unifiedSpans = useMemo(() => {
+    if (!activeSegment) return [];
+    return joinLinesToUnifiedSpans(activeSegment.lines, (idx) =>
+      lineDefaultHex(activeSegment, idx)
+    );
+  }, [activeSegment]);
+
+  const hasSubstringHighlight = Boolean(
+    activeSegment &&
+      activeSelection &&
+      activeSelection.segmentId === activeSegment.id &&
+      activeSelection.end > activeSelection.start
+  );
+
+  const selectionFormatting = useMemo(
+    () =>
+      activeSegment && activeStyle
+        ? inspectSelectionStyle(
+            unifiedSpans,
+            hasSubstringHighlight && activeSelection
+              ? { start: activeSelection.start, end: activeSelection.end }
+              : null,
+            activeStyle,
+            lineDefaultHex(activeSegment, 0)
+          )
+        : null,
+    [activeSegment, activeSelection, activeStyle, hasSubstringHighlight, unifiedSpans]
+  );
+
+  useEffect(() => {
+    if (selectionFormatting?.color) {
+      setHexDraft(selectionFormatting.color.toUpperCase());
+    }
+  }, [selectionFormatting?.color]);
+
+  const commitUnifiedSpans = (nextUnifiedSpans: TextSpan[]) => {
+    if (!activeSegment) return;
+    updateSegment(activeSegment.id, (seg) => {
+      const currStyle = createDefaultLyricStyle(seg.style, seg);
+      return {
+        ...seg,
+        lines: splitUnifiedSpansToLines(
+          nextUnifiedSpans,
+          seg.lines,
+          seg.startTime,
+          currStyle
+        ),
+      };
+    });
+  };
 
   const applySelectionAwareFormat = (
     spanPatch: Partial<Omit<TextSpan, 'text'>>,
@@ -329,16 +434,14 @@ export default function RightInspector({
   ) => {
     if (!activeSegment) return;
 
-    if (hasSubstringHighlight && activeSelection && highlightedLine) {
-      const nextSpans = applySpanPatchToRange(
-        ensureLineSpans(highlightedLine),
+    if (hasSubstringHighlight && activeSelection) {
+      const patched = applySpanPatchToRange(
+        unifiedSpans,
         activeSelection.start,
         activeSelection.end,
         spanPatch
       );
-      updateLine(activeSegment.id, highlightedLine.id, (ln) =>
-        syncLineTextAndWordsFromSpans(ln, nextSpans)
-      );
+      commitUnifiedSpans(patched);
       return;
     }
 
@@ -357,28 +460,124 @@ export default function RightInspector({
       if (wholeObjectStylePatch?.autoGlow !== undefined) clearOrApplyPatch.glowAuto = undefined;
       if (wholeObjectStylePatch?.glowColor !== undefined) clearOrApplyPatch.glowColor = undefined;
 
+      const joined = joinLinesToUnifiedSpans(seg.lines, (idx) =>
+        lineDefaultHex(seg, idx)
+      );
+      const patchedUnified = applySpanPatchToRange(joined, 0, 0, clearOrApplyPatch);
+
       return {
         ...seg,
+        colorMode: wholeObjectStylePatch?.color ? 'white-all' : seg.colorMode,
         yNormalized: nextStyle.yNormalized,
         glowMode: nextStyle.autoGlow ? 'auto' : 'custom',
         customGlowColor: nextStyle.glowColor,
         glowIntensity: nextStyle.glowIntensity / 100,
         style: nextStyle,
-        lines: seg.lines.map((ln) => {
-          const updatedSpans = applySpanPatchToRange(
-            ensureLineSpans(ln),
-            0,
-            0,
-            clearOrApplyPatch
-          );
-          return syncLineTextAndWordsFromSpans(ln, updatedSpans);
-        }),
+        lines: splitUnifiedSpansToLines(
+          patchedUnified,
+          seg.lines,
+          seg.startTime,
+          nextStyle
+        ),
       };
     });
   };
 
+  const applyColorChoice = (rawHex: string) => {
+    const hex = normalizeHexInput(rawHex, selectionFormatting?.color || '#FFFFFF');
+    setHexDraft(hex);
+    if (hasSubstringHighlight) {
+      applySelectionAwareFormat({ color: hex });
+    } else {
+      applySelectionAwareFormat({ color: hex }, { color: hex });
+    }
+  };
+
+  const handlePickEyedropperColor = async () => {
+    if (typeof window === 'undefined') return;
+    const Ctor = (window as EyeDropperWindow).EyeDropper;
+    if (!Ctor) return;
+    try {
+      const dropper = new Ctor();
+      const result = await dropper.open();
+      if (result?.sRGBHex) {
+        applyColorChoice(result.sRGBHex);
+      }
+    } catch {
+      // user cancelled eyedropper
+    }
+  };
+
+  // Copy typography / glow / shadow / stroke / background / animation style to ALL lyric segments
+  // without overwriting any other segment's text content or timeline start/end/word timings!
+  const handleApplyStyleToAll = () => {
+    if (!activeSegment || !activeStyle) return;
+    const templateStyle: LyricStyleConfig = JSON.parse(JSON.stringify(activeStyle));
+    const uniformColor =
+      templateStyle.color || selectionFormatting?.color || undefined;
+
+    onUpdateConfig((prev) => ({
+      ...prev,
+      lyrics: prev.lyrics.map((seg) => {
+        if (seg.id === activeSegment.id) return seg;
+        const clonedStyle: LyricStyleConfig = JSON.parse(JSON.stringify(templateStyle));
+        const segDur = Math.max(0.2, seg.endTime - seg.startTime);
+        clonedStyle.totalInDuration = Math.min(clonedStyle.totalInDuration, segDur);
+        clonedStyle.totalOutDuration = Math.min(
+          clonedStyle.totalOutDuration,
+          Math.max(0, segDur - clonedStyle.totalInDuration)
+        );
+        clonedStyle.perWordInDuration = Math.min(
+          clonedStyle.perWordInDuration,
+          Math.max(0.05, clonedStyle.totalInDuration)
+        );
+
+        return {
+          ...seg,
+          colorMode: uniformColor ? 'white-all' : seg.colorMode,
+          yNormalized: clonedStyle.yNormalized,
+          glowMode: clonedStyle.autoGlow ? 'auto' : 'custom',
+          customGlowColor: clonedStyle.glowColor,
+          glowIntensity: clonedStyle.glowIntensity / 100,
+          style: clonedStyle,
+          lines: seg.lines.map((ln) => {
+            const resetSpans = applySpanPatchToRange(ensureLineSpans(ln), 0, 0, {
+              bold: undefined,
+              italic: undefined,
+              underline: undefined,
+              fontFamily: undefined,
+              fontSize: undefined,
+              glowAuto: undefined,
+              glowColor: undefined,
+              glowIntensity: undefined,
+              glowSpread: undefined,
+              ...(uniformColor ? { color: uniformColor } : {}),
+            });
+            return {
+              ...syncLineTextAndWordsFromSpans(ln, resetSpans),
+              revealMode:
+                clonedStyle.animIn.preset === 'kinetic-word'
+                  ? 'word-by-word'
+                  : 'line-by-line',
+              entryDuration: clonedStyle.perWordInDuration,
+              entryDirection: clonedStyle.animIn.direction,
+              entryDistance: clonedStyle.animIn.distance,
+              exitDuration: clonedStyle.totalOutDuration,
+            };
+          }),
+        };
+      }),
+    }));
+
+    setAppliedAllFlash(true);
+    window.setTimeout(() => setAppliedAllFlash(false), 1800);
+  };
+
   const allFontOptions = [
-    ...BUILT_IN_FONTS,
+    ...BUILT_IN_FONTS.map((f) => ({
+      family: f.family,
+      label: f.family === 'Montserrat' ? 'Montserrat' : f.family,
+    })),
     ...(config.customFonts || []).map((cf) => ({
       family: cf.family,
       label: `★ ${cf.displayName}`,
@@ -406,7 +605,7 @@ export default function RightInspector({
   return (
     <aside
       id="studio-right-inspector"
-      className="w-full xl:w-[328px] 2xl:w-[344px] shrink-0 bg-[#111114] border-l border-white/[0.08] flex flex-col min-h-0 h-full select-none"
+      className="w-full lg:w-[332px] 2xl:w-[344px] shrink-0 bg-[#111114] border-l border-white/[0.08] flex flex-col min-h-0 h-full select-none"
     >
       {/* Hidden Uploaders */}
       <input
@@ -451,15 +650,18 @@ export default function RightInspector({
       />
 
       {/* Clean Context Header */}
-      <div className="h-11 px-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+      <div className="h-10 px-3 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           {inspectKind === 'lyric' && <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />}
           {inspectKind === 'video01' && <Video className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />}
           {inspectKind === 'video02' && <Video className="w-3.5 h-3.5 text-[#30D158] shrink-0" />}
           {inspectKind === 'bgm' && <Music className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />}
           {inspectKind === 'none' && <Film className="w-3.5 h-3.5 text-white/55 shrink-0" />}
-          <span className="text-[13px] font-semibold text-white truncate tracking-[-0.01em]">
-            {inspectKind === 'lyric' && 'Văn bản & Hiệu ứng'}
+          <span className="text-[12.5px] font-semibold text-white truncate tracking-[-0.01em]">
+            {inspectKind === 'lyric' &&
+              (selectedSegmentIds.length > 1
+                ? `Văn bản (${selectedSegmentIds.length} đoạn)`
+                : 'Chỉnh sửa Văn bản')}
             {inspectKind === 'video01' && 'Video 01 (Nền 145:108)'}
             {inspectKind === 'video02' && 'Video 02 (Hàng 2/5)'}
             {inspectKind === 'bgm' && 'Nhạc nền (BGM)'}
@@ -467,20 +669,66 @@ export default function RightInspector({
           </span>
         </div>
 
-        {inspectKind !== 'none' && (
-          <button
-            type="button"
-            onClick={() => onSelectItem({ kind: 'none' })}
-            title="Về tổng quan (Esc)"
-            className="text-[11px] text-white/45 hover:text-white transition-colors shrink-0"
-          >
-            Tổng quan
-          </button>
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          {inspectKind === 'lyric' && (
+            <button
+              type="button"
+              onClick={onDeleteSelected}
+              title="Xóa đối tượng đang chọn (Delete)"
+              className="w-6 h-6 rounded-md hover:bg-[#FF453A]/15 text-white/40 hover:text-[#FF453A] flex items-center justify-center transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {inspectKind !== 'none' && (
+            <button
+              type="button"
+              onClick={() => onSelectItem({ kind: 'none' })}
+              title="Về tổng quan (Esc)"
+              className="text-[11px] text-white/45 hover:text-white transition-colors"
+            >
+              Đóng
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Scrollable Inspector Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+      {/* Fixed Top 3-Tab Segmented Control when inspecting Text/Lyrics */}
+      {inspectKind === 'lyric' && activeSegment && (
+        <div className="px-3 pt-2.5 pb-2 border-b border-white/[0.07] bg-[#111114] shrink-0">
+          <SegmentedControl<LyricInspectorTab>
+            ariaLabel="Chế độ chỉnh văn bản"
+            fullWidth
+            size="xs"
+            value={lyricTab}
+            onChange={setLyricTab}
+            options={[
+              {
+                value: 'text',
+                id: 'inspector-tab-text',
+                label: 'Chữ',
+                icon: <Type className="w-3 h-3" />,
+              },
+              {
+                value: 'effects',
+                id: 'inspector-tab-effects',
+                label: 'Hiệu ứng',
+                icon: <Sparkles className="w-3 h-3" />,
+              },
+              {
+                value: 'rhythm',
+                id: 'inspector-tab-rhythm',
+                label: 'Nhịp',
+                icon: <Mic2 className="w-3 h-3" />,
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      {/* Inspector Body */}
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
         {/* ================= CONTEXT 0: NOTHING SELECTED -> MINIMAL COMPOSITION SUMMARY ================= */}
         {inspectKind === 'none' && (
           <>
@@ -562,7 +810,7 @@ export default function RightInspector({
                   <div className="min-w-0">
                     <div className="text-[12px] font-medium text-white truncate">Video 01</div>
                     <div className="text-[10.5px] text-white/45 truncate">
-                      {mediaStatus.video01Loaded ? config.video01.fileName : 'Mô phỏng danh sách'}
+                      {mediaStatus.video01Loaded ? config.video01.fileName : 'Mô phỏng Spotify'}
                     </div>
                   </div>
                 </div>
@@ -585,9 +833,11 @@ export default function RightInspector({
                 <div className="flex items-center gap-2 min-w-0">
                   <Video className="w-4 h-4 text-[#30D158] shrink-0" />
                   <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-white truncate">Video 02</div>
+                    <div className="text-[12px] font-medium text-white truncate">
+                      Video 02 (Hàng 2/5)
+                    </div>
                     <div className="text-[10.5px] text-white/45 truncate">
-                      {mediaStatus.video02Loaded ? config.video02.fileName : 'Dải nhạc Hàng 2/5'}
+                      {mediaStatus.video02Loaded ? config.video02.fileName : 'Dải nhạc đang phát'}
                     </div>
                   </div>
                 </div>
@@ -604,11 +854,11 @@ export default function RightInspector({
               </div>
             </div>
 
-            {/* Quick Lyrics Trigger */}
+            {/* Quick Lyrics Jump */}
             <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[12.5px] font-semibold text-white">Lời bài hát</span>
-                <span className="text-[11px] font-mono tabular-nums text-white/50">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="font-semibold text-white">Lời bài hát</span>
+                <span className="font-mono tabular-nums text-white/50">
                   {config.lyrics.length} đoạn
                 </span>
               </div>
@@ -616,7 +866,7 @@ export default function RightInspector({
                 <button
                   type="button"
                   onClick={onOpenTapSync}
-                  className="h-8 rounded-lg bg-[#0A84FF] hover:bg-[#2994FF] text-white text-[12px] font-semibold flex items-center justify-center gap-1.5 shadow-apple-sm transition-colors"
+                  className="h-8 rounded-lg bg-[#0A84FF] hover:bg-[#2994FF] text-white text-[12px] font-medium flex items-center justify-center gap-1.5 shadow-apple-sm transition-colors"
                 >
                   <Mic2 className="w-3.5 h-3.5" />
                   <span>Tap-Sync</span>
@@ -625,13 +875,11 @@ export default function RightInspector({
                   type="button"
                   disabled={config.lyrics.length === 0}
                   onClick={() => {
-                    const seg =
-                      config.lyrics.find(
-                        (s) => currentTime >= s.startTime && currentTime <= s.endTime
-                      ) ?? config.lyrics[0];
-                    if (seg) onSelectItem({ kind: 'lyric', segmentId: seg.id });
+                    if (config.lyrics[0]) {
+                      onSelectItem({ kind: 'lyric', segmentId: config.lyrics[0].id });
+                    }
                   }}
-                  className="h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] disabled:opacity-35 border border-white/[0.08] text-white/90 text-[12px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+                  className="h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] disabled:opacity-35 border border-white/[0.08] text-[12px] font-medium text-white/90 flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Type className="w-3.5 h-3.5 text-[#0A84FF]" />
                   <span>Chỉnh chữ</span>
@@ -644,53 +892,21 @@ export default function RightInspector({
         {/* ================= CONTEXT 1: BGM INSPECTOR ================= */}
         {inspectKind === 'bgm' && (
           <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[12.5px] font-semibold text-white">Âm lượng & Tốc độ</span>
-              <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-white/[0.06] text-white/80">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-white/55">Thời lượng phát</span>
+              <span className="font-mono tabular-nums text-white font-medium">
                 {effectiveBgmDur.toFixed(2)}s
               </span>
             </div>
 
-            <AppleSlider
-              label="Âm lượng (0–200%)"
-              min={0}
-              max={2}
-              step={0.05}
-              defaultValue={1}
-              value={config.bgm.volume}
-              formatValue={(v) => `${Math.round(v * 100)}%`}
-              onChange={(vol) =>
-                onUpdateConfig((prev) => ({
-                  ...prev,
-                  bgm: { ...prev.bgm, volume: vol },
-                }))
-              }
-            />
-
-            <AppleSlider
-              label="Tốc độ phát (atempo)"
-              min={0.5}
-              max={2}
-              step={0.05}
-              defaultValue={1}
-              value={config.bgm.speed}
-              formatValue={(v) => `${v.toFixed(2)}×`}
-              onChange={(spd) =>
-                onUpdateConfig((prev) => ({
-                  ...prev,
-                  bgm: { ...prev.bgm, speed: spd },
-                }))
-              }
-            />
-
-            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.06]">
+            <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-[11px] text-white/50 mb-1">Cắt đầu (s)</label>
                 <input
                   type="number"
                   step={0.1}
                   min={0}
-                  max={Math.max(0, config.bgm.trimEnd - 0.2)}
+                  max={Math.max(0, config.bgm.trimEnd - 0.3)}
                   value={config.bgm.trimStart}
                   onChange={(e) =>
                     onUpdateConfig((prev) => ({
@@ -700,7 +916,7 @@ export default function RightInspector({
                         trimStart: clamp(
                           Number(e.target.value),
                           0,
-                          Math.max(0, prev.bgm.trimEnd - 0.2)
+                          Math.max(0, prev.bgm.trimEnd - 0.3)
                         ),
                       },
                     }))
@@ -713,7 +929,7 @@ export default function RightInspector({
                 <input
                   type="number"
                   step={0.1}
-                  min={config.bgm.trimStart + 0.2}
+                  min={config.bgm.trimStart + 0.3}
                   max={config.bgm.duration}
                   value={config.bgm.trimEnd}
                   onChange={(e) =>
@@ -723,7 +939,7 @@ export default function RightInspector({
                         ...prev.bgm,
                         trimEnd: clamp(
                           Number(e.target.value),
-                          prev.bgm.trimStart + 0.2,
+                          prev.bgm.trimStart + 0.3,
                           prev.bgm.duration
                         ),
                       },
@@ -734,9 +950,41 @@ export default function RightInspector({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <AppleSlider
+              label="Tốc độ nhạc"
+              min={0.5}
+              max={2}
+              step={0.05}
+              defaultValue={1}
+              value={config.bgm.speed}
+              formatValue={(v) => `${v.toFixed(2)}×`}
+              onChange={(val) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  bgm: { ...prev.bgm, speed: val },
+                }))
+              }
+            />
+
+            <AppleSlider
+              label="Âm lượng"
+              min={0}
+              max={2}
+              step={0.05}
+              defaultValue={1}
+              value={config.bgm.volume}
+              formatValue={(v) => `${Math.round(v * 100)}%`}
+              onChange={(val) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  bgm: { ...prev.bgm, volume: val },
+                }))
+              }
+            />
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
               <div>
-                <label className="block text-[11px] text-white/50 mb-1">Fade-in (s)</label>
+                <label className="block text-[11px] text-white/50 mb-1">Fade In (s)</label>
                 <input
                   type="number"
                   step={0.1}
@@ -746,14 +994,14 @@ export default function RightInspector({
                   onChange={(e) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
-                      bgm: { ...prev.bgm, fadeIn: Math.max(0, Number(e.target.value)) },
+                      bgm: { ...prev.bgm, fadeIn: clamp(Number(e.target.value), 0, 5) },
                     }))
                   }
                   className="w-full h-8 px-2.5 text-xs font-mono tabular-nums apple-input"
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-white/50 mb-1">Fade-out (s)</label>
+                <label className="block text-[11px] text-white/50 mb-1">Fade Out (s)</label>
                 <input
                   type="number"
                   step={0.1}
@@ -763,7 +1011,7 @@ export default function RightInspector({
                   onChange={(e) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
-                      bgm: { ...prev.bgm, fadeOut: Math.max(0, Number(e.target.value)) },
+                      bgm: { ...prev.bgm, fadeOut: clamp(Number(e.target.value), 0, 5) },
                     }))
                   }
                   className="w-full h-8 px-2.5 text-xs font-mono tabular-nums apple-input"
@@ -776,9 +1024,9 @@ export default function RightInspector({
         {/* ================= CONTEXT 2: VIDEO 01 INSPECTOR ================= */}
         {inspectKind === 'video01' && (
           <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[12.5px] font-semibold text-white">Khung nền & Làm mờ</span>
-              <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-white/[0.06] text-white/80">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-white/55">Thời lượng phát</span>
+              <span className="font-mono tabular-nums text-white font-medium">
                 {effectiveV1Dur.toFixed(2)}s
               </span>
             </div>
@@ -864,55 +1112,40 @@ export default function RightInspector({
                 />
               </div>
             </div>
+          </div>
+        )}
 
-            <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-              <label className="block text-[11.5px] text-white/75">
-                Mốc kích hoạt làm mờ nền (activateAt)
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  step={0.05}
-                  min={0}
-                  value={config.activeBar.activateAt}
-                  onChange={(e) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      activeBar: {
-                        ...prev.activeBar,
-                        activateAt: Math.max(0, Number(e.target.value)),
-                      },
-                    }))
-                  }
-                  className="w-20 h-8 px-2 text-xs font-mono tabular-nums apple-input"
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      activeBar: {
-                        ...prev.activeBar,
-                        activateAt: Number(currentTime.toFixed(2)),
-                      },
-                    }))
-                  }
-                  className="flex-1 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[12px] text-white/90 flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Crosshair className="w-3.5 h-3.5 text-[#0A84FF]" />
-                  <span className="tabular-nums">Lấy Playhead ({currentTime.toFixed(2)}s)</span>
-                </button>
-              </div>
-            </div>
+        {/* ================= CONTEXT 3: VIDEO 02 & RED SAFETY LOCK INSPECTOR ================= */}
+        {inspectKind === 'video02' && (
+          <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3.5">
+            <AppleSlider
+              label="Mốc kích hoạt Hàng 2/5 & Mờ nền"
+              accentColor="green"
+              min={0}
+              max={Math.max(1, programDuration - 0.4)}
+              step={0.05}
+              defaultValue={3.4}
+              value={config.activeBar.activateAt}
+              formatValue={(v) => `${v.toFixed(2)}s`}
+              onChange={(val) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  activeBar: {
+                    ...prev.activeBar,
+                    activateAt: Number(val.toFixed(2)),
+                  },
+                }))
+              }
+            />
 
             <AppleSlider
-              label="Độ mờ Gaussian (Sigma)"
-              min={6}
-              max={60}
+              label="Độ mờ nền (Gaussian σ)"
+              min={4}
+              max={64}
               step={1}
               defaultValue={26}
               value={config.activeBar.blurStrength}
-              formatValue={(v) => `${Math.round(v)}px`}
+              formatValue={(v) => `σ=${Math.round(v)}`}
               onChange={(val) =>
                 onUpdateConfig((prev) => ({
                   ...prev,
@@ -937,144 +1170,26 @@ export default function RightInspector({
               }
             />
 
-            <AppleSlider
-              label="Thời gian chuyển mờ"
-              min={0.1}
-              max={2}
-              step={0.05}
-              defaultValue={0.5}
-              value={config.activeBar.blurTransitionDuration}
-              formatValue={(v) => `${v.toFixed(2)}s`}
-              onChange={(val) =>
-                onUpdateConfig((prev) => ({
-                  ...prev,
-                  activeBar: { ...prev.activeBar, blurTransitionDuration: val },
-                }))
-              }
-            />
-
-            {config.render.aspectRatioPreset === 'custom' && (
-              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.06]">
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Tỉ lệ W</label>
-                  <input
-                    type="number"
-                    min={2}
-                    value={config.render.customRatioWidth ?? config.video01.crop.width}
-                    onChange={(e) => {
-                      const w = Math.max(2, Number(e.target.value) || 650);
-                      onUpdateConfig((prev) => {
-                        const h = Math.max(2, prev.render.customRatioHeight ?? 480);
-                        const nextRender = {
-                          ...prev.render,
-                          ...normalizeCustomAspectDimensions(w, h),
-                        };
-                        const ratio = getAspectRatioValue(nextRender);
-                        const v1Crop = computeCenteredCropForRatio(
-                          prev.video01.sourceWidth,
-                          prev.video01.sourceHeight,
-                          ratio
-                        );
-                        return {
-                          ...prev,
-                          render: nextRender,
-                          video01: { ...prev.video01, crop: v1Crop },
-                          video02: {
-                            ...prev.video02,
-                            crop: mirrorCropBetweenSources(
-                              v1Crop,
-                              prev.video01.sourceWidth,
-                              prev.video01.sourceHeight,
-                              prev.video02.sourceWidth,
-                              prev.video02.sourceHeight
-                            ),
-                          },
-                        };
-                      });
-                    }}
-                    className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Tỉ lệ H</label>
-                  <input
-                    type="number"
-                    min={2}
-                    value={config.render.customRatioHeight ?? config.video01.crop.height}
-                    onChange={(e) => {
-                      const h = Math.max(2, Number(e.target.value) || 480);
-                      onUpdateConfig((prev) => {
-                        const w = Math.max(2, prev.render.customRatioWidth ?? 650);
-                        const nextRender = {
-                          ...prev.render,
-                          ...normalizeCustomAspectDimensions(w, h),
-                        };
-                        const ratio = getAspectRatioValue(nextRender);
-                        const v1Crop = computeCenteredCropForRatio(
-                          prev.video01.sourceWidth,
-                          prev.video01.sourceHeight,
-                          ratio
-                        );
-                        return {
-                          ...prev,
-                          render: nextRender,
-                          video01: { ...prev.video01, crop: v1Crop },
-                          video02: {
-                            ...prev.video02,
-                            crop: mirrorCropBetweenSources(
-                              v1Crop,
-                              prev.video01.sourceWidth,
-                              prev.video01.sourceHeight,
-                              prev.video02.sourceWidth,
-                              prev.video02.sourceHeight
-                            ),
-                          },
-                        };
-                      });
-                    }}
-                    className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ================= CONTEXT 3: VIDEO 02 INSPECTOR (RED SAFETY LOCK) ================= */}
-        {inspectKind === 'video02' && (
-          <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-semibold text-white">Dải nhạc Hàng 2/5</span>
-              <button
-                type="button"
-                onClick={() => onOpenCropWorkspace('video02')}
-                className="h-7 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[11px] text-white/85 flex items-center gap-1 transition-colors"
-              >
-                <Crop className="w-3 h-3 text-[#30D158]" />
-                <span>Mở Cài đặt</span>
-              </button>
-            </div>
-
-            {/* PROMINENT RED SAFETY LOCK */}
-            <div className="rounded-xl bg-[#FF453A]/[0.08] border border-[#FF453A]/40 p-3 space-y-2">
+            {/* PROMINENT RED SAFETY LOCK FOR VIDEO 02 */}
+            <div className="rounded-xl bg-[#FF453A]/[0.08] border border-[#FF453A]/35 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold text-white">
-                  Khóa an toàn khung V2
+                  Khóa an toàn Video 02
                 </span>
                 <button
                   id="inspector-v2-red-safety-lock-btn"
                   type="button"
                   onClick={() => setIsV2Unlocked((v) => !v)}
-                  className={`h-7 px-3 rounded-full font-semibold text-[11px] flex items-center gap-1.5 transition-all ${
+                  className={`h-7 px-2.5 rounded-full font-semibold text-[11px] flex items-center gap-1 transition-all ${
                     isV2Unlocked
-                      ? 'bg-[#FF453A] hover:bg-[#FF5B52] text-white shadow-apple-sm'
-                      : 'bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] border border-[#FF453A]/60'
+                      ? 'bg-[#FF453A] hover:bg-[#FF5B52] text-white'
+                      : 'bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] border border-[#FF453A]/55'
                   }`}
                 >
                   {isV2Unlocked ? (
                     <>
                       <Unlock className="w-3.5 h-3.5" />
-                      <span>Đang mở khóa</span>
+                      <span>Mở khóa</span>
                     </>
                   ) : (
                     <>
@@ -1100,7 +1215,7 @@ export default function RightInspector({
                 step={0.5}
                 defaultValue={0}
                 value={config.activeBar.video2OffsetX}
-                formatValue={(v) => `${v.toFixed(1)}px`}
+                formatValue={(v) => `${v > 0 ? '+' : ''}${v}px`}
                 onChange={(val) =>
                   onUpdateConfig((prev) => ({
                     ...prev,
@@ -1117,7 +1232,7 @@ export default function RightInspector({
                 step={0.5}
                 defaultValue={0}
                 value={config.activeBar.video2OffsetY}
-                formatValue={(v) => `${v.toFixed(1)}px`}
+                formatValue={(v) => `${v > 0 ? '+' : ''}${v}px`}
                 onChange={(val) =>
                   onUpdateConfig((prev) => ({
                     ...prev,
@@ -1341,1165 +1456,1431 @@ export default function RightInspector({
           </div>
         )}
 
-        {/* ================= CONTEXT 4: RICH TEXT / LYRIC INSPECTOR ================= */}
+        {/* ================= CONTEXT 4: ULTRA-COMPACT 3-TAB APPLE TEXT INSPECTOR ================= */}
         {inspectKind === 'lyric' && activeSegment && activeStyle && selectionFormatting && (
           <>
-            {/* Multi-Select Banner */}
-            {selectedSegmentIds.length > 1 && (
-              <div className="rounded-xl bg-[#0A84FF]/12 border border-[#0A84FF]/30 px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                <span className="text-white font-medium tabular-nums">
-                  Đang chọn {selectedSegmentIds.length} đoạn lời
-                </span>
-                <button
-                  type="button"
-                  onClick={onDeleteSelected}
-                  className="px-2.5 py-1 rounded-full bg-[#FF453A]/20 hover:bg-[#FF453A]/35 text-[#FF6961] text-[11px] font-semibold transition-colors"
-                >
-                  Xóa hết
-                </button>
-              </div>
-            )}
+            {/* ==================== TAB 1: CHỮ ==================== */}
+            {lyricTab === 'text' && (
+              <div className="space-y-1.5">
+                {/* 1. Unified Multi-Line WYSIWYG Box + Compact 2-Row Format Bar */}
+                <div className="rounded-[12px] bg-[#16161A] border border-white/[0.07] p-2.5 space-y-2">
+                  <RichTextEditor
+                    segmentId={activeSegment.id}
+                    spans={unifiedSpans}
+                    baseStyle={activeStyle}
+                    defaultColorHex={lineDefaultHex(activeSegment, 0)}
+                    activeSelection={activeSelection}
+                    onSelectionChange={setActiveSelection}
+                    onChangeSpans={commitUnifiedSpans}
+                  />
 
-            {/* 1. WYSIWYG RICH TEXT BOX RIGHT AT THE TOP -> COMPACT TACTILE FORMATTING BAR */}
-            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <select
-                  aria-label="Đoạn lời đang chỉnh"
-                  value={activeSegment.id}
-                  onChange={(e) =>
-                    onSelectItem({ kind: 'lyric', segmentId: e.target.value })
-                  }
-                  className="flex-1 min-w-0 h-7 px-2 text-[11.5px] apple-input truncate"
-                >
-                  {config.lyrics.map((seg, i) => (
-                    <option key={seg.id} value={seg.id} className="bg-[#18181C]">
-                      #{i + 1} · L{(seg.laneIndex ?? 0) + 1} ({seg.startTime.toFixed(1)}s–
-                      {seg.endTime.toFixed(1)}s)
-                    </option>
-                  ))}
-                </select>
-
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 ${
-                    hasSubstringHighlight
-                      ? 'bg-[#0A84FF] text-white'
-                      : 'bg-white/[0.06] text-white/60'
-                  }`}
-                >
-                  {hasSubstringHighlight ? 'Vùng bôi đen' : 'Toàn bộ chữ'}
-                </span>
-              </div>
-
-              {/* WYSIWYG Line Editors right at the top */}
-              <div className="space-y-2">
-                {activeSegment.lines.map((ln, idx) => (
-                  <div key={ln.id} className="relative group">
-                    <RichTextEditor
-                      lineId={ln.id}
-                      lineIndex={idx}
-                      spans={ensureLineSpans(ln)}
-                      baseStyle={activeStyle}
-                      defaultLineColorHex={lineDefaultHex(activeSegment, idx)}
-                      activeSelection={activeSelection}
-                      onSelectionChange={setActiveSelection}
-                      onChangeSpans={(nextSpans) =>
-                        updateLine(activeSegment.id, ln.id, (prevLn) =>
-                          syncLineTextAndWordsFromSpans(prevLn, nextSpans)
-                        )
-                      }
-                    />
-                    {activeSegment.lines.length > 1 && (
-                      <button
-                        type="button"
-                        title="Xóa dòng này"
-                        onClick={() =>
-                          updateSegment(activeSegment.id, (s) => ({
-                            ...s,
-                            lines: s.lines.filter((item) => item.id !== ln.id),
-                          }))
-                        }
-                        className="absolute top-0 right-0 p-0.5 text-white/35 hover:text-[#FF453A] opacity-0 group-hover:opacity-100 transition-opacity"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateSegment(activeSegment.id, (s) => {
-                      const nextIdx = s.lines.length + 1;
-                      const lastStart =
-                        s.lines[s.lines.length - 1]?.manualStartTime ?? s.startTime;
-                      const newStart = Number(
-                        Math.min(s.endTime - 0.3, lastStart + 1.2).toFixed(2)
-                      );
-                      return {
-                        ...s,
-                        lines: [
-                          ...s.lines,
-                          createDefaultLyricLine(
-                            `${s.id}-line-${Date.now().toString(36)}`,
-                            `Dòng lời ${nextIdx}`,
-                            Math.max(s.startTime, newStart),
-                            1.4
-                          ),
-                        ],
-                      };
-                    })
-                  }
-                  className="w-full h-7 rounded-lg bg-white/[0.03] hover:bg-white/[0.07] border border-dashed border-white/[0.1] text-[11.5px] text-white/60 hover:text-white flex items-center justify-center gap-1 transition-colors"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Thêm dòng chữ</span>
-                </button>
-              </div>
-
-              {/* Compact Tactile Formatting Bar (B/I/U, Color, Font + .ttf/.otf, Size) */}
-              <div className="pt-2.5 border-t border-white/[0.06] space-y-2">
-                <div className="flex items-center gap-1.5">
-                  <select
-                    aria-label="Chọn phông chữ"
-                    value={selectionFormatting.fontFamily}
-                    onChange={(e) => {
-                      const fam = e.target.value;
-                      applySelectionAwareFormat({ fontFamily: fam }, { fontFamily: fam });
-                    }}
-                    className="flex-1 min-w-0 h-8 px-2 text-[12px] apple-input truncate"
-                  >
-                    {allFontOptions.map((f) => (
-                      <option key={f.family} value={f.family} className="bg-[#18181C]">
-                        {f.label}
-                      </option>
-                    ))}
-                  </select>
-
-                  <button
-                    type="button"
-                    disabled={isUploadingFont}
-                    onClick={() => fontInputRef.current?.click()}
-                    title="Tải lên phông chữ tùy chỉnh (.ttf / .otf)"
-                    className="h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11.5px] font-medium text-white/90 flex items-center gap-1 shrink-0 transition-colors"
-                  >
-                    <Upload className="w-3 h-3 text-[#0A84FF]" />
-                    <span>{isUploadingFont ? '...' : '+ .ttf/.otf'}</span>
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between gap-1.5">
-                  {/* B / I / U Pill Group */}
-                  <div className="flex items-center rounded-lg bg-white/[0.05] border border-white/[0.07] p-[2px] gap-[2px]">
-                    <button
-                      type="button"
-                      title="In đậm (Bold)"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        const nextBold = !selectionFormatting.bold;
-                        applySelectionAwareFormat({ bold: nextBold }, { bold: nextBold });
-                      }}
-                      className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors ${
-                        selectionFormatting.bold
-                          ? 'bg-[#0A84FF] text-white'
-                          : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <Bold className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      title="In nghiêng (Italic)"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        const nextItalic = !selectionFormatting.italic;
-                        applySelectionAwareFormat(
-                          { italic: nextItalic },
-                          { italic: nextItalic }
-                        );
-                      }}
-                      className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors ${
-                        selectionFormatting.italic
-                          ? 'bg-[#0A84FF] text-white'
-                          : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <Italic className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      title="Gạch chân (Underline)"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        const nextUnderline = !selectionFormatting.underline;
-                        applySelectionAwareFormat(
-                          { underline: nextUnderline },
-                          { underline: nextUnderline }
-                        );
-                      }}
-                      className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors ${
-                        selectionFormatting.underline
-                          ? 'bg-[#0A84FF] text-white'
-                          : 'text-white/65 hover:text-white hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <Underline className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {/* Size Input */}
-                  <div className="flex items-center gap-1">
-                    <span className="text-[11px] text-white/45">Cỡ</span>
-                    <input
-                      type="number"
-                      min={12}
-                      max={140}
-                      step={1}
-                      value={selectionFormatting.fontSize}
-                      onChange={(e) => {
-                        const sz = clamp(Number(e.target.value) || 37, 12, 140);
-                        applySelectionAwareFormat({ fontSize: sz }, { fontSize: sz });
-                      }}
-                      className="w-14 h-8 px-2 text-xs font-mono tabular-nums apple-input text-center"
-                    />
-                  </div>
-
-                  {/* Color Picker */}
-                  <label
-                    title="Màu chữ (áp cho vùng bôi đen hoặc toàn bộ chữ)"
-                    className="relative w-8 h-8 rounded-lg border border-white/[0.14] overflow-hidden cursor-pointer shrink-0 shadow-apple-sm"
-                    style={{ backgroundColor: selectionFormatting.color }}
-                  >
-                    <input
-                      type="color"
-                      value={selectionFormatting.color}
-                      onChange={(e) => {
-                        const hex = e.target.value.toUpperCase();
-                        if (hasSubstringHighlight) {
-                          applySelectionAwareFormat({ color: hex });
-                        } else {
-                          updateSegment(activeSegment.id, (seg) => ({
-                            ...seg,
-                            colorMode: 'accent-all',
-                            accentColor: hex,
-                            lines: seg.lines.map((ln) =>
-                              syncLineTextAndWordsFromSpans(
-                                ln,
-                                applySpanPatchToRange(ensureLineSpans(ln), 0, 0, {
-                                  color: undefined,
-                                })
-                              )
-                            ),
-                          }));
-                        }
-                      }}
-                      className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
-                    />
-                  </label>
-                </div>
-
-                {/* Quick Swatches */}
-                <div className="flex items-center justify-between gap-1 pt-0.5">
+                  {/* Format Row 1: [Font Dropdown] [+ .ttf/.otf] [Size] */}
                   <div className="flex items-center gap-1.5">
-                    {QUICK_SWATCHES.map((hex) => (
-                      <button
-                        key={hex}
-                        type="button"
-                        title={`Màu ${hex}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => applySelectionAwareFormat({ color: hex })}
-                        style={{ backgroundColor: hex }}
-                        className="w-4 h-4 rounded-full border border-white/25 hover:scale-115 transition-transform"
-                      />
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => applySelectionAwareFormat({ color: undefined })}
-                    className="text-[11px] text-white/45 hover:text-white transition-colors"
-                  >
-                    Đặt lại màu
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* 2. COLLAPSIBLE SECTION: PHÁT SÁNG (GLOW: AUTO/MANUAL, CƯỜNG ĐỘ 30, KHOẢNG 80) */}
-            <DisclosureSection
-              title="Phát sáng (Glow)"
-              icon={<Sun className="w-3.5 h-3.5" />}
-              defaultOpen
-              rightSlot={
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-white/50">Auto</span>
-                  <AppleSwitch
-                    checked={selectionFormatting.glowAuto}
-                    onChange={(nextAuto) =>
-                      applySelectionAwareFormat(
-                        { glowAuto: nextAuto },
-                        { autoGlow: nextAuto }
-                      )
-                    }
-                    title="Auto Glow tự lấy màu phát sáng theo từng ký tự"
-                  />
-                </div>
-              }
-            >
-              {!selectionFormatting.glowAuto && (
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.035] border border-white/[0.06] px-2.5 py-2">
-                  <span className="text-[12px] text-white/75">
-                    {hasSubstringHighlight ? 'Màu Glow vùng chọn' : 'Màu Glow thủ công'}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <label
-                      className="relative w-6 h-6 rounded-md border border-white/20 overflow-hidden cursor-pointer"
-                      style={{ backgroundColor: selectionFormatting.glowColor }}
-                    >
-                      <input
-                        type="color"
-                        value={selectionFormatting.glowColor}
-                        onChange={(e) => {
-                          const hex = e.target.value.toUpperCase();
-                          applySelectionAwareFormat(
-                            { glowAuto: false, glowColor: hex },
-                            { autoGlow: false, glowColor: hex }
-                          );
-                        }}
-                        className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
-                      />
-                    </label>
-                    <input
-                      type="text"
-                      value={selectionFormatting.glowColor}
-                      onChange={(e) => {
-                        const hex = e.target.value;
-                        applySelectionAwareFormat(
-                          { glowAuto: false, glowColor: hex },
-                          { autoGlow: false, glowColor: hex }
-                        );
-                      }}
-                      className="w-20 h-6 px-1.5 text-[11px] font-mono apple-input"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <AppleSlider
-                label="Cường độ"
-                min={0}
-                max={100}
-                step={1}
-                defaultValue={30}
-                value={activeStyle.glowIntensity}
-                onChange={(val) =>
-                  updateSegmentStyle(activeSegment.id, (st) => ({
-                    ...st,
-                    glowIntensity: val,
-                  }))
-                }
-              />
-
-              <AppleSlider
-                label="Khoảng lan"
-                min={0}
-                max={100}
-                step={1}
-                defaultValue={80}
-                value={activeStyle.glowSpread}
-                onChange={(val) =>
-                  updateSegmentStyle(activeSegment.id, (st) => ({
-                    ...st,
-                    glowSpread: val,
-                  }))
-                }
-              />
-            </DisclosureSection>
-
-            {/* 3. COLLAPSIBLE SECTION: BỐ CỤC & KIỂU CHỮ */}
-            <DisclosureSection
-              title="Bố cục & Kiểu chữ"
-              icon={<Palette className="w-3.5 h-3.5" />}
-              defaultOpen
-            >
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Căn lề</label>
-                  <SegmentedControl<TextAlignMode>
-                    ariaLabel="Căn lề văn bản"
-                    fullWidth
-                    size="xs"
-                    value={activeStyle.align}
-                    onChange={(al) =>
-                      updateSegmentStyle(activeSegment.id, (st) => ({ ...st, align: al }))
-                    }
-                    options={[
-                      {
-                        value: 'left',
-                        label: null,
-                        icon: <AlignLeft className="w-3.5 h-3.5" />,
-                        title: 'Căn trái',
-                      },
-                      {
-                        value: 'center',
-                        label: null,
-                        icon: <AlignCenter className="w-3.5 h-3.5" />,
-                        title: 'Căn giữa (Mặc định)',
-                      },
-                      {
-                        value: 'right',
-                        label: null,
-                        icon: <AlignRight className="w-3.5 h-3.5" />,
-                        title: 'Căn phải',
-                      },
-                    ]}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Hoa / Thường</label>
-                  <SegmentedControl<TextCaseMode>
-                    ariaLabel="Kiểu chữ hoa thường"
-                    fullWidth
-                    size="xs"
-                    value={activeStyle.textCase}
-                    onChange={(cm) =>
-                      updateSegmentStyle(activeSegment.id, (st) => ({ ...st, textCase: cm }))
-                    }
-                    options={[
-                      { value: 'normal', label: 'Aa' },
-                      { value: 'uppercase', label: 'AA' },
-                      { value: 'lowercase', label: 'aa' },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              {/* Start / End / Layer (Zero Same-Lane Overlap Enforced) */}
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Bắt đầu (s)</label>
-                  <input
-                    type="number"
-                    step={0.05}
-                    min={0}
-                    value={activeSegment.startTime}
-                    onChange={(e) =>
-                      updateSegment(
-                        activeSegment.id,
-                        (s) => trimLyricSegmentLeft(s, Math.max(0, Number(e.target.value))),
-                        true
-                      )
-                    }
-                    className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Kết thúc (s)</label>
-                  <input
-                    type="number"
-                    step={0.05}
-                    min={activeSegment.startTime + 0.2}
-                    value={activeSegment.endTime}
-                    onChange={(e) =>
-                      updateSegment(
-                        activeSegment.id,
-                        (s) => ({
-                          ...s,
-                          endTime: Math.max(s.startTime + 0.2, Number(e.target.value)),
-                        }),
-                        true
-                      )
-                    }
-                    className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1 flex items-center gap-1">
-                    <Layers className="w-2.5 h-2.5 text-[#0A84FF]" />
-                    <span>Layer</span>
-                  </label>
-                  <select
-                    value={activeSegment.laneIndex ?? 0}
-                    onChange={(e) => {
-                      const desiredLane = Number(e.target.value);
-                      onUpdateConfig((prev) => {
-                        const resolved = resolveNonOverlappingLane({
-                          segments: prev.lyrics,
-                          startTime: activeSegment.startTime,
-                          endTime: activeSegment.endTime,
-                          preferredLane: desiredLane,
-                          currentLaneCount: prev.lyricLaneCount ?? laneCount,
-                          excludeSegmentId: activeSegment.id,
-                        });
-                        const moved = prev.lyrics.map((s) =>
-                          s.id === activeSegment.id
-                            ? { ...s, laneIndex: resolved.laneIndex }
-                            : s
-                        );
-                        const compacted = compactLyricLanes(moved);
-                        return {
-                          ...prev,
-                          lyricLaneCount: compacted.laneCount,
-                          lyrics: compacted.lyrics,
-                        };
-                      });
-                    }}
-                    className="w-full h-7 px-1.5 text-xs font-mono tabular-nums apple-input"
-                  >
-                    {Array.from({ length: laneCount + 1 }).map((_, idx) => (
-                      <option key={idx} value={idx} className="bg-[#18181C]">
-                        {idx === 0
-                          ? 'L1 (Trên)'
-                          : idx === laneCount
-                            ? `+ L${idx + 1}`
-                            : `L${idx + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <AppleSlider
-                  label="Vị trí X"
-                  min={0.08}
-                  max={0.92}
-                  step={0.01}
-                  defaultValue={0.5}
-                  value={activeStyle.xNormalized}
-                  formatValue={(v) => `${Math.round(v * 100)}%`}
-                  onChange={(val) =>
-                    updateSegmentStyle(activeSegment.id, (st) => ({ ...st, xNormalized: val }))
-                  }
-                />
-                <AppleSlider
-                  label="Vị trí Y"
-                  min={0.12}
-                  max={0.94}
-                  step={0.01}
-                  defaultValue={0.78}
-                  value={activeStyle.yNormalized}
-                  formatValue={(v) => `${Math.round(v * 100)}%`}
-                  onChange={(val) =>
-                    updateSegmentStyle(activeSegment.id, (st) => ({ ...st, yNormalized: val }))
-                  }
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <AppleSlider
-                  label="Góc xoay"
-                  min={-45}
-                  max={45}
-                  step={1}
-                  defaultValue={0}
-                  value={activeStyle.rotationDeg}
-                  formatValue={(v) => `${Math.round(v)}°`}
-                  onChange={(val) =>
-                    updateSegmentStyle(activeSegment.id, (st) => ({ ...st, rotationDeg: val }))
-                  }
-                />
-                <AppleSlider
-                  label="Độ mờ"
-                  min={0}
-                  max={100}
-                  step={1}
-                  defaultValue={100}
-                  value={activeStyle.opacity}
-                  formatValue={(v) => `${Math.round(v)}%`}
-                  onChange={(val) =>
-                    updateSegmentStyle(activeSegment.id, (st) => ({ ...st, opacity: val }))
-                  }
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Giãn chữ (px)</label>
-                  <input
-                    type="number"
-                    step={0.5}
-                    min={-4}
-                    max={24}
-                    value={activeStyle.letterSpacing}
-                    onChange={(e) =>
-                      updateSegmentStyle(activeSegment.id, (st) => ({
-                        ...st,
-                        letterSpacing: clamp(Number(e.target.value), -4, 24),
-                      }))
-                    }
-                    className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Giãn dòng (×)</label>
-                  <input
-                    type="number"
-                    step={0.05}
-                    min={0.9}
-                    max={2.6}
-                    value={activeStyle.lineHeight}
-                    onChange={(e) =>
-                      updateSegmentStyle(activeSegment.id, (st) => ({
-                        ...st,
-                        lineHeight: clamp(Number(e.target.value) || 1.48, 0.9, 2.6),
-                      }))
-                    }
-                    className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                  />
-                </div>
-              </div>
-
-              {/* Base 2-Line Theme Color Mode */}
-              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.06]">
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Phối màu dòng</label>
-                  <select
-                    value={activeSegment.colorMode}
-                    onChange={(e) =>
-                      updateSegment(activeSegment.id, (s) => ({
-                        ...s,
-                        colorMode: e.target.value as LyricColorMode,
-                      }))
-                    }
-                    className="w-full h-7 px-1.5 text-[11.5px] apple-input"
-                  >
-                    <option value="white-all" className="bg-[#18181C]">
-                      Trắng toàn bộ
-                    </option>
-                    <option value="white-accent" className="bg-[#18181C]">
-                      Trắng · Nhấn dòng 2
-                    </option>
-                    <option value="accent-all" className="bg-[#18181C]">
-                      Màu nhấn toàn bộ
-                    </option>
-                    <option value="white-to-accent" className="bg-[#18181C]">
-                      Trắng → Màu nhấn
-                    </option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Màu nhấn đoạn</label>
-                  <div className="flex items-center gap-1.5">
-                    <label
-                      className="relative w-7 h-7 rounded-md border border-white/20 overflow-hidden cursor-pointer shrink-0"
-                      style={{ backgroundColor: activeSegment.accentColor }}
-                    >
-                      <input
-                        type="color"
-                        value={activeSegment.accentColor}
-                        onChange={(e) =>
-                          updateSegment(activeSegment.id, (s) => ({
-                            ...s,
-                            accentColor: e.target.value.toUpperCase(),
-                          }))
-                        }
-                        className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
-                      />
-                    </label>
                     <select
-                      value={activeSegment.accentColor.toUpperCase()}
-                      onChange={(e) =>
-                        updateSegment(activeSegment.id, (s) => ({
-                          ...s,
-                          accentColor: e.target.value,
-                        }))
-                      }
-                      className="flex-1 min-w-0 h-7 px-1 text-[11.5px] apple-input"
+                      aria-label="Phông chữ"
+                      value={selectionFormatting.fontFamily}
+                      onChange={(e) => {
+                        const fam = e.target.value;
+                        applySelectionAwareFormat({ fontFamily: fam }, { fontFamily: fam });
+                      }}
+                      className="flex-1 min-w-0 h-7 px-2 text-[11.5px] apple-input"
                     >
-                      {ACCENT_COLOR_PRESETS.map((p) => (
-                        <option key={p.id} value={p.hex.toUpperCase()} className="bg-[#18181C]">
-                          {p.label}
+                      {allFontOptions.map((f) => (
+                        <option key={f.family} value={f.family} className="bg-[#18181C]">
+                          {f.label}
                         </option>
                       ))}
                     </select>
+
+                    <button
+                      type="button"
+                      disabled={isUploadingFont}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => fontInputRef.current?.click()}
+                      title="Tải lên phông chữ (.ttf / .otf)"
+                      className="h-7 px-2 rounded-lg bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-white/90 flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      <Upload className="w-3 h-3 text-[#0A84FF]" />
+                      <span>{isUploadingFont ? '...' : '+ .ttf/.otf'}</span>
+                    </button>
+
+                    <input
+                      type="number"
+                      aria-label="Cỡ chữ"
+                      title="Cỡ chữ (px)"
+                      min={12}
+                      max={160}
+                      step={1}
+                      value={Math.round(selectionFormatting.fontSize)}
+                      onChange={(e) => {
+                        const sz = clamp(Number(e.target.value) || 37, 12, 160);
+                        applySelectionAwareFormat({ fontSize: sz }, { fontSize: sz });
+                      }}
+                      className="w-[52px] h-7 px-1.5 text-[11.5px] font-mono tabular-nums apple-input text-center shrink-0"
+                    />
+                  </div>
+
+                  {/* Format Row 2: [B|I|U] · [Align L|C|R] · [Aa|AA|aa] + [Swatch + HEX + Eyedropper] */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      {/* B / I / U */}
+                      <div className="flex items-center rounded-lg bg-white/[0.045] border border-white/[0.07] p-[2px] gap-[1px]">
+                        <button
+                          type="button"
+                          title="In đậm (Bold)"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            const next = !selectionFormatting.bold;
+                            applySelectionAwareFormat({ bold: next }, { bold: next });
+                          }}
+                          className={`w-6 h-6 rounded-[5px] flex items-center justify-center transition-colors ${
+                            selectionFormatting.bold
+                              ? 'bg-[#0A84FF] text-white'
+                              : 'text-white/60 hover:text-white'
+                          }`}
+                        >
+                          <Bold className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="In nghiêng (Italic)"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            const next = !selectionFormatting.italic;
+                            applySelectionAwareFormat({ italic: next }, { italic: next });
+                          }}
+                          className={`w-6 h-6 rounded-[5px] flex items-center justify-center transition-colors ${
+                            selectionFormatting.italic
+                              ? 'bg-[#0A84FF] text-white'
+                              : 'text-white/60 hover:text-white'
+                          }`}
+                        >
+                          <Italic className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Gạch chân (Underline)"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            const next = !selectionFormatting.underline;
+                            applySelectionAwareFormat(
+                              { underline: next },
+                              { underline: next }
+                            );
+                          }}
+                          className={`w-6 h-6 rounded-[5px] flex items-center justify-center transition-colors ${
+                            selectionFormatting.underline
+                              ? 'bg-[#0A84FF] text-white'
+                              : 'text-white/60 hover:text-white'
+                          }`}
+                        >
+                          <Underline className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      {/* Align: Left | Center (default) | Right */}
+                      <div className="flex items-center rounded-lg bg-white/[0.045] border border-white/[0.07] p-[2px] gap-[1px]">
+                        {(
+                          [
+                            ['left', 'Căn trái', <AlignLeft key="l" className="w-3 h-3" />],
+                            [
+                              'center',
+                              'Căn giữa (Mặc định)',
+                              <AlignCenter key="c" className="w-3 h-3" />,
+                            ],
+                            ['right', 'Căn phải', <AlignRight key="r" className="w-3 h-3" />],
+                          ] as Array<[TextAlignMode, string, React.ReactNode]>
+                        ).map(([mode, tip, icon]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            title={tip}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() =>
+                              updateSegmentStyle(activeSegment.id, (st) => ({
+                                ...st,
+                                align: mode,
+                              }))
+                            }
+                            className={`w-6 h-6 rounded-[5px] flex items-center justify-center transition-colors ${
+                              activeStyle.align === mode
+                                ? 'bg-[#2C2C33] text-white shadow-apple-pill'
+                                : 'text-white/55 hover:text-white'
+                            }`}
+                          >
+                            {icon}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Case: Aa | AA | aa */}
+                      <div className="flex items-center rounded-lg bg-white/[0.045] border border-white/[0.07] p-[2px] gap-[1px]">
+                        {(
+                          [
+                            ['normal', 'Aa', 'Giữ nguyên chữ hoa/thường'],
+                            ['uppercase', 'AA', 'IN HOA TOÀN BỘ'],
+                            ['lowercase', 'aa', 'in thường toàn bộ'],
+                          ] as Array<[TextCaseMode, string, string]>
+                        ).map(([cm, lbl, tip]) => (
+                          <button
+                            key={cm}
+                            type="button"
+                            title={tip}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() =>
+                              updateSegmentStyle(activeSegment.id, (st) => ({
+                                ...st,
+                                textCase: cm,
+                              }))
+                            }
+                            className={`h-6 px-2 rounded-[5px] text-[10.5px] font-semibold transition-colors ${
+                              activeStyle.textCase === cm
+                                ? 'bg-[#2C2C33] text-white shadow-apple-pill'
+                                : 'text-white/55 hover:text-white'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Color Swatch + HEX Input + Eyedropper + Quick Dots */}
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        title={
+                          hasSubstringHighlight
+                            ? 'Đổi màu vùng chữ đang bôi đen'
+                            : 'Đổi màu toàn bộ đối tượng chữ'
+                        }
+                        className="relative w-7 h-7 rounded-lg border border-white/20 overflow-hidden cursor-pointer shrink-0 shadow-apple-sm"
+                        style={{ backgroundColor: selectionFormatting.color }}
+                      >
+                        <input
+                          type="color"
+                          value={normalizeHexInput(selectionFormatting.color)}
+                          onChange={(e) => applyColorChoice(e.target.value)}
+                          className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                        />
+                      </label>
+
+                      <input
+                        type="text"
+                        aria-label="Mã màu HEX"
+                        value={hexDraft}
+                        onChange={(e) => {
+                          const v = e.target.value.toUpperCase();
+                          setHexDraft(v);
+                          if (/^#[0-9A-F]{6}$/.test(v)) {
+                            applyColorChoice(v);
+                          }
+                        }}
+                        onBlur={() => {
+                          const norm = normalizeHexInput(hexDraft, selectionFormatting.color);
+                          applyColorChoice(norm);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        className="w-[74px] h-7 px-2 text-[11px] font-mono tabular-nums apple-input shrink-0"
+                      />
+
+                      {supportsEyeDropper && (
+                        <button
+                          type="button"
+                          title="Chấm màu trực tiếp từ màn hình (Eyedropper)"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => void handlePickEyedropperColor()}
+                          className="w-7 h-7 rounded-lg bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.08] flex items-center justify-center text-white/75 hover:text-white shrink-0 transition-colors"
+                        >
+                          <Pipette className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      <div className="flex items-center gap-1 ml-auto">
+                        {QUICK_SWATCHES.map((sw) => (
+                          <button
+                            key={sw}
+                            type="button"
+                            title={sw}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => applyColorChoice(sw)}
+                            style={{ backgroundColor: sw }}
+                            className={`w-4 h-4 rounded-full border transition-transform hover:scale-115 ${
+                              selectionFormatting.color.toUpperCase() === sw
+                                ? 'border-white ring-1 ring-[#0A84FF] scale-110'
+                                : 'border-white/25'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {/* Stroke & Drop Shadow Switches */}
-              <div className="pt-2 border-t border-white/[0.06] space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[12px] text-white/80">Viền chữ (Stroke)</span>
-                  <div className="flex items-center gap-2">
-                    {activeStyle.strokeEnabled && (
-                      <>
+                {/* 2. FOUR COMPACT 1-LINE COLLAPSIBLE TOGGLE ROWS */}
+                {/* Row 1: Phát sáng (Glow — Auto ON, strictly 30 / 80 defaults) */}
+                <CompactToggleRow
+                  title="Phát sáng (Glow)"
+                  icon={<Sun className="w-3.5 h-3.5" />}
+                  enabled={activeStyle.glowEnabled !== false}
+                  expanded={openEffectRow === 'glow'}
+                  summaryText={
+                    activeStyle.glowEnabled !== false
+                      ? `${selectionFormatting.glowAuto ? 'Auto' : 'Tay'} · ${Math.round(
+                          activeStyle.glowIntensity
+                        )}/${Math.round(activeStyle.glowSpread)}`
+                      : undefined
+                  }
+                  onToggleExpand={() =>
+                    setOpenEffectRow((curr) => (curr === 'glow' ? null : 'glow'))
+                  }
+                  onToggleEnabled={(next) => {
+                    updateSegmentStyle(activeSegment.id, (st) => ({
+                      ...st,
+                      glowEnabled: next,
+                    }));
+                    if (next) setOpenEffectRow('glow');
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] text-white/75">
+                      Tự động theo màu ký tự
+                    </span>
+                    <AppleSwitch
+                      checked={selectionFormatting.glowAuto}
+                      onChange={(nextAuto) =>
+                        applySelectionAwareFormat(
+                          { glowAuto: nextAuto },
+                          { autoGlow: nextAuto }
+                        )
+                      }
+                    />
+                  </div>
+
+                  {!selectionFormatting.glowAuto && (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[11px] text-white/55">
+                        {hasSubstringHighlight ? 'Màu vùng chọn' : 'Màu phát sáng'}
+                      </span>
+                      <div className="flex items-center gap-1.5">
                         <label
-                          className="relative w-5 h-5 rounded border border-white/20 overflow-hidden cursor-pointer"
-                          style={{ backgroundColor: activeStyle.strokeColor }}
+                          className="relative w-6 h-6 rounded-md border border-white/20 overflow-hidden cursor-pointer shrink-0"
+                          style={{ backgroundColor: selectionFormatting.glowColor }}
                         >
                           <input
                             type="color"
-                            value={activeStyle.strokeColor}
-                            onChange={(e) =>
-                              updateSegmentStyle(activeSegment.id, (st) => ({
-                                ...st,
-                                strokeColor: e.target.value.toUpperCase(),
-                              }))
-                            }
+                            value={normalizeHexInput(selectionFormatting.glowColor)}
+                            onChange={(e) => {
+                              const hex = e.target.value.toUpperCase();
+                              applySelectionAwareFormat(
+                                { glowAuto: false, glowColor: hex },
+                                { autoGlow: false, glowColor: hex }
+                              );
+                            }}
                             className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
                           />
                         </label>
                         <input
-                          type="number"
-                          min={0.5}
-                          max={12}
-                          step={0.5}
-                          value={activeStyle.strokeWidth}
+                          type="text"
+                          value={selectionFormatting.glowColor}
+                          onChange={(e) => {
+                            const hex = e.target.value.toUpperCase();
+                            applySelectionAwareFormat(
+                              { glowAuto: false, glowColor: hex },
+                              { autoGlow: false, glowColor: hex }
+                            );
+                          }}
+                          className="w-[74px] h-6 px-1.5 text-[11px] font-mono apple-input"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <AppleSlider
+                    label="Cường độ"
+                    min={0}
+                    max={100}
+                    step={1}
+                    defaultValue={30}
+                    value={activeStyle.glowIntensity}
+                    onChange={(val) =>
+                      updateSegmentStyle(activeSegment.id, (st) => ({
+                        ...st,
+                        glowEnabled: true,
+                        glowIntensity: val,
+                      }))
+                    }
+                  />
+
+                  <AppleSlider
+                    label="Khoảng lan"
+                    min={0}
+                    max={100}
+                    step={1}
+                    defaultValue={80}
+                    value={activeStyle.glowSpread}
+                    onChange={(val) =>
+                      updateSegmentStyle(activeSegment.id, (st) => ({
+                        ...st,
+                        glowEnabled: true,
+                        glowSpread: val,
+                      }))
+                    }
+                  />
+                </CompactToggleRow>
+
+                {/* Row 2: Đổ bóng (Drop Shadow — dedicated pass rendered in Preview & 4K Skia) */}
+                <CompactToggleRow
+                  title="Đổ bóng (Shadow)"
+                  icon={<Layers className="w-3.5 h-3.5" />}
+                  enabled={activeStyle.shadowEnabled}
+                  expanded={openEffectRow === 'shadow'}
+                  summaryText={
+                    activeStyle.shadowEnabled
+                      ? `${Math.round(activeStyle.shadowOpacity)}% · ${Math.round(
+                          activeStyle.shadowBlur
+                        )}px`
+                      : undefined
+                  }
+                  onToggleExpand={() =>
+                    setOpenEffectRow((curr) => (curr === 'shadow' ? null : 'shadow'))
+                  }
+                  onToggleEnabled={(next) => {
+                    updateSegmentStyle(activeSegment.id, (st) => ({
+                      ...st,
+                      shadowEnabled: next,
+                    }));
+                    if (next) setOpenEffectRow('shadow');
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] text-white/70">Màu bóng</span>
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        className="relative w-6 h-6 rounded-md border border-white/20 overflow-hidden cursor-pointer shrink-0"
+                        style={{ backgroundColor: activeStyle.shadowColor || '#000000' }}
+                      >
+                        <input
+                          type="color"
+                          value={normalizeHexInput(activeStyle.shadowColor || '#000000', '#000000')}
                           onChange={(e) =>
                             updateSegmentStyle(activeSegment.id, (st) => ({
                               ...st,
-                              strokeWidth: clamp(Number(e.target.value), 0.5, 12),
+                              shadowEnabled: true,
+                              shadowColor: e.target.value.toUpperCase(),
                             }))
                           }
-                          className="w-12 h-6 px-1.5 text-[11px] font-mono tabular-nums apple-input"
+                          className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
                         />
-                      </>
-                    )}
-                    <AppleSwitch
-                      checked={activeStyle.strokeEnabled}
-                      onChange={(checked) =>
-                        updateSegmentStyle(activeSegment.id, (st) => ({
-                          ...st,
-                          strokeEnabled: checked,
-                        }))
-                      }
-                    />
+                      </label>
+                      <input
+                        type="text"
+                        value={(activeStyle.shadowColor || '#000000').toUpperCase()}
+                        onChange={(e) =>
+                          updateSegmentStyle(activeSegment.id, (st) => ({
+                            ...st,
+                            shadowEnabled: true,
+                            shadowColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-[74px] h-6 px-1.5 text-[11px] font-mono apple-input"
+                      />
+                    </div>
                   </div>
-                </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[12px] text-white/80">Đổ bóng (Drop Shadow)</span>
-                    <AppleSwitch
-                      checked={activeStyle.shadowEnabled}
-                      onChange={(checked) =>
+                  <AppleSlider
+                    label="Độ đậm"
+                    min={0}
+                    max={100}
+                    step={1}
+                    defaultValue={75}
+                    value={activeStyle.shadowOpacity}
+                    formatValue={(v) => `${Math.round(v)}%`}
+                    onChange={(val) =>
+                      updateSegmentStyle(activeSegment.id, (st) => ({
+                        ...st,
+                        shadowEnabled: true,
+                        shadowOpacity: val,
+                      }))
+                    }
+                  />
+
+                  <AppleSlider
+                    label="Độ nhòe (Blur)"
+                    min={0}
+                    max={60}
+                    step={1}
+                    defaultValue={14}
+                    value={activeStyle.shadowBlur}
+                    formatValue={(v) => `${Math.round(v)}px`}
+                    onChange={(val) =>
+                      updateSegmentStyle(activeSegment.id, (st) => ({
+                        ...st,
+                        shadowEnabled: true,
+                        shadowBlur: val,
+                      }))
+                    }
+                  />
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <AppleSlider
+                      label="Lệch X"
+                      min={-40}
+                      max={40}
+                      step={0.5}
+                      defaultValue={0}
+                      value={activeStyle.shadowOffsetX}
+                      formatValue={(v) => `${v > 0 ? '+' : ''}${v}px`}
+                      onChange={(val) =>
                         updateSegmentStyle(activeSegment.id, (st) => ({
                           ...st,
-                          shadowEnabled: checked,
+                          shadowEnabled: true,
+                          shadowOffsetX: val,
+                        }))
+                      }
+                    />
+                    <AppleSlider
+                      label="Lệch Y"
+                      min={-40}
+                      max={40}
+                      step={0.5}
+                      defaultValue={5}
+                      value={activeStyle.shadowOffsetY}
+                      formatValue={(v) => `${v > 0 ? '+' : ''}${v}px`}
+                      onChange={(val) =>
+                        updateSegmentStyle(activeSegment.id, (st) => ({
+                          ...st,
+                          shadowEnabled: true,
+                          shadowOffsetY: val,
                         }))
                       }
                     />
                   </div>
-                  {activeStyle.shadowEnabled && (
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <div>
-                        <label className="block text-[10px] text-white/45 mb-0.5">Đậm (%)</label>
+                </CompactToggleRow>
+
+                {/* Row 3: Viền chữ (Stroke — OFF by default) */}
+                <CompactToggleRow
+                  title="Viền chữ (Stroke)"
+                  icon={<Type className="w-3.5 h-3.5" />}
+                  enabled={activeStyle.strokeEnabled}
+                  expanded={openEffectRow === 'stroke'}
+                  summaryText={
+                    activeStyle.strokeEnabled ? `${activeStyle.strokeWidth}px` : undefined
+                  }
+                  onToggleExpand={() =>
+                    setOpenEffectRow((curr) => (curr === 'stroke' ? null : 'stroke'))
+                  }
+                  onToggleEnabled={(next) => {
+                    updateSegmentStyle(activeSegment.id, (st) => ({
+                      ...st,
+                      strokeEnabled: next,
+                    }));
+                    if (next) setOpenEffectRow('stroke');
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] text-white/70">Màu viền</span>
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        className="relative w-6 h-6 rounded-md border border-white/20 overflow-hidden cursor-pointer shrink-0"
+                        style={{ backgroundColor: activeStyle.strokeColor }}
+                      >
                         <input
-                          type="number"
+                          type="color"
+                          value={normalizeHexInput(activeStyle.strokeColor, '#000000')}
+                          onChange={(e) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              strokeEnabled: true,
+                              strokeColor: e.target.value.toUpperCase(),
+                            }))
+                          }
+                          className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={activeStyle.strokeColor.toUpperCase()}
+                        onChange={(e) =>
+                          updateSegmentStyle(activeSegment.id, (st) => ({
+                            ...st,
+                            strokeEnabled: true,
+                            strokeColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-[74px] h-6 px-1.5 text-[11px] font-mono apple-input"
+                      />
+                    </div>
+                  </div>
+
+                  <AppleSlider
+                    label="Độ dày viền"
+                    min={0.5}
+                    max={12}
+                    step={0.5}
+                    defaultValue={2}
+                    value={activeStyle.strokeWidth}
+                    formatValue={(v) => `${v.toFixed(1)}px`}
+                    onChange={(val) =>
+                      updateSegmentStyle(activeSegment.id, (st) => ({
+                        ...st,
+                        strokeEnabled: true,
+                        strokeWidth: val,
+                      }))
+                    }
+                  />
+                </CompactToggleRow>
+
+                {/* Row 4: Nền chữ (Background Box — OFF by default) */}
+                <CompactToggleRow
+                  title="Nền chữ (Khung nền)"
+                  icon={<Square className="w-3.5 h-3.5" />}
+                  enabled={activeStyle.bgEnabled}
+                  expanded={openEffectRow === 'bg'}
+                  summaryText={
+                    activeStyle.bgEnabled
+                      ? `${Math.round(activeStyle.bgOpacity)}%`
+                      : undefined
+                  }
+                  onToggleExpand={() =>
+                    setOpenEffectRow((curr) => (curr === 'bg' ? null : 'bg'))
+                  }
+                  onToggleEnabled={(next) => {
+                    updateSegmentStyle(activeSegment.id, (st) => ({
+                      ...st,
+                      bgEnabled: next,
+                    }));
+                    if (next) setOpenEffectRow('bg');
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] text-white/70">Màu nền</span>
+                    <div className="flex items-center gap-1.5">
+                      <label
+                        className="relative w-6 h-6 rounded-md border border-white/20 overflow-hidden cursor-pointer shrink-0"
+                        style={{ backgroundColor: activeStyle.bgColor || '#000000' }}
+                      >
+                        <input
+                          type="color"
+                          value={normalizeHexInput(activeStyle.bgColor || '#000000', '#000000')}
+                          onChange={(e) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              bgEnabled: true,
+                              bgColor: e.target.value.toUpperCase(),
+                            }))
+                          }
+                          className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={(activeStyle.bgColor || '#000000').toUpperCase()}
+                        onChange={(e) =>
+                          updateSegmentStyle(activeSegment.id, (st) => ({
+                            ...st,
+                            bgEnabled: true,
+                            bgColor: e.target.value.toUpperCase(),
+                          }))
+                        }
+                        className="w-[74px] h-6 px-1.5 text-[11px] font-mono apple-input"
+                      />
+                    </div>
+                  </div>
+
+                  <AppleSlider
+                    label="Độ mờ nền"
+                    min={5}
+                    max={100}
+                    step={1}
+                    defaultValue={55}
+                    value={activeStyle.bgOpacity}
+                    formatValue={(v) => `${Math.round(v)}%`}
+                    onChange={(val) =>
+                      updateSegmentStyle(activeSegment.id, (st) => ({
+                        ...st,
+                        bgEnabled: true,
+                        bgOpacity: val,
+                      }))
+                    }
+                  />
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <AppleSlider
+                      label="Đệm (Padding)"
+                      min={0}
+                      max={48}
+                      step={1}
+                      defaultValue={16}
+                      value={activeStyle.bgPadding}
+                      formatValue={(v) => `${Math.round(v)}px`}
+                      onChange={(val) =>
+                        updateSegmentStyle(activeSegment.id, (st) => ({
+                          ...st,
+                          bgEnabled: true,
+                          bgPadding: val,
+                        }))
+                      }
+                    />
+                    <AppleSlider
+                      label="Bo góc"
+                      min={0}
+                      max={36}
+                      step={1}
+                      defaultValue={12}
+                      value={activeStyle.bgRadius}
+                      formatValue={(v) => `${Math.round(v)}px`}
+                      onChange={(val) =>
+                        updateSegmentStyle(activeSegment.id, (st) => ({
+                          ...st,
+                          bgEnabled: true,
+                          bgRadius: val,
+                        }))
+                      }
+                    />
+                  </div>
+                </CompactToggleRow>
+
+                {/* 3. COMPACT FOOTER: Collapsed Kiểu chữ & Tọa độ ▸ + Áp dụng kiểu cho tất cả */}
+                <div className="rounded-[10px] bg-[#16161A] border border-white/[0.07] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenEffectRow((curr) => (curr === 'coords' ? null : 'coords'))
+                    }
+                    className="w-full h-[34px] px-2.5 flex items-center justify-between text-[12px] font-medium text-white/80 hover:text-white transition-colors"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <ChevronRight
+                        className={`w-3.5 h-3.5 text-white/40 transition-transform duration-150 ${
+                          openEffectRow === 'coords' ? 'rotate-90 text-white/80' : ''
+                        }`}
+                      />
+                      <span>Kiểu chữ & Tọa độ</span>
+                    </span>
+                    <span className="text-[10.5px] font-mono tabular-nums text-white/40">
+                      {Math.round(activeStyle.xNormalized * 100)}% ·{' '}
+                      {Math.round(activeStyle.yNormalized * 100)}% ·{' '}
+                      {Math.round(activeStyle.rotationDeg)}°
+                    </span>
+                  </button>
+
+                  {openEffectRow === 'coords' && (
+                    <div className="px-2.5 pb-2.5 pt-2 border-t border-white/[0.06] space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <AppleSlider
+                          label="Giãn chữ"
+                          min={-4}
+                          max={24}
+                          step={0.5}
+                          defaultValue={0}
+                          value={activeStyle.letterSpacing}
+                          formatValue={(v) => `${v}px`}
+                          onChange={(val) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              letterSpacing: val,
+                            }))
+                          }
+                        />
+                        <AppleSlider
+                          label="Giãn dòng"
+                          min={0.9}
+                          max={2.4}
+                          step={0.04}
+                          defaultValue={1.48}
+                          value={activeStyle.lineHeight}
+                          formatValue={(v) => `${v.toFixed(2)}×`}
+                          onChange={(val) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              lineHeight: val,
+                            }))
+                          }
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <AppleSlider
+                          label="Vị trí X"
+                          min={5}
+                          max={95}
+                          step={0.5}
+                          defaultValue={50}
+                          value={Number((activeStyle.xNormalized * 100).toFixed(1))}
+                          formatValue={(v) => `${v.toFixed(0)}%`}
+                          onChange={(val) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              xNormalized: clamp(val / 100, 0.05, 0.95),
+                            }))
+                          }
+                        />
+                        <AppleSlider
+                          label="Vị trí Y"
+                          min={8}
+                          max={94}
+                          step={0.5}
+                          defaultValue={78}
+                          value={Number((activeStyle.yNormalized * 100).toFixed(1))}
+                          formatValue={(v) => `${v.toFixed(0)}%`}
+                          onChange={(val) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              yNormalized: clamp(val / 100, 0.08, 0.94),
+                            }))
+                          }
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <AppleSlider
+                          label="Góc xoay"
+                          min={-180}
+                          max={180}
+                          step={1}
+                          defaultValue={0}
+                          value={activeStyle.rotationDeg}
+                          formatValue={(v) => `${Math.round(v)}°`}
+                          onChange={(val) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              rotationDeg: val,
+                            }))
+                          }
+                        />
+                        <AppleSlider
+                          label="Độ hiển thị"
                           min={0}
                           max={100}
-                          value={activeStyle.shadowOpacity}
-                          onChange={(e) =>
+                          step={1}
+                          defaultValue={100}
+                          value={activeStyle.opacity}
+                          formatValue={(v) => `${Math.round(v)}%`}
+                          onChange={(val) =>
                             updateSegmentStyle(activeSegment.id, (st) => ({
                               ...st,
-                              shadowOpacity: clamp(Number(e.target.value), 0, 100),
+                              opacity: val,
                             }))
                           }
-                          className="w-full h-7 px-1.5 text-[11px] font-mono tabular-nums apple-input"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-white/45 mb-0.5">Nhòe (px)</label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={60}
-                          value={activeStyle.shadowBlur}
-                          onChange={(e) =>
-                            updateSegmentStyle(activeSegment.id, (st) => ({
-                              ...st,
-                              shadowBlur: clamp(Number(e.target.value), 0, 60),
-                            }))
-                          }
-                          className="w-full h-7 px-1.5 text-[11px] font-mono tabular-nums apple-input"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-white/45 mb-0.5">Lệch Y</label>
-                        <input
-                          type="number"
-                          min={-30}
-                          max={30}
-                          step={0.5}
-                          value={activeStyle.shadowOffsetY}
-                          onChange={(e) =>
-                            updateSegmentStyle(activeSegment.id, (st) => ({
-                              ...st,
-                              shadowOffsetY: clamp(Number(e.target.value), -30, 30),
-                            }))
-                          }
-                          className="w-full h-7 px-1.5 text-[11px] font-mono tabular-nums apple-input"
                         />
                       </div>
                     </div>
                   )}
                 </div>
+
+                <button
+                  id="apply-style-to-all-lyrics-btn"
+                  type="button"
+                  disabled={config.lyrics.length <= 1}
+                  onClick={handleApplyStyleToAll}
+                  title="Sao chép kiểu chữ, màu, Glow, Shadow, Viền và Hiệu ứng sang toàn bộ các đoạn lời khác (giữ nguyên nội dung và thời gian)"
+                  className={`w-full h-8 rounded-[10px] border text-[11.5px] font-medium flex items-center justify-center gap-1.5 transition-all disabled:opacity-40 disabled:pointer-events-none ${
+                    appliedAllFlash
+                      ? 'bg-[#30D158]/20 border-[#30D158]/50 text-[#30D158]'
+                      : 'bg-white/[0.045] hover:bg-white/[0.09] border-white/[0.08] text-white/85 hover:text-white'
+                  }`}
+                >
+                  {appliedAllFlash ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Đã áp dụng cho {config.lyrics.length} đoạn</span>
+                    </>
+                  ) : (
+                    <>
+                      <CopyCheck className="w-3.5 h-3.5 text-[#0A84FF]" />
+                      <span>Áp dụng kiểu cho tất cả</span>
+                    </>
+                  )}
+                </button>
               </div>
-            </DisclosureSection>
+            )}
 
-            {/* 4. COLLAPSIBLE SECTION: HIỆU ỨNG (ANIMATION IN & OUT) */}
-            <DisclosureSection
-              title="Hiệu ứng (In / Out)"
-              icon={<Sparkles className="w-3.5 h-3.5" />}
-              defaultOpen={false}
-            >
-              <SegmentedControl<'in' | 'out'>
-                fullWidth
-                size="xs"
-                value={animTab}
-                onChange={setAnimTab}
-                options={[
-                  { value: 'in', label: 'Vào (In)' },
-                  { value: 'out', label: 'Ra (Out)' },
-                ]}
-              />
+            {/* ==================== TAB 2: HIỆU ỨNG ==================== */}
+            {lyricTab === 'effects' &&
+              (() => {
+                const timing = resolveSegmentAnimTiming(activeSegment, activeStyle);
+                const maxPerWord = Math.max(0.05, timing.totalIn || 0.05);
+                const motionBlurOn = (activeStyle.animIn.motionBlur ?? 0) > 0;
 
-              {(() => {
-                const currentAnim: TextAnimationParams =
-                  animTab === 'in' ? activeStyle.animIn : activeStyle.animOut;
-                const patchAnim = (patch: Partial<TextAnimationParams>) => {
-                  updateSegmentStyle(activeSegment.id, (st) =>
-                    animTab === 'in'
-                      ? { ...st, animIn: { ...st.animIn, ...patch } }
-                      : { ...st, animOut: { ...st.animOut, ...patch } }
-                  );
+                const patchIn = (patch: Partial<TextAnimationParams>) => {
+                  updateSegmentStyle(activeSegment.id, (st) => ({
+                    ...st,
+                    animIn: { ...st.animIn, ...patch },
+                  }));
+                };
+
+                const patchOut = (patch: Partial<TextAnimationParams>) => {
+                  updateSegmentStyle(activeSegment.id, (st) => ({
+                    ...st,
+                    animOut: { ...st.animOut, ...patch },
+                  }));
                 };
 
                 return (
-                  <div className="space-y-2.5 pt-1">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] text-white/50 mb-1">Kiểu</label>
+                  <div className="space-y-2">
+                    {/* 1. Dual-Thumb Clip Timing Bar + Separate Per-Word In-Duration */}
+                    <div className="rounded-[12px] bg-[#16161A] border border-white/[0.07] p-3 space-y-3">
+                      <DualRangeSlider
+                        clipDuration={timing.clipDur}
+                        totalInDuration={timing.totalIn}
+                        totalOutDuration={timing.totalOut}
+                        defaultInDuration={Math.min(1.2, timing.clipDur * 0.45)}
+                        defaultOutDuration={Math.min(0.35, timing.clipDur * 0.25)}
+                        disabledIn={activeStyle.animIn.preset === 'none'}
+                        disabledOut={activeStyle.animOut.preset === 'none'}
+                        onChange={({ totalInDuration, totalOutDuration }) => {
+                          updateSegmentStyle(activeSegment.id, (st) => {
+                            const clampedPerWord =
+                              totalInDuration > 0
+                                ? Math.min(st.perWordInDuration, Math.max(0.05, totalInDuration))
+                                : st.perWordInDuration;
+                            return {
+                              ...st,
+                              totalInDuration,
+                              perWordInDuration: clampedPerWord,
+                              totalOutDuration,
+                              animIn: { ...st.animIn, duration: clampedPerWord },
+                              animOut: { ...st.animOut, duration: totalOutDuration },
+                            };
+                          });
+                        }}
+                      />
+
+                      {activeStyle.animIn.preset !== 'none' && (
+                        <div className="pt-2 border-t border-white/[0.06]">
+                          <AppleSlider
+                            label="Thời lượng vào từng từ"
+                            min={0.05}
+                            max={maxPerWord}
+                            step={0.01}
+                            defaultValue={Math.min(0.3, maxPerWord)}
+                            value={clamp(timing.perWord, 0.05, maxPerWord)}
+                            formatValue={(v) => `${v.toFixed(2)}s`}
+                            onChange={(val) =>
+                              updateSegmentStyle(activeSegment.id, (st) => {
+                                const pw = clamp(val, 0.05, Math.max(0.05, st.totalInDuration));
+                                return {
+                                  ...st,
+                                  perWordInDuration: pw,
+                                  animIn: { ...st.animIn, duration: pw },
+                                };
+                              })
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 2. Vào (In) Compact Effect Card */}
+                    <div className="rounded-[12px] bg-[#16161A] border border-white/[0.07] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span className="font-semibold text-white flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#0A84FF]" />
+                          Vào (In)
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
                         <select
-                          value={currentAnim.preset}
+                          aria-label="Hiệu ứng Vào"
+                          value={activeStyle.animIn.preset}
                           onChange={(e) => {
                             const preset = e.target.value as TextAnimationPreset;
-                            patchAnim({
-                              preset,
-                              ...(preset === 'pop' && currentAnim.startScale === 1
-                                ? {
-                                    startScale: animTab === 'in' ? 0.72 : 1,
-                                    endScale: animTab === 'in' ? 1 : 0.8,
-                                    easing: 'back-out',
-                                  }
-                                : {}),
-                            });
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              totalInDuration:
+                                preset !== 'none' && st.totalInDuration <= 0.01
+                                  ? Math.min(1.2, Math.max(0.2, timing.clipDur - timing.totalOut))
+                                  : st.totalInDuration,
+                              animIn: {
+                                ...st.animIn,
+                                preset,
+                                ...(preset === 'pop' && st.animIn.startScale === 1
+                                  ? { startScale: 0.72, endScale: 1, easing: 'back-out' }
+                                  : {}),
+                              },
+                            }));
                           }}
-                          className="w-full h-7 px-2 text-xs apple-input"
+                          className="w-full h-7 px-2 text-[11.5px] apple-input"
                         >
-                          {animTab === 'in' && (
-                            <option value="kinetic-word" className="bg-[#18181C]">
-                              Kinetic Word (Từng từ)
-                            </option>
-                          )}
+                          <option value="kinetic-word" className="bg-[#18181C]">
+                            Kinetic Word
+                          </option>
                           <option value="slide" className="bg-[#18181C]">
-                            Slide (Trượt mượt)
+                            Trượt
                           </option>
                           <option value="fade" className="bg-[#18181C]">
-                            Fade (Mờ dần)
+                            Mờ
                           </option>
                           <option value="pop" className="bg-[#18181C]">
-                            Pop (Phóng nảy)
+                            Pop
                           </option>
                           <option value="none" className="bg-[#18181C]">
-                            None (Tắt)
+                            Không
                           </option>
                         </select>
-                      </div>
 
-                      <div>
-                        <label className="block text-[11px] text-white/50 mb-1">Hướng</label>
                         <select
-                          value={currentAnim.direction}
-                          onChange={(e) =>
-                            patchAnim({ direction: e.target.value as EntryDirection })
+                          aria-label="Hướng Vào"
+                          disabled={
+                            activeStyle.animIn.preset === 'none' ||
+                            activeStyle.animIn.preset === 'fade' ||
+                            activeStyle.animIn.preset === 'pop'
                           }
-                          className="w-full h-7 px-2 text-xs apple-input"
+                          value={activeStyle.animIn.direction}
+                          onChange={(e) =>
+                            patchIn({ direction: e.target.value as EntryDirection })
+                          }
+                          className="w-full h-7 px-2 text-[11.5px] apple-input disabled:opacity-40"
                         >
                           <option value="left" className="bg-[#18181C]">
-                            Trái sang
+                            Từ trái
                           </option>
                           <option value="right" className="bg-[#18181C]">
-                            Phải sang
+                            Từ phải
                           </option>
                           <option value="top" className="bg-[#18181C]">
-                            Trên xuống
+                            Từ trên
                           </option>
                           <option value="bottom" className="bg-[#18181C]">
-                            Dưới lên
+                            Từ dưới
                           </option>
                           <option value="none" className="bg-[#18181C]">
-                            Đứng yên
+                            Tại chỗ
+                          </option>
+                        </select>
+                      </div>
+
+                      {activeStyle.animIn.preset !== 'none' && (
+                        <div className="pt-1 border-t border-white/[0.06] space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11.5px] text-white/75">
+                              Motion Blur ngang
+                            </span>
+                            <AppleSwitch
+                              checked={motionBlurOn}
+                              onChange={(on) =>
+                                patchIn({
+                                  motionBlur: on
+                                    ? Math.max(45, activeStyle.animIn.motionBlur || 0)
+                                    : 0,
+                                })
+                              }
+                            />
+                          </div>
+
+                          {motionBlurOn && (
+                            <AppleSlider
+                              label="Độ nhòe chuyển động"
+                              min={5}
+                              max={100}
+                              step={1}
+                              defaultValue={45}
+                              value={activeStyle.animIn.motionBlur ?? 45}
+                              formatValue={(v) => `${Math.round(v)}%`}
+                              onChange={(val) => patchIn({ motionBlur: val })}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 3. Lặp (Loop) Compact Effect Card */}
+                    <div className="rounded-[12px] bg-[#16161A] border border-white/[0.07] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] font-semibold text-white flex items-center gap-1.5 shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#30D158]" />
+                          Lặp (Loop)
+                        </span>
+
+                        <select
+                          aria-label="Hiệu ứng Lặp"
+                          value={activeStyle.loopPreset}
+                          onChange={(e) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              loopPreset: e.target.value as TextLoopPreset,
+                            }))
+                          }
+                          className="w-[148px] h-7 px-2 text-[11.5px] apple-input"
+                        >
+                          <option value="none" className="bg-[#18181C]">
+                            Không
+                          </option>
+                          <option value="float" className="bg-[#18181C]">
+                            Trôi nhẹ
+                          </option>
+                          <option value="wobble" className="bg-[#18181C]">
+                            Rung nhẹ
+                          </option>
+                          <option value="pulse" className="bg-[#18181C]">
+                            Nhịp đập
+                          </option>
+                        </select>
+                      </div>
+
+                      {activeStyle.loopPreset !== 'none' && (
+                        <AppleSlider
+                          label="Biên độ lặp"
+                          accentColor="green"
+                          min={5}
+                          max={100}
+                          step={1}
+                          defaultValue={40}
+                          value={activeStyle.loopIntensity}
+                          formatValue={(v) => `${Math.round(v)}%`}
+                          onChange={(val) =>
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              loopIntensity: val,
+                            }))
+                          }
+                        />
+                      )}
+                    </div>
+
+                    {/* 4. Ra (Out) Compact Effect Card */}
+                    <div className="rounded-[12px] bg-[#16161A] border border-white/[0.07] p-2.5 space-y-2">
+                      <span className="text-[11.5px] font-semibold text-white flex items-center gap-1.5">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#BF5AF2]" />
+                        Ra (Out)
+                      </span>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <select
+                          aria-label="Hiệu ứng Ra"
+                          value={
+                            activeStyle.animOut.preset === 'pop'
+                              ? 'shrink'
+                              : activeStyle.animOut.preset
+                          }
+                          onChange={(e) => {
+                            const preset = e.target.value as TextAnimationPreset;
+                            updateSegmentStyle(activeSegment.id, (st) => ({
+                              ...st,
+                              totalOutDuration:
+                                preset !== 'none' && st.totalOutDuration <= 0.01
+                                  ? Math.min(0.35, Math.max(0.1, timing.clipDur - timing.totalIn))
+                                  : st.totalOutDuration,
+                              animOut: {
+                                ...st.animOut,
+                                preset,
+                              },
+                            }));
+                          }}
+                          className="w-full h-7 px-2 text-[11.5px] apple-input"
+                        >
+                          <option value="fade" className="bg-[#18181C]">
+                            Mờ
+                          </option>
+                          <option value="slide" className="bg-[#18181C]">
+                            Trượt
+                          </option>
+                          <option value="shrink" className="bg-[#18181C]">
+                            Thu nhỏ
+                          </option>
+                          <option value="none" className="bg-[#18181C]">
+                            Không
+                          </option>
+                        </select>
+
+                        <select
+                          aria-label="Hướng Ra"
+                          disabled={activeStyle.animOut.preset !== 'slide'}
+                          value={activeStyle.animOut.direction}
+                          onChange={(e) =>
+                            patchOut({ direction: e.target.value as EntryDirection })
+                          }
+                          className="w-full h-7 px-2 text-[11.5px] apple-input disabled:opacity-40"
+                        >
+                          <option value="none" className="bg-[#18181C]">
+                            Tại chỗ
+                          </option>
+                          <option value="left" className="bg-[#18181C]">
+                            Sang trái
+                          </option>
+                          <option value="right" className="bg-[#18181C]">
+                            Sang phải
+                          </option>
+                          <option value="top" className="bg-[#18181C]">
+                            Lên trên
+                          </option>
+                          <option value="bottom" className="bg-[#18181C]">
+                            Xuống dưới
                           </option>
                         </select>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <label className="block text-[10.5px] text-white/50 mb-1">
-                          Thời lượng (s)
-                        </label>
-                        <input
-                          type="number"
-                          step={0.05}
-                          min={0.05}
-                          max={3}
-                          value={currentAnim.duration}
-                          onChange={(e) =>
-                            patchAnim({ duration: clamp(Number(e.target.value), 0.05, 3) })
-                          }
-                          className="w-full h-7 px-1.5 text-xs font-mono tabular-nums apple-input"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10.5px] text-white/50 mb-1">
-                          Khoảng (px)
-                        </label>
-                        <input
-                          type="number"
-                          step={2}
-                          min={0}
-                          max={200}
-                          value={currentAnim.distance}
-                          onChange={(e) =>
-                            patchAnim({ distance: clamp(Number(e.target.value), 0, 200) })
-                          }
-                          className="w-full h-7 px-1.5 text-xs font-mono tabular-nums apple-input"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10.5px] text-white/50 mb-1">
-                          Trễ từ (ms)
-                        </label>
-                        <input
-                          type="number"
-                          step={10}
-                          min={0}
-                          max={1000}
-                          value={currentAnim.wordStaggerMs}
-                          onChange={(e) =>
-                            patchAnim({
-                              wordStaggerMs: clamp(Number(e.target.value), 0, 1000),
-                            })
-                          }
-                          title="0 = tự động chia đều theo thời lượng dòng hoặc Tap-Sync"
-                          className="w-full h-7 px-1.5 text-xs font-mono tabular-nums apple-input"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10.5px] text-white/50 mb-1">Scale đầu</label>
-                        <input
-                          type="number"
-                          step={0.05}
-                          min={0.2}
-                          max={2.5}
-                          value={currentAnim.startScale}
-                          onChange={(e) =>
-                            patchAnim({ startScale: clamp(Number(e.target.value), 0.2, 2.5) })
-                          }
-                          className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10.5px] text-white/50 mb-1">Scale cuối</label>
-                        <input
-                          type="number"
-                          step={0.05}
-                          min={0.2}
-                          max={2.5}
-                          value={currentAnim.endScale}
-                          onChange={(e) =>
-                            patchAnim({ endScale: clamp(Number(e.target.value), 0.2, 2.5) })
-                          }
-                          className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-[10.5px] text-white/50 mb-1">
-                        Đường cong Easing
-                      </label>
-                      <select
-                        value={currentAnim.easing}
-                        onChange={(e) =>
-                          patchAnim({ easing: e.target.value as EasingPreset })
-                        }
-                        className="w-full h-7 px-2 text-xs apple-input"
+                    {/* 5. Collapsed Tham số nâng cao ▸ */}
+                    <div className="rounded-[10px] bg-[#16161A] border border-white/[0.07] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setAdvAnimOpen((v) => !v)}
+                        className="w-full h-[34px] px-2.5 flex items-center justify-between text-[12px] font-medium text-white/80 hover:text-white transition-colors"
                       >
-                        <option value="expo-out" className="bg-[#18181C]">
-                          Expo Out (Mượt)
-                        </option>
-                        <option value="cubic-out" className="bg-[#18181C]">
-                          Cubic Out
-                        </option>
-                        <option value="back-out" className="bg-[#18181C]">
-                          Back Out (Nảy)
-                        </option>
-                        <option value="smooth" className="bg-[#18181C]">
-                          Smooth S-Curve
-                        </option>
-                        <option value="linear" className="bg-[#18181C]">
-                          Linear (Đều)
-                        </option>
-                      </select>
-                    </div>
+                        <span className="flex items-center gap-1.5">
+                          <ChevronRight
+                            className={`w-3.5 h-3.5 text-white/40 transition-transform duration-150 ${
+                              advAnimOpen ? 'rotate-90 text-white/80' : ''
+                            }`}
+                          />
+                          <span>Tham số nâng cao</span>
+                        </span>
+                        <span className="text-[10.5px] font-mono tabular-nums text-white/40">
+                          {activeStyle.animIn.distance}px · {activeStyle.animIn.easing}
+                        </span>
+                      </button>
 
-                    <AppleSlider
-                      label="Độ cong Easing"
-                      min={0}
-                      max={100}
-                      step={5}
-                      defaultValue={70}
-                      value={currentAnim.easingIntensity}
-                      formatValue={(v) => `${Math.round(v)}%`}
-                      onChange={(val) => patchAnim({ easingIntensity: val })}
-                    />
+                      {advAnimOpen && (
+                        <div className="px-2.5 pb-2.5 pt-2 border-t border-white/[0.06] space-y-2.5">
+                          <AppleSlider
+                            label="Khoảng dịch (px)"
+                            min={0}
+                            max={180}
+                            step={2}
+                            defaultValue={24}
+                            value={activeStyle.animIn.distance}
+                            formatValue={(v) => `${Math.round(v)}px`}
+                            onChange={(val) => patchIn({ distance: val })}
+                          />
+
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <AppleSlider
+                              label="Scale đầu"
+                              min={0.3}
+                              max={2}
+                              step={0.05}
+                              defaultValue={1}
+                              value={activeStyle.animIn.startScale}
+                              formatValue={(v) => `${v.toFixed(2)}×`}
+                              onChange={(val) => patchIn({ startScale: val })}
+                            />
+                            <AppleSlider
+                              label="Scale cuối"
+                              min={0.3}
+                              max={2}
+                              step={0.05}
+                              defaultValue={1}
+                              value={activeStyle.animIn.endScale}
+                              formatValue={(v) => `${v.toFixed(2)}×`}
+                              onChange={(val) => patchIn({ endScale: val })}
+                            />
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-white/55">Đường cong Easing</span>
+                            <select
+                              value={activeStyle.animIn.easing}
+                              onChange={(e) =>
+                                patchIn({ easing: e.target.value as EasingPreset })
+                              }
+                              className="w-[148px] h-7 px-2 text-[11.5px] apple-input"
+                            >
+                              <option value="expo-out" className="bg-[#18181C]">
+                                Expo Out
+                              </option>
+                              <option value="cubic-out" className="bg-[#18181C]">
+                                Cubic Out
+                              </option>
+                              <option value="back-out" className="bg-[#18181C]">
+                                Back Out (Nảy)
+                              </option>
+                              <option value="smooth" className="bg-[#18181C]">
+                                Smooth S-Curve
+                              </option>
+                              <option value="linear" className="bg-[#18181C]">
+                                Linear
+                              </option>
+                            </select>
+                          </div>
+
+                          <AppleSlider
+                            label="Độ cong Easing"
+                            min={0}
+                            max={100}
+                            step={5}
+                            defaultValue={85}
+                            value={activeStyle.animIn.easingIntensity}
+                            formatValue={(v) => `${Math.round(v)}%`}
+                            onChange={(val) => patchIn({ easingIntensity: val })}
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 );
               })()}
-            </DisclosureSection>
 
-            {/* 5. COLLAPSIBLE SECTION: NHỊP TỪNG TỪ / TAP-SYNC */}
-            <DisclosureSection
-              title="Nhịp từng từ & Tap-Sync"
-              icon={<Mic2 className="w-3.5 h-3.5" />}
-              defaultOpen={false}
-              rightSlot={
-                <button
-                  type="button"
-                  onClick={onOpenTapSync}
-                  className="h-6 px-2 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white text-[10.5px] font-semibold transition-colors"
-                >
-                  Tap-Sync
-                </button>
-              }
-            >
-              <div className="space-y-2.5">
-                {activeSegment.lines.map((line, lineIdx) => {
-                  const hasTappedTimestamps = line.words.some((w) => w.startTime !== null);
+            {/* ==================== TAB 3: NHỊP ==================== */}
+            {lyricTab === 'rhythm' &&
+              (() => {
+                const flatWords: Array<{
+                  lineId: string;
+                  lineIdx: number;
+                  wordIdx: number;
+                  text: string;
+                  explicitStart: number | null;
+                }> = [];
 
-                  return (
-                    <div
-                      key={`${line.id}-timing`}
-                      className="rounded-lg bg-white/[0.035] border border-white/[0.06] p-2.5 space-y-2"
-                    >
+                activeSegment.lines.forEach((ln, lIdx) => {
+                  ln.words.forEach((w, wIdx) => {
+                    flatWords.push({
+                      lineId: ln.id,
+                      lineIdx: lIdx,
+                      wordIdx: wIdx,
+                      text: w.text,
+                      explicitStart: w.startTime,
+                    });
+                  });
+                });
+
+                const hasManualTapSync = flatWords.some((w) => w.explicitStart !== null);
+                const resolved = resolveSegmentWordStartTimes(
+                  activeSegment,
+                  activeStyle,
+                  flatWords.map((w) => ({
+                    lineIndex: w.lineIdx,
+                    explicitStart: w.explicitStart,
+                  }))
+                );
+
+                return (
+                  <div className="space-y-2">
+                    <div className="rounded-[12px] bg-[#16161A] border border-white/[0.07] p-3 space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-[11.5px] font-medium text-white/90">
-                          Dòng {lineIdx + 1}
+                        <span className="text-[12px] font-semibold text-white">
+                          Đồng bộ nhịp từng từ
                         </span>
                         <span
-                          className={`text-[10px] px-1.5 py-[0.5px] rounded-full ${
-                            hasTappedTimestamps
+                          className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium ${
+                            hasManualTapSync
                               ? 'bg-[#30D158]/15 text-[#30D158]'
-                              : 'bg-white/[0.06] text-white/50'
+                              : 'bg-[#0A84FF]/15 text-[#4DA3FF]'
                           }`}
                         >
-                          {hasTappedTimestamps ? 'Tap-Sync' : 'Chia đều'}
+                          {hasManualTapSync ? 'Đã gõ Tap-Sync' : 'Chia đều tự động'}
                         </span>
                       </div>
 
-                      {hasTappedTimestamps ? (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10.5px] text-white/45">Mốc từng từ (s):</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateLine(activeSegment.id, line.id, (ln) => ({
-                                  ...ln,
-                                  words: ln.words.map((w) => ({ ...w, startTime: null })),
-                                }))
-                              }
-                              className="text-[10.5px] text-[#0A84FF] hover:underline flex items-center gap-0.5"
-                            >
-                              <RotateCcw className="w-2.5 h-2.5" />
-                              <span>Chia đều</span>
-                            </button>
-                          </div>
-                          <div className="grid grid-cols-3 gap-1">
-                            {line.words.map((w, wIdx) => (
+                      <p className="text-[11px] text-white/55 leading-relaxed">
+                        {hasManualTapSync
+                          ? 'Đang dùng mốc thời gian gõ tay từng từ. Nhấn Chia đều nếu muốn quay về công thức Tổng thời lượng Vào ở tab Hiệu ứng.'
+                          : `Đang tự trải đều ${flatWords.length} từ trong ${resolved.timing.totalIn.toFixed(
+                              2
+                            )}s (mỗi từ ${resolved.effWordDur.toFixed(2)}s).`}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          id="rhythm-open-tapsync-btn"
+                          type="button"
+                          onClick={onOpenTapSync}
+                          className="h-9 rounded-lg bg-[#0A84FF] hover:bg-[#2994FF] text-white text-[12px] font-semibold flex items-center justify-center gap-1.5 shadow-apple-sm transition-colors"
+                        >
+                          <Mic2 className="w-3.5 h-3.5" />
+                          <span>Mở Tap-Sync</span>
+                        </button>
+
+                        <button
+                          id="rhythm-distribute-evenly-btn"
+                          type="button"
+                          onClick={() =>
+                            updateSegment(activeSegment.id, (seg) => ({
+                              ...seg,
+                              lines: seg.lines.map((ln) => ({
+                                ...ln,
+                                words: ln.words.map((w) => ({ ...w, startTime: null })),
+                              })),
+                            }))
+                          }
+                          className="h-9 rounded-lg bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.08] text-[12px] font-medium text-white/90 flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 text-[#0A84FF]" />
+                          <span>Chia đều</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Collapsed Per-Word Timestamp Grid */}
+                    <div className="rounded-[10px] bg-[#16161A] border border-white/[0.07] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setWordGridOpen((v) => !v)}
+                        className="w-full h-[34px] px-2.5 flex items-center justify-between text-[12px] font-medium text-white/80 hover:text-white transition-colors"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <ChevronRight
+                            className={`w-3.5 h-3.5 text-white/40 transition-transform duration-150 ${
+                              wordGridOpen ? 'rotate-90 text-white/80' : ''
+                            }`}
+                          />
+                          <span>Mốc thời gian từng từ (s)</span>
+                        </span>
+                        <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+                          {flatWords.length} từ
+                        </span>
+                      </button>
+
+                      {wordGridOpen && (
+                        <div className="p-2.5 border-t border-white/[0.06] grid grid-cols-3 gap-1.5">
+                          {flatWords.map((fw, idx) => {
+                            const shownVal = Number(
+                              (fw.explicitStart ?? resolved.starts[idx] ?? activeSegment.startTime).toFixed(
+                                2
+                              )
+                            );
+                            return (
                               <div
-                                key={`${line.id}-w-${wIdx}`}
-                                className="rounded-md bg-black/35 border border-white/[0.07] px-1.5 py-1"
+                                key={`${fw.lineId}-${fw.wordIdx}`}
+                                className="rounded-lg bg-black/35 border border-white/[0.07] px-2 py-1"
                               >
-                                <div className="text-[9.5px] text-white/70 truncate font-medium">
-                                  {w.text}
+                                <div className="text-[10px] text-white/65 truncate font-medium">
+                                  {fw.text}
                                 </div>
                                 <input
                                   type="number"
                                   step={0.05}
                                   min={0}
-                                  value={w.startTime ?? line.manualStartTime}
+                                  value={shownVal}
                                   onChange={(e) => {
-                                    const val = Number(e.target.value);
-                                    updateLine(activeSegment.id, line.id, (ln) => ({
-                                      ...ln,
-                                      words: ln.words.map((item, idx) =>
-                                        idx === wIdx ? { ...item, startTime: val } : item
+                                    const val = Math.max(0, Number(e.target.value));
+                                    updateSegment(activeSegment.id, (seg) => ({
+                                      ...seg,
+                                      lines: seg.lines.map((ln) =>
+                                        ln.id === fw.lineId
+                                          ? {
+                                              ...ln,
+                                              words: ln.words.map((item, wI) =>
+                                                wI === fw.wordIdx
+                                                  ? { ...item, startTime: val }
+                                                  : item
+                                              ),
+                                            }
+                                          : ln
                                       ),
                                     }));
                                   }}
-                                  className="w-full bg-transparent text-[11px] font-mono tabular-nums text-[#0A84FF] focus:outline-none"
+                                  className={`w-full bg-transparent text-[11px] font-mono tabular-nums focus:outline-none ${
+                                    fw.explicitStart !== null
+                                      ? 'text-[#30D158]'
+                                      : 'text-[#4DA3FF]'
+                                  }`}
                                 />
                               </div>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="block text-[10px] text-white/45 mb-0.5">
-                              Bắt đầu (s)
-                            </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              min={0}
-                              value={line.manualStartTime}
-                              onChange={(e) =>
-                                updateLine(activeSegment.id, line.id, (ln) => ({
-                                  ...ln,
-                                  manualStartTime: Math.max(0, Number(e.target.value)),
-                                }))
-                              }
-                              className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] text-white/45 mb-0.5">
-                              Trải từ (s)
-                            </label>
-                            <input
-                              type="number"
-                              step={0.05}
-                              min={0.1}
-                              max={12}
-                              value={line.manualDuration}
-                              onChange={(e) =>
-                                updateLine(activeSegment.id, line.id, (ln) => ({
-                                  ...ln,
-                                  manualDuration: Math.max(0.1, Number(e.target.value)),
-                                }))
-                              }
-                              className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                            />
-                          </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
-                  );
-                })}
-              </div>
-            </DisclosureSection>
+                  </div>
+                );
+              })()}
           </>
         )}
       </div>
