@@ -335,9 +335,9 @@ export function drawFullVerticalSourceFrame(
   ctx.roundRect(width * 0.34, height * 0.055, width * 0.32, width * 0.32, 14 * scale);
   ctx.fill();
 
-  // Middle playlist rows centered where default crop sits
-  const cropYStart = height * 0.27;
-  const cropH = height * 0.48;
+  // Middle playlist rows centered where default 65:48 crop sits (568..1352 on 1920px height)
+  const cropYStart = height * (568 / 1920);
+  const cropH = height * (784 / 1920);
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, cropYStart, width, cropH);
@@ -353,6 +353,165 @@ export function drawFullVerticalSourceFrame(
   ctx.fill();
   ctx.fillStyle = '#1DB954';
   ctx.fillRect(48 * scale, height * 0.84 + 92 * scale, (width - 96 * scale) * 0.45, 5 * scale);
+  ctx.restore();
+}
+
+export interface CropPanZoomViewportRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+let offscreenCropDemo: HTMLCanvasElement | null = null;
+
+/**
+ * Renders the Fixed-Frame Pan & Zoom Crop Stage:
+ * - Strips the rightmost 1.58% scrollbar from source media
+ * - Draws a subtle dimmed spatial ghost (alpha 0.14) of overflow areas outside the fixed frame
+ * - Clips strictly to the large fixed viewport and renders the exact activeCrop at 100% clarity,
+ *   using resolveBrowserCrop for 100% mathematical parity with CenterPlayer and 4K FFmpeg.
+ */
+export function drawCropPanZoomStage(
+  ctx: CanvasRenderingContext2D,
+  stageWidth: number,
+  stageHeight: number,
+  viewport: CropPanZoomViewportRect,
+  activeCrop: CropRect,
+  rawSourceW: number,
+  sourceH: number,
+  timeSec: number,
+  config: ProjectConfig,
+  media: PreviewMediaSources,
+  which: 'video01' | 'video02',
+  offsetXPx = 0,
+  offsetYPx = 0
+): void {
+  ctx.fillStyle = '#060608';
+  ctx.fillRect(0, 0, stageWidth, stageHeight);
+
+  if (viewport.width <= 4 || viewport.height <= 4) return;
+
+  const usableSourceW = getUsableSourceWidth(rawSourceW || 1080);
+  const safeSourceH = Math.max(16, sourceH || 1920);
+  const safeCropW = Math.max(16, activeCrop.width);
+  const safeCropH = Math.max(16, activeCrop.height);
+
+  const scaleX = viewport.width / safeCropW;
+  const scaleY = viewport.height / safeCropH;
+  const imgX = viewport.x - activeCrop.x * scaleX + offsetXPx;
+  const imgY = viewport.y - activeCrop.y * scaleY + offsetYPx;
+  const imgW = usableSourceW * scaleX;
+  const imgH = safeSourceH * scaleY;
+
+  const realVideoEl =
+    which === 'video01'
+      ? media.hasVideo01 && media.video01El && media.video01El.readyState >= 2
+        ? media.video01El
+        : null
+      : media.hasVideo02 && media.video02El && media.video02El.readyState >= 2
+        ? media.video02El
+        : media.hasVideo01 && media.video01El && media.video01El.readyState >= 2
+          ? media.video01El
+          : null;
+
+  if (realVideoEl) {
+    const vw = realVideoEl.videoWidth || rawSourceW || 1080;
+    const vh = realVideoEl.videoHeight || safeSourceH;
+    const usableActualW = getUsableSourceWidth(vw);
+
+    // 1. Faint dimmed ghost of overflow context outside the fixed viewport frame
+    ctx.save();
+    ctx.globalAlpha = 0.14;
+    ctx.drawImage(realVideoEl, 0, 0, usableActualW, vh, imgX, imgY, imgW, imgH);
+    ctx.restore();
+
+    // 2. Unobstructed 100% clarity inside the fixed viewport using exact resolveBrowserCrop
+    const { sx, sy, sw, sh } = resolveBrowserCrop(
+      activeCrop,
+      rawSourceW,
+      safeSourceH,
+      vw,
+      vh
+    );
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(viewport.x, viewport.y, viewport.width, viewport.height);
+    ctx.clip();
+    ctx.fillStyle = '#09090B';
+    ctx.fillRect(viewport.x, viewport.y, viewport.width, viewport.height);
+    ctx.drawImage(
+      realVideoEl,
+      sx,
+      sy,
+      sw,
+      sh,
+      viewport.x + offsetXPx,
+      viewport.y + offsetYPx,
+      viewport.width,
+      viewport.height
+    );
+    ctx.restore();
+    return;
+  }
+
+  // Synthetic Demo fallback (supports identical Pan & Zoom + subtle overflow ghost)
+  if (typeof document === 'undefined') return;
+  const demoW = 531;
+  const demoH = 960;
+  if (!offscreenCropDemo) {
+    offscreenCropDemo = document.createElement('canvas');
+  }
+  if (offscreenCropDemo.width !== demoW || offscreenCropDemo.height !== demoH) {
+    offscreenCropDemo.width = demoW;
+    offscreenCropDemo.height = demoH;
+  }
+  const demoCtx = offscreenCropDemo.getContext('2d');
+  if (!demoCtx) return;
+
+  const effectiveTime =
+    which === 'video02'
+      ? computeVideo02SourceTime(timeSec, config.video02, config.activeBar)
+      : timeSec;
+  drawFullVerticalSourceFrame(
+    demoCtx,
+    demoW,
+    demoH,
+    effectiveTime,
+    config,
+    media,
+    which
+  );
+
+  ctx.save();
+  ctx.globalAlpha = 0.14;
+  ctx.drawImage(offscreenCropDemo, 0, 0, demoW, demoH, imgX, imgY, imgW, imgH);
+  ctx.restore();
+
+  const rx = demoW / usableSourceW;
+  const ry = demoH / safeSourceH;
+  const sx = clamp(activeCrop.x * rx, 0, Math.max(0, demoW - 4));
+  const sy = clamp(activeCrop.y * ry, 0, Math.max(0, demoH - 4));
+  const sw = clamp(activeCrop.width * rx, 4, demoW - sx);
+  const sh = clamp(activeCrop.height * ry, 4, demoH - sy);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(viewport.x, viewport.y, viewport.width, viewport.height);
+  ctx.clip();
+  ctx.fillStyle = '#09090B';
+  ctx.fillRect(viewport.x, viewport.y, viewport.width, viewport.height);
+  ctx.drawImage(
+    offscreenCropDemo,
+    sx,
+    sy,
+    sw,
+    sh,
+    viewport.x + offsetXPx,
+    viewport.y + offsetYPx,
+    viewport.width,
+    viewport.height
+  );
   ctx.restore();
 }
 
