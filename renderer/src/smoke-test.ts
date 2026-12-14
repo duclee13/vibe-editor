@@ -3,11 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createCanvas } from '@napi-rs/canvas';
 import {
+  BLUR_RAMP_DELAY_OFFSET,
   DEFAULT_BLUR_RAMP_DURATION,
   DEFAULT_COLOR_GRADE,
   DEFAULT_END_FADE_OUT,
   DEFAULT_MUSIC_BAR_SHADOW,
+  DEFAULT_STAR_ROTATION_SPEED,
   ProjectConfig,
+  VIDEO02_CROSSFADE_DURATION,
   computeCenteredCropForRatio,
   createDefaultLyricLine,
   createDefaultLyricStyle,
@@ -89,11 +92,20 @@ async function runSmokeTest(): Promise<void> {
     throw new Error(`Unexpected FFmpeg eq clause: ${eqClauseCheck}`);
   }
   if (
+    DEFAULT_BLUR_RAMP_DURATION !== 0.3 ||
+    DEFAULT_STAR_ROTATION_SPEED !== -36 ||
+    VIDEO02_CROSSFADE_DURATION !== 0.25 ||
+    BLUR_RAMP_DELAY_OFFSET !== 0.12
+  ) {
+    throw new Error('Unexpected beat-drop timing/rotation constants in shared/schema.ts');
+  }
+  if (
     defaultProjCheck.blurRampDuration !== DEFAULT_BLUR_RAMP_DURATION ||
-    defaultProjCheck.activeBar.blurRampDuration !== DEFAULT_BLUR_RAMP_DURATION
+    defaultProjCheck.activeBar.blurRampDuration !== DEFAULT_BLUR_RAMP_DURATION ||
+    defaultProjCheck.header.starRotationSpeed !== DEFAULT_STAR_ROTATION_SPEED
   ) {
     throw new Error(
-      `Expected default blurRampDuration ${DEFAULT_BLUR_RAMP_DURATION}, got ${defaultProjCheck.blurRampDuration}`
+      `Expected default blurRamp=0.3 & starSpeed=-36, got ramp=${defaultProjCheck.blurRampDuration}, star=${defaultProjCheck.header.starRotationSpeed}`
     );
   }
   if (
@@ -244,8 +256,8 @@ async function runSmokeTest(): Promise<void> {
       aspectRatio: (145 / 108) * 5,
       yNormalized: 0.2,
       activateAt: 0.85,
-      blurTransitionDuration: 1.0,
-      blurRampDuration: 1.0,
+      blurTransitionDuration: 0.3,
+      blurRampDuration: 0.3,
       blurStrength: 26,
       dimOpacity: 0.28,
       video2OffsetX: 0,
@@ -253,7 +265,7 @@ async function runSmokeTest(): Promise<void> {
       video2StartTime: 0,
       alignmentConfirmed: true,
     },
-    blurRampDuration: 1.0,
+    blurRampDuration: 0.3,
     header: {
       enabled: true,
       songTitle: 'THÀNH ĐÔ',
@@ -261,7 +273,7 @@ async function runSmokeTest(): Promise<void> {
       artistName: 'GURBANE',
       flankingDashes: true,
       showStar: true,
-      starRotationSpeed: 40,
+      starRotationSpeed: -36,
       yNormalized: null,
     },
     atmosphere: {
@@ -542,32 +554,47 @@ async function runSmokeTest(): Promise<void> {
     );
   }
 
-  // Verify 1.0s ease-out blur ramp, master end black fade envelope, and 3-line vs 2-line Editorial Header + Ghost Fade-In
+  // Verify 0.25s Video 02 dissolve, snappy 0.30s delayed blur ramp, master fadeOut, and 4-Object Staggered Header Choreography
   {
-    const envPre = computeTimelineEnvelope(0.5, testConfig);
-    const envMidRamp = computeTimelineEnvelope(0.85 + 0.5, testConfig);
-    const envFullRamp = computeTimelineEnvelope(0.85 + 1.05, testConfig);
+    const t0 = testConfig.activeBar.activateAt; // 0.85s
+    const envBeforeT0 = computeTimelineEnvelope(t0 - 0.05, testConfig);
+    const envMidV2PreBlur = computeTimelineEnvelope(t0 + 0.1, testConfig); // inside [T0, T0+0.12] pre-blur dissolve!
+    const envEndV2 = computeTimelineEnvelope(t0 + 0.25, testConfig);
+    const envMidBlurRamp = computeTimelineEnvelope(t0 + 0.12 + 0.15, testConfig); // midpoint of 0.30s blur ramp
+    const envFullBlurRamp = computeTimelineEnvelope(t0 + 0.43, testConfig); // >= T0 + 0.42s
     const envMidFadeOut = computeTimelineEnvelope(3.5, testConfig);
     const envEnd = computeTimelineEnvelope(4.0, testConfig);
 
     if (
-      envPre.activeLayerAlpha !== 0 ||
-      !(envMidRamp.activeLayerAlpha > 0.6 && envMidRamp.activeLayerAlpha < 0.85) ||
-      Math.abs(envFullRamp.activeLayerAlpha - 1) > 1e-4
+      envBeforeT0.video02Alpha !== 0 ||
+      Math.abs(envMidV2PreBlur.video02Alpha - 0.4) > 0.02 ||
+      Math.abs(envEndV2.video02Alpha - 1) > 1e-4
     ) {
       throw new Error(
-        `1s ease-out blur ramp envelope mismatch: pre=${envPre.activeLayerAlpha}, mid=${envMidRamp.activeLayerAlpha}, full=${envFullRamp.activeLayerAlpha}`
+        `Video 02 0.25s fade-in mismatch: pre=${envBeforeT0.video02Alpha}, t+0.10=${envMidV2PreBlur.video02Alpha}, t+0.25=${envEndV2.video02Alpha}`
       );
     }
-    if (!(envMidFadeOut.blackFadeAlpha > 0.4 && envMidFadeOut.blackFadeAlpha < 0.6) || Math.abs(envEnd.blackFadeAlpha - 1) > 1e-4) {
+    if (
+      envMidV2PreBlur.activeLayerAlpha !== 0 ||
+      !(envMidBlurRamp.activeLayerAlpha > 0.7 && envMidBlurRamp.activeLayerAlpha < 0.8) ||
+      Math.abs(envFullBlurRamp.activeLayerAlpha - 1) > 1e-4
+    ) {
+      throw new Error(
+        `0.30s delayed ease-out blur ramp mismatch: t+0.10=${envMidV2PreBlur.activeLayerAlpha}, t+0.27=${envMidBlurRamp.activeLayerAlpha}, t+0.43=${envFullBlurRamp.activeLayerAlpha}`
+      );
+    }
+    if (
+      !(envMidFadeOut.blackFadeAlpha > 0.4 && envMidFadeOut.blackFadeAlpha < 0.6) ||
+      Math.abs(envEnd.blackFadeAlpha - 1) > 1e-4
+    ) {
       throw new Error(
         `Master end fadeOut envelope mismatch: mid=${envMidFadeOut.blackFadeAlpha}, end=${envEnd.blackFadeAlpha}`
       );
     }
 
-    // Skia 3-line (`[ duyviet x hanhan remix ]`) vs 2-line (`subtitle: ''`) Editorial Header check
-    const hw = 640;
-    const hh = 480;
+    // Skia 4-Object Staggered Header Choreography checks (`Title -> [subtitle] -> ★ -> - CREDIT -`)
+    const hw = 720;
+    const hh = 540;
     const baseHeaderCfg: ProjectConfig = {
       ...testConfig,
       atmosphere: { ...testConfig.atmosphere, lightSlashEnabled: false },
@@ -576,46 +603,142 @@ async function runSmokeTest(): Promise<void> {
       lyrics: [],
     };
 
-    const measureMaxLitY = (cfg: ProjectConfig, t: number): { litCount: number; maxY: number } => {
+    const inspectFrame = (
+      cfg: ProjectConfig,
+      t: number,
+      alphaThreshold = 18
+    ): {
+      litCount: number;
+      minX: number;
+      maxX: number;
+      maxY: number;
+      maxAlpha: number;
+      data: Uint8ClampedArray;
+    } => {
       const c = createCanvas(hw, hh);
       renderOverlayFrame(c.getContext('2d') as unknown as OverlayCanvasContext, hw, hh, t, cfg);
       const d = c.getContext('2d').getImageData(0, 0, hw, hh).data;
       let litCount = 0;
+      let minX = hw;
+      let maxX = 0;
       let maxY = 0;
+      let maxAlpha = 0;
       for (let y = 0; y < hh; y++) {
         for (let x = 0; x < hw; x++) {
-          if (d[(y * hw + x) * 4 + 3] > 24) {
+          const a = d[(y * hw + x) * 4 + 3];
+          if (a > maxAlpha) maxAlpha = a;
+          if (a > alphaThreshold) {
             litCount++;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
             if (y > maxY) maxY = y;
           }
         }
       }
-      return { litCount, maxY };
+      return { litCount, minX, maxX, maxY, maxAlpha, data: d };
     };
 
-    const ghostPre = measureMaxLitY(baseHeaderCfg, 0.8);
-    const ghostEarly = measureMaxLitY(baseHeaderCfg, 0.85 + 0.08);
-    const settled3Line = measureMaxLitY(baseHeaderCfg, 2.2);
-    const settled2Line = measureMaxLitY(
+    // 1) Before Title start (T0 + 0.12s < T0 + 0.17s): zero header pixels
+    const preTitle = inspectFrame(baseHeaderCfg, t0 + 0.12);
+    if (preTitle.litCount !== 0) {
+      throw new Error(`Expected 0 header pixels before T0+0.17s, got ${preTitle.litCount}`);
+    }
+
+    // 2) Object 1 Title Tracking-In Collapse (wide ~3.2x -> normal 1.0x over [T0+0.17s, T0+0.50s])
+    const titleOnlyCfg: ProjectConfig = {
+      ...baseHeaderCfg,
+      header: { ...baseHeaderCfg.header, subtitle: '', artistName: '', showStar: false },
+    };
+    const titleEarly = inspectFrame(titleOnlyCfg, t0 + 0.19, 10);
+    const titleSettled = inspectFrame(titleOnlyCfg, t0 + 0.52, 10);
+    const earlySpanX = titleEarly.maxX - titleEarly.minX;
+    const settledSpanX = titleSettled.maxX - titleSettled.minX;
+    if (!(titleEarly.litCount > 0 && earlySpanX > settledSpanX * 1.5)) {
+      throw new Error(
+        `Title Tracking-In collapse check failed: earlySpanX=${earlySpanX}, settledSpanX=${settledSpanX}`
+      );
+    }
+
+    // 3) Object 3 Star (T0+0.67s) enters BEFORE Object 4 Credit Line (T0+0.83s), & 3-line > 2-line height
+    const atStarBeforeCredit = inspectFrame(baseHeaderCfg, t0 + 0.78);
+    const settled3Line = inspectFrame(baseHeaderCfg, t0 + 1.15);
+    const settled2Line = inspectFrame(
       {
         ...baseHeaderCfg,
         header: { ...baseHeaderCfg.header, subtitle: '' },
       },
-      2.2
+      t0 + 1.15
     );
+    // Star is already at the bottom (maxY matches settled3Line.maxY within 3px), while total litCount grows once Credit enters at T0+0.83s!
+    if (
+      !(
+        Math.abs(atStarBeforeCredit.maxY - settled3Line.maxY) <= 4 &&
+        settled3Line.litCount > atStarBeforeCredit.litCount + 30 &&
+        settled3Line.maxY > settled2Line.maxY
+      )
+    ) {
+      throw new Error(
+        `Stagger order (Star before Credit) failed: atStar=${JSON.stringify({
+          lit: atStarBeforeCredit.litCount,
+          maxY: atStarBeforeCredit.maxY,
+        })}, settled3=${JSON.stringify({
+          lit: settled3Line.litCount,
+          maxY: settled3Line.maxY,
+        })}`
+      );
+    }
 
-    if (ghostPre.litCount !== 0 || !(ghostEarly.litCount > 0 && ghostEarly.litCount < settled3Line.litCount)) {
+    // 4) Object 4 Credit Line Blur-to-Sharp Focus-In ([T0+0.83s, T0+1.00s])
+    const creditOnlyCfg: ProjectConfig = {
+      ...baseHeaderCfg,
+      header: {
+        ...baseHeaderCfg.header,
+        songTitle: '',
+        subtitle: 'duyviet x hanhan remix',
+        artistName: 'GURBANE',
+        showStar: false,
+      },
+    };
+    const subOnlySettled = inspectFrame(
+      {
+        ...creditOnlyCfg,
+        header: { ...creditOnlyCfg.header, artistName: '' },
+      },
+      t0 + 0.8
+    );
+    const creditBlurEarly = inspectFrame(creditOnlyCfg, t0 + 0.86, 4);
+    const creditSharpSettled = inspectFrame(creditOnlyCfg, t0 + 1.1, 4);
+    if (
+      !(
+        creditBlurEarly.litCount > subOnlySettled.litCount &&
+        creditSharpSettled.litCount > 0 &&
+        creditBlurEarly.maxY >= creditSharpSettled.maxY
+      )
+    ) {
       throw new Error(
-        `Editorial Header Ghost Fade-In check failed: pre=${ghostPre.litCount}, early=${ghostEarly.litCount}, settled=${settled3Line.litCount}`
+        `Credit Blur-to-Sharp focus-in check failed: subOnly=${subOnlySettled.litCount}, blurEarly=${creditBlurEarly.litCount} (maxY=${creditBlurEarly.maxY}), sharp=${creditSharpSettled.litCount} (maxY=${creditSharpSettled.maxY})`
       );
     }
-    if (!(settled3Line.litCount > settled2Line.litCount && settled3Line.maxY > settled2Line.maxY)) {
-      throw new Error(
-        `Expected 3-line Editorial Header to render extra [remix] row & lower star: 3line=${JSON.stringify(settled3Line)}, 2line=${JSON.stringify(settled2Line)}`
-      );
+
+    // 5) Continuous -36°/s Counter-Clockwise Star Rotation
+    const starOnlyCfg: ProjectConfig = {
+      ...baseHeaderCfg,
+      header: { ...baseHeaderCfg.header, songTitle: '', subtitle: '', artistName: '', showStar: true },
+    };
+    const starF1 = inspectFrame(starOnlyCfg, t0 + 1.0);
+    const starF2 = inspectFrame(starOnlyCfg, t0 + 1.8); // 0.8s * -36°/s = -28.8° counter-clockwise
+    let starDiffPixels = 0;
+    for (let i = 3; i < starF1.data.length; i += 4) {
+      if (Math.abs(starF1.data[i] - starF2.data[i]) > 20) {
+        starDiffPixels++;
+      }
     }
+    if (starDiffPixels < 10) {
+      throw new Error(`Expected active -36°/s star rotation, got diffPixels=${starDiffPixels}`);
+    }
+
     console.log(
-      `[smoke-test] Editorial Header 3-line [remix] vs 2-line + Ghost Intro + 1s Blur Ramp + End Fade-Out checks PASSED.`
+      `[smoke-test] Beat-Drop Choreography PASSED (V2 0.25s dissolve, 0.30s blur ramp, Title tracking-in ${earlySpanX}px->${settledSpanX}px, Star -36°/s before Credit, Credit blur-to-sharp).`
     );
   }
 

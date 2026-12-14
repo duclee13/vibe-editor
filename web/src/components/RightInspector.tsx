@@ -1156,7 +1156,7 @@ export default function RightInspector({
               min={0}
               max={2.5}
               step={0.05}
-              defaultValue={1.0}
+              defaultValue={0.3}
               value={resolveBlurRampDuration(config.activeBar, config.blurRampDuration)}
               formatValue={(v) => `${v.toFixed(2)}s`}
               onChange={(val) => {

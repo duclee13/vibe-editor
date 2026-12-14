@@ -931,20 +931,40 @@ export default function LeftPanel({
                     }))
                   }
                 />
+                <div className="flex items-center justify-between pt-0.5">
+                  <span className="text-[11px] text-white/55">Ngôi sao 5 cánh ★</span>
+                  <AppleSwitch
+                    label="Hiện ★"
+                    color="blue"
+                    checked={config.header.showStar}
+                    onChange={(next) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, showStar: next },
+                      }))
+                    }
+                  />
+                </div>
                 <AppleSlider
                   label="Tốc độ xoay ★"
-                  min={0}
+                  disabled={!config.header.showStar}
+                  min={-120}
                   max={120}
                   step={2}
-                  defaultValue={40}
-                  value={config.header.showStar ? config.header.starRotationSpeed : 0}
-                  formatValue={(v) => (v <= 0 ? 'Ẩn ★' : `${Math.round(v)}°/s`)}
+                  defaultValue={-36}
+                  value={config.header.starRotationSpeed}
+                  formatValue={(v) =>
+                    v < 0
+                      ? `↺ ${Math.abs(Math.round(v))}°/s`
+                      : v > 0
+                        ? `↻ ${Math.round(v)}°/s`
+                        : '0°/s'
+                  }
                   onChange={(spd) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
                       header: {
                         ...prev.header,
-                        showStar: spd > 0,
                         starRotationSpeed: Math.round(spd),
                       },
                     }))

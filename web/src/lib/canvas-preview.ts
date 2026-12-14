@@ -854,6 +854,7 @@ export function renderLiveCompositePreview(
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(baseCanvas, 0, 0);
 
+  // 1. Background Blur + Dim ramp over [T0 + 0.12s, T0 + 0.12s + blurRampDuration]
   if (envelope.activeLayerAlpha > 0.002) {
     drawBlurredDimmedBackground(
       ctx,
@@ -866,7 +867,10 @@ export function renderLiveCompositePreview(
       config,
       envelope.activeLayerAlpha
     );
+  }
 
+  // 2. Smooth 0.25s Video 02 Row 2 dissolve over [T0, T0 + 0.25s] right on top of Video 01
+  if (envelope.video02Alpha > 0.002) {
     const barRect = computeActiveBarRect(width, height, config.activeBar);
     const offsetXPx = (config.activeBar.video2OffsetX || 0) * scale1080;
     const offsetYPx = (config.activeBar.video2OffsetY || 0) * scale1080;
@@ -881,12 +885,12 @@ export function renderLiveCompositePreview(
       v2BarCtx.restore();
 
       ctx.save();
-      ctx.globalAlpha = clamp(envelope.activeLayerAlpha, 0, 1);
+      ctx.globalAlpha = clamp(envelope.video02Alpha, 0, 1);
       ctx.drawImage(v2BarCanvas, barRect.x, barRect.y);
       ctx.restore();
     } else {
       ctx.save();
-      ctx.globalAlpha = clamp(envelope.activeLayerAlpha, 0, 1);
+      ctx.globalAlpha = clamp(envelope.video02Alpha, 0, 1);
       ctx.beginPath();
       ctx.rect(barRect.x, barRect.y, barRect.width, barRect.height);
       ctx.clip();

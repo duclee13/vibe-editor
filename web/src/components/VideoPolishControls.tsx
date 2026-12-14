@@ -7,6 +7,7 @@ import {
   DEFAULT_COLOR_GRADE,
   DEFAULT_END_FADE_OUT,
   DEFAULT_MUSIC_BAR_SHADOW,
+  DEFAULT_STAR_ROTATION_SPEED,
   ProjectConfig,
   resolveBlurRampDuration,
   resolveColorGrade,
@@ -184,25 +185,49 @@ export default function VideoPolishControls({
                 />
               </div>
 
-              <AppleSlider
-                label="Tốc độ xoay ★"
-                min={0}
-                max={120}
-                step={2}
-                defaultValue={40}
-                value={config.header.showStar ? config.header.starRotationSpeed : 0}
-                formatValue={(v) => (v <= 0 ? 'Ẩn ★' : `${Math.round(v)}°/s`)}
-                onChange={(spd) =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    header: {
-                      ...prev.header,
-                      showStar: spd > 0,
-                      starRotationSpeed: Math.round(spd),
-                    },
-                  }))
-                }
-              />
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-white/55">Ngôi sao 5 cánh ★</span>
+                  <AppleSwitch
+                    label="Hiện ★"
+                    color="blue"
+                    checked={config.header.showStar}
+                    onChange={(next) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, showStar: next },
+                      }))
+                    }
+                    title="Hiện/ẩn ngôi sao 5 cánh xoay bên dưới cụm tiêu đề"
+                  />
+                </div>
+
+                <AppleSlider
+                  label="Tốc độ xoay ★"
+                  disabled={!config.header.showStar}
+                  min={-120}
+                  max={120}
+                  step={2}
+                  defaultValue={DEFAULT_STAR_ROTATION_SPEED}
+                  value={config.header.starRotationSpeed}
+                  formatValue={(v) =>
+                    v < 0
+                      ? `↺ ${Math.abs(Math.round(v))}°/s`
+                      : v > 0
+                        ? `↻ ${Math.round(v)}°/s`
+                        : '0°/s'
+                  }
+                  onChange={(spd) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      header: {
+                        ...prev.header,
+                        starRotationSpeed: Math.round(spd),
+                      },
+                    }))
+                  }
+                />
+              </div>
 
               <div className="space-y-1">
                 <AppleSlider
@@ -399,8 +424,8 @@ export default function VideoPolishControls({
           <div className="flex items-center gap-2 shrink-0">
             <span className="text-[10.5px] font-mono tabular-nums text-white/45">
               {barShadow.enabled
-                ? `${Math.round(barShadow.opacity * 100)}% · ${blurRamp.toFixed(1)}s`
-                : `Tắt · ${blurRamp.toFixed(1)}s`}
+                ? `${Math.round(barShadow.opacity * 100)}% · ${blurRamp.toFixed(2)}s`
+                : `Tắt · ${blurRamp.toFixed(2)}s`}
             </span>
             <AppleSwitch
               checked={barShadow.enabled}

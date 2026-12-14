@@ -2,8 +2,10 @@ import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  BLUR_RAMP_DELAY_OFFSET,
   CropRect,
   ProjectConfig,
+  VIDEO02_CROSSFADE_DURATION,
   getEffectiveBgmDuration,
   getEffectiveVideoDuration,
   getOutputDimensions,
@@ -260,8 +262,10 @@ export async function runHybridRenderPipeline(
 
   const envelope = computeTimelineEnvelope(totalDur * 0.5, effectiveConfig);
   const activateAt = clamp(config.activeBar.activateAt || 0, 0, totalDur);
+  const blurStartAt = clamp(activateAt + BLUR_RAMP_DELAY_OFFSET, 0, totalDur);
   const blurRampSec = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
   const ffmpegRampDur = Math.max(1 / fps, blurRampSec);
+  const ffmpegV2FadeDur = Math.max(1 / fps, VIDEO02_CROSSFADE_DURATION);
   const blurSigma = clamp((config.activeBar.blurStrength || 26) * scale1080, 0.5, 250);
   const dimOpacity = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
 
@@ -361,15 +365,15 @@ export async function runHybridRenderPipeline(
       `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
       `split=2[v1_sharp][v1_blur_in]`,
 
-    // 2. Static Gaussian blur + dim on Video 01, crossfaded smoothly over [blurStartTime, blurStartTime + blurRampDuration]
+    // 2. Static Gaussian blur + dim on Video 01, crossfaded smoothly over [T0 + 0.12s, T0 + 0.12s + blurRampDuration]
     `[v1_blur_in]gblur=sigma=${blurSigma.toFixed(2)},` +
       `drawbox=x=0:y=0:w=iw:h=ih:color=black@${dimOpacity.toFixed(4)}:t=fill,` +
       `format=yuva420p,` +
-      `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v1_blurred]`,
+      `fade=t=in:st=${blurStartAt.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v1_blurred]`,
 
     `[v1_sharp][v1_blurred]overlay=0:0:format=auto:shortest=1[v1_bg]`,
 
-    // 3. Video 02 filter-trimmed & frame-accurately looped active bar (Row 2/5 of 145:108) with untouched source Lanczos scale + ±X/±Y pixel offset
+    // 3. Video 02 Row 2/5 active bar with smooth 0.25s dissolve over [T0, T0 + 0.25s]
     `[1:v]trim=start=${v2Win.trimStart.toFixed(4)}:end=${v2Win.trimEnd.toFixed(4)},` +
       `setpts=(PTS-STARTPTS)/${v2Win.speed.toFixed(5)},fps=${fps},` +
       `crop=w=${crop2.w}:h=${crop2.h}:x=${crop2.x}:y=${crop2.y},` +
@@ -386,7 +390,7 @@ export async function runHybridRenderPipeline(
         : '') +
       `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
       `format=yuva420p,` +
-      `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v2_bar]`,
+      `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegV2FadeDur.toFixed(4)}:alpha=1[v2_bar]`,
 
     `[v1_bg][v2_bar]overlay=x=0:y=${barRect.y}:format=auto:shortest=1[bg_with_bar]`,
 

@@ -214,7 +214,10 @@ export const DEFAULT_MUSIC_BAR_SHADOW: MusicBarShadowConfig = {
   spread: 48,
 };
 
-export const DEFAULT_BLUR_RAMP_DURATION = 1.0;
+export const VIDEO02_CROSSFADE_DURATION = 0.25;
+export const BLUR_RAMP_DELAY_OFFSET = 0.12;
+export const DEFAULT_BLUR_RAMP_DURATION = 0.3;
+export const DEFAULT_STAR_ROTATION_SPEED = -36;
 
 export interface EndFadeOutConfig {
   enabled: boolean;
@@ -470,7 +473,7 @@ export interface ProjectConfig {
     /** Wrap credit/artist line with flanking dashes `-  CREDIT  -` (default true) */
     flankingDashes?: boolean;
     showStar: boolean;
-    /** Smooth star rotation speed in deg/sec (default 40°/s ≈ 1 rev / 9s) */
+    /** Smooth star rotation speed in deg/sec (default -36°/s counter-clockwise = 10s / revolution) */
     starRotationSpeed: number;
     yNormalized: number | null;
   };
@@ -1331,13 +1334,11 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   const maxLane = lyrics.reduce((m, s) => Math.max(m, s.laneIndex), 0);
   const lyricLaneCount = Math.max(raw.lyricLaneCount ?? 1, maxLane + 1, 1);
   const blurRampDuration = resolveBlurRampDuration(raw.activeBar, raw.blurRampDuration);
-  const rawStarSpeed = Number(raw.header?.starRotationSpeed ?? 40);
+  const rawStarSpeed = raw.header?.starRotationSpeed;
   const normalizedStarSpeed =
-    !Number.isFinite(rawStarSpeed) || rawStarSpeed < 0
-      ? 40
-      : rawStarSpeed > 0 && rawStarSpeed <= 3
-        ? Math.round(rawStarSpeed * 40)
-        : Math.min(360, rawStarSpeed);
+    typeof rawStarSpeed === 'number' && Number.isFinite(rawStarSpeed)
+      ? Math.max(-360, Math.min(360, rawStarSpeed))
+      : DEFAULT_STAR_ROTATION_SPEED;
   const rawHeaderY = raw.header?.yNormalized;
   const normalizedHeaderY =
     typeof rawHeaderY === 'number' && Number.isFinite(rawHeaderY)
@@ -1452,7 +1453,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       artistName: 'SƠN TÙNG M-TP',
       flankingDashes: true,
       showStar: true,
-      starRotationSpeed: 40,
+      starRotationSpeed: DEFAULT_STAR_ROTATION_SPEED,
       yNormalized: null,
     },
     atmosphere: {
