@@ -190,10 +190,20 @@ export default function BackgroundExportWidget({
                   <AlertCircle className="w-3.5 h-3.5 text-[#FF453A] shrink-0" />
                 ) : job.phase === 'completed' ? (
                   <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                ) : job.phase === 'awaiting-assets' ? (
+                  <AlertCircle className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
                 ) : (
                   <Loader2 className="w-3 h-3 text-[#0A84FF] animate-spin shrink-0" />
                 )}
-                <span className={job.phase === 'failed' ? 'text-[#FF453A]' : ''}>
+                <span
+                  className={
+                    job.phase === 'failed'
+                      ? 'text-[#FF453A]'
+                      : job.phase === 'awaiting-assets'
+                        ? 'text-[#FFD60A]'
+                        : ''
+                  }
+                >
                   {job.error || job.stepDetail}
                 </span>
               </div>
@@ -201,30 +211,55 @@ export default function BackgroundExportWidget({
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                 {job.phase === 'awaiting-assets' && (
                   <div className="w-full rounded-xl bg-[#FFD60A]/10 border border-[#FFD60A]/25 p-2.5 space-y-2">
-                    <div className="text-[11px] text-white/80 leading-relaxed">
-                      Đính kèm các tệp lớn (&gt;4MB) vào mục <strong>Attach binaries</strong> trên GitHub Release:
+                    <div className="text-[11px] text-white/85 leading-relaxed">
+                      Đính kèm tệp còn thiếu với đúng tên chuẩn vào ô <strong>Attach binaries</strong> trên GitHub Release và bấm <strong>Update release</strong>:
                     </div>
-                    <div className="flex flex-wrap gap-1">
+                    <div className="space-y-1">
                       {(job.pendingAssetFiles && job.pendingAssetFiles.length > 0
                         ? job.pendingAssetFiles
                         : [
-                            { label: 'Video 01', requiredFileName: 'video01.mp4' },
-                            { label: 'Video 02', requiredFileName: 'video02.mp4' },
-                            { label: 'BGM', requiredFileName: 'bgm.mp3' },
+                            {
+                              slot: 'video01' as const,
+                              label: 'Video 01',
+                              requiredFileName: 'video01.mp4',
+                              reason: 'too-large' as const,
+                            },
                           ]
-                      ).map((item) => (
-                        <span
-                          key={item.requiredFileName}
-                          className="px-2 py-0.5 rounded-md bg-black/40 border border-white/[0.08] text-[10.5px] font-mono tabular-nums text-white/90"
-                        >
-                          {item.requiredFileName}
-                          {'sizeMb' in item && item.sizeMb
-                            ? ` · ${item.sizeMb.toFixed(1)} MB`
-                            : ''}
-                        </span>
-                      ))}
+                      ).map((item) => {
+                        const reasonText =
+                          item.reason === 'too-large'
+                            ? '> 4MB (chưa cấu hình Vercel Blob)'
+                            : item.reason === 'upload-failed'
+                              ? 'Tải tự động lỗi — cần đính kèm tay'
+                              : 'Còn thiếu trên Release';
+                        return (
+                          <div
+                            key={item.requiredFileName}
+                            className="px-2 py-1 rounded-md bg-black/45 border border-white/[0.08] flex items-center justify-between gap-2 text-[10.5px]"
+                          >
+                            <span className="font-mono tabular-nums font-semibold text-[#FFD60A]">
+                              {item.requiredFileName}
+                              {item.sizeMb ? ` · ${item.sizeMb.toFixed(1)} MB` : ''}
+                            </span>
+                            <span className="text-white/60 truncate">
+                              {item.detail || reasonText}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    {job.releaseHtmlUrl && (
+                      <a
+                        href={job.editReleaseUrl || job.releaseHtmlUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block text-[10.5px] font-mono text-[#0A84FF] hover:underline truncate"
+                        title={job.editReleaseUrl || job.releaseHtmlUrl}
+                      >
+                        {job.releaseHtmlUrl}
+                      </a>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                       {(job.editReleaseUrl || job.releaseHtmlUrl) && (
                         <a
                           href={job.editReleaseUrl || job.releaseHtmlUrl}

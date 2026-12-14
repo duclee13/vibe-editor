@@ -10,8 +10,13 @@ interface TriggerRequestBody {
   video01Url?: string;
   video02Url?: string;
   bgmUrl?: string;
+  video02Separate?: boolean;
   resolution?: 'project' | '4k' | '1440p' | '1080p';
   fps?: 'project' | '60' | '120' | '30';
+}
+
+function isHttpUrl(u?: string): u is string {
+  return Boolean(u && /^https?:\/\/\S+/i.test(u.trim()));
 }
 
 function getGitHubEnv() {
@@ -108,6 +113,107 @@ async function createJobReleaseWithProjectJson(
   };
 }
 
+async function verifyReleaseAssetsBeforeDispatch(
+  env: ReturnType<typeof getGitHubEnv>,
+  params: {
+    jobTag: string;
+    video01Url?: string;
+    video02Url?: string;
+    bgmUrl?: string;
+    video02Separate?: boolean;
+  }
+): Promise<{
+  ready: boolean;
+  hasProjectJson: boolean;
+  missingFiles: Array<{
+    slot: 'video01' | 'video02' | 'bgm';
+    label: string;
+    requiredFileName: string;
+  }>;
+}> {
+  const relRes = await fetch(
+    `https://api.github.com/repos/${env.owner}/${env.repo}/releases/tags/${encodeURIComponent(
+      params.jobTag
+    )}`,
+    {
+      headers: ghHeaders(env.token),
+      cache: 'no-store',
+    }
+  );
+
+  if (!relRes.ok) {
+    throw new Error(
+      `Không tìm thấy GitHub Release "${params.jobTag}" (${relRes.status}) để kiểm tra tệp nguồn.`
+    );
+  }
+
+  const relData = (await relRes.json()) as {
+    assets?: Array<{ name: string; size: number }>;
+  };
+  const assets = (relData.assets ?? []).filter((a) => a && a.name && a.size > 0);
+  const renderedOutLower = `vibe-${params.jobTag.toLowerCase()}.mp4`;
+
+  const hasProjectJson = assets.some(
+    (a) => a.name.toLowerCase() === 'project.json' && a.size > 10
+  );
+
+  const videoAssets = assets.filter(
+    (a) =>
+      a.name.toLowerCase() !== renderedOutLower &&
+      /\.(mp4|mov|webm|mkv|m4v)$/i.test(a.name)
+  );
+  const audioAssets = assets.filter((a) =>
+    /(^bgm\.|\.(mp3|wav|m4a|aac|ogg|flac)$)/i.test(a.name)
+  );
+
+  const hasV1OnRelease =
+    videoAssets.some((a) => /^(video[._-]?0?1|v1)\./i.test(a.name)) ||
+    videoAssets.length >= 1;
+  const hasV2OnRelease =
+    videoAssets.some((a) => /^(video[._-]?0?2|v2)\./i.test(a.name)) ||
+    videoAssets.length >= 2;
+  const hasBgmOnRelease = audioAssets.length >= 1;
+
+  const v1Ready = isHttpUrl(params.video01Url) || hasV1OnRelease;
+  const v2Ready =
+    !params.video02Separate || isHttpUrl(params.video02Url) || hasV2OnRelease;
+  const bgmReady = isHttpUrl(params.bgmUrl) || hasBgmOnRelease;
+
+  const missingFiles: Array<{
+    slot: 'video01' | 'video02' | 'bgm';
+    label: string;
+    requiredFileName: string;
+  }> = [];
+
+  if (!v1Ready) {
+    missingFiles.push({
+      slot: 'video01',
+      label: 'Video 01',
+      requiredFileName: 'video01.mp4',
+    });
+  }
+  if (!v2Ready) {
+    missingFiles.push({
+      slot: 'video02',
+      label: 'Video 02',
+      requiredFileName: 'video02.mp4',
+    });
+  }
+  if (!bgmReady) {
+    missingFiles.push({
+      slot: 'bgm',
+      label: 'BGM',
+      requiredFileName: 'bgm.mp3',
+    });
+  }
+
+  return {
+    ready: hasProjectJson && missingFiles.length === 0,
+    hasProjectJson,
+    missingFiles,
+  };
+}
+
 async function dispatchRenderWorkflow(
   env: ReturnType<typeof getGitHubEnv>,
   params: {
@@ -192,10 +298,42 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      await dispatchRenderWorkflow(env, {
+      const check = await verifyReleaseAssetsBeforeDispatch(env, {
         jobTag: body.jobTag,
         video01Url: body.video01Url,
         video02Url: body.video02Url,
+        bgmUrl: body.bgmUrl,
+        video02Separate: Boolean(body.video02Separate),
+      });
+
+      if (!check.hasProjectJson) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Thiếu project.json trên GitHub Release ${body.jobTag}.`,
+          },
+          { status: 409 }
+        );
+      }
+
+      if (!check.ready) {
+        const names = check.missingFiles.map((f) => f.requiredFileName).join(', ');
+        return NextResponse.json(
+          {
+            ok: false,
+            awaitingAssets: true,
+            missingFiles: check.missingFiles,
+            error: `Chưa tìm thấy ${names} trên GitHub Release. Hãy kéo tệp vào ô Attach binaries và bấm Update release trước khi chạy Render.`,
+          },
+          { status: 409 }
+        );
+      }
+
+      await dispatchRenderWorkflow(env, {
+        jobTag: body.jobTag,
+        video01Url: body.video01Url,
+        video02Url:
+          body.video02Url || (!body.video02Separate ? body.video01Url : undefined),
         bgmUrl: body.bgmUrl,
         resolution: body.resolution,
         fps: body.fps,
@@ -216,11 +354,15 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      if (!body.video01Url || !body.video02Url || !body.bgmUrl) {
+      if (
+        !isHttpUrl(body.video01Url) ||
+        !isHttpUrl(body.bgmUrl) ||
+        (body.video02Separate && !isHttpUrl(body.video02Url))
+      ) {
         return NextResponse.json(
           {
             ok: false,
-            error: 'Chế độ 1-Chạm yêu cầu đủ 3 Direct URL (Video 01, Video 02 và BGM).',
+            error: 'Chế độ 1-Chạm yêu cầu đủ Direct URL hợp lệ cho Video 01 và BGM.',
           },
           { status: 400 }
         );
@@ -233,7 +375,7 @@ export async function POST(req: NextRequest) {
       await dispatchRenderWorkflow(env, {
         jobTag,
         video01Url: body.video01Url,
-        video02Url: body.video02Url,
+        video02Url: body.video02Url || body.video01Url,
         bgmUrl: body.bgmUrl,
         resolution: body.resolution,
         fps: body.fps,

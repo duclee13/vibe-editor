@@ -135,12 +135,15 @@ export async function GET(req: NextRequest) {
           sizeMb: Number((a.size / (1024 * 1024)).toFixed(2)),
           downloadUrl: a.browser_download_url,
         }));
-        const mp4Asset = releaseAssets.find(
-          (a) =>
-            a.name.toLowerCase().includes(`vibe-${jobTag.toLowerCase()}`) ||
-            a.name.toLowerCase().includes('output') ||
-            a.name.toLowerCase().includes('4k')
-        );
+        const expectedOutLower = `vibe-${jobTag.toLowerCase()}.mp4`;
+        const mp4Asset = releaseAssets.find((a) => {
+          const lower = a.name.toLowerCase();
+          return (
+            lower === expectedOutLower ||
+            lower.startsWith(`vibe-${jobTag.toLowerCase()}`) ||
+            lower.startsWith('vibe-output')
+          );
+        });
         if (mp4Asset) {
           renderedMp4Url = mp4Asset.downloadUrl;
         }

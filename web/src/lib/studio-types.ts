@@ -56,6 +56,8 @@ export interface BackgroundExportJob {
   editReleaseUrl?: string;
   runHtmlUrl?: string;
   renderedMp4Url?: string;
+  /** True when Video 02 is a distinct file/URL from Video 01; false when shared (V2 falls back to V1) */
+  video02Separate?: boolean;
   releaseAssets?: Array<{
     name: string;
     sizeMb: number;
@@ -67,6 +69,7 @@ export interface BackgroundExportJob {
     requiredFileName: string;
     sizeMb?: number;
     reason: 'missing' | 'too-large' | 'upload-failed';
+    detail?: string;
   }>;
   resolvedMediaUrls?: {
     video01Url?: string;

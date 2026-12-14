@@ -55,17 +55,58 @@ export async function POST(req: NextRequest) {
       releaseId
     )}/assets?name=${encodeURIComponent(safeFileName)}`;
 
-    const ghRes = await fetch(uploadUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${env.token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'Content-Type': contentType,
-        'Content-Length': String(arrayBuf.byteLength),
-      },
-      body: Buffer.from(arrayBuf),
-    });
+    const uploadBuffer = Buffer.from(arrayBuf);
+    const doUpload = () =>
+      fetch(uploadUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${env.token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'Content-Type': contentType,
+          'Content-Length': String(uploadBuffer.byteLength),
+        },
+        body: uploadBuffer,
+      });
+
+    let ghRes = await doUpload();
+
+    // If an asset with the same normalized name already exists (422), replace it cleanly
+    if (ghRes.status === 422) {
+      const listRes = await fetch(
+        `https://api.github.com/repos/${env.owner}/${env.repo}/releases/${encodeURIComponent(
+          releaseId
+        )}/assets`,
+        {
+          headers: {
+            Authorization: `Bearer ${env.token}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+          },
+          cache: 'no-store',
+        }
+      );
+      if (listRes.ok) {
+        const existing = (await listRes.json()) as Array<{ id: number; name: string }>;
+        const conflict = existing.find(
+          (a) => a.name.toLowerCase() === safeFileName.toLowerCase()
+        );
+        if (conflict) {
+          await fetch(
+            `https://api.github.com/repos/${env.owner}/${env.repo}/releases/assets/${conflict.id}`,
+            {
+              method: 'DELETE',
+              headers: {
+                Authorization: `Bearer ${env.token}`,
+                Accept: 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28',
+              },
+            }
+          );
+          ghRes = await doUpload();
+        }
+      }
+    }
 
     if (!ghRes.ok) {
       const errText = await ghRes.text();

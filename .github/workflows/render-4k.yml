@@ -96,22 +96,29 @@ jobs:
           V2_URL: ${{ inputs.video02_url }}
           BGM_URL: ${{ inputs.bgm_url }}
         run: |
+          set -euo pipefail
           mkdir -p workspace output
           echo "Downloading assets from GitHub Release: ${JOB_TAG}"
           gh release download "${JOB_TAG}" --dir ./workspace --clobber
 
-          if [ -n "${V1_URL}" ]; then
-            echo "Downloading Video 01 from direct URL..."
-            curl -fL "${V1_URL}" -o ./workspace/video01.mp4
-          fi
-          if [ -n "${V2_URL}" ]; then
-            echo "Downloading Video 02 from direct URL..."
-            curl -fL "${V2_URL}" -o ./workspace/video02.mp4
-          fi
-          if [ -n "${BGM_URL}" ]; then
-            echo "Downloading BGM from direct URL..."
-            curl -fL "${BGM_URL}" -o ./workspace/bgm.mp3
-          fi
+          download_direct_url() {
+            local url="$1"
+            local target="$2"
+            local label="$3"
+            if [ -n "${url}" ]; then
+              echo "Downloading ${label} from direct URL -> ${target}..."
+              curl -fSL --retry 3 --retry-delay 2 "${url}" -o "${target}.part"
+              if [ ! -s "${target}.part" ]; then
+                echo "Error: Downloaded ${label} from direct URL is empty!"
+                exit 1
+              fi
+              mv -f "${target}.part" "${target}"
+            fi
+          }
+
+          download_direct_url "${V1_URL}" "./workspace/video01.mp4" "Video 01"
+          download_direct_url "${V2_URL}" "./workspace/video02.mp4" "Video 02"
+          download_direct_url "${BGM_URL}" "./workspace/bgm.mp3" "BGM"
 
           # Copy any project-uploaded custom TTF/OTF fonts into renderer/fonts as well
           find ./workspace -maxdepth 1 -type f \( -iname "*.ttf" -o -iname "*.otf" \) -exec cp -f {} ./renderer/fonts/ \; || true
@@ -124,38 +131,106 @@ jobs:
           RES_OVERRIDE: ${{ inputs.resolution }}
           FPS_OVERRIDE: ${{ inputs.fps }}
         run: |
+          set -euo pipefail
           PROJECT_JSON="./workspace/project.json"
           if [ ! -f "${PROJECT_JSON}" ]; then
             echo "Error: project.json not found in release ${JOB_TAG}"
             exit 1
           fi
 
+          RENDERED_OUT_NAME="vibe-${JOB_TAG}.mp4"
           CFG_V1=$(jq -r '.video01.fileName // "video01.mp4"' "${PROJECT_JSON}")
           CFG_V2=$(jq -r '.video02.fileName // "video02.mp4"' "${PROJECT_JSON}")
           CFG_BGM=$(jq -r '.bgm.fileName // "bgm.mp3"' "${PROJECT_JSON}")
 
-          find_file() {
-            local exact="./workspace/$1"
-            local fallback_prefix="$2"
-            if [ -f "${exact}" ]; then
-              echo "${exact}"
-              return 0
-            fi
-            local matched
-            matched=$(find ./workspace -maxdepth 1 -type f -iname "${fallback_prefix}*" | head -n 1)
-            if [ -n "${matched}" ]; then
-              echo "${matched}"
-              return 0
-            fi
+          pick_first_match() {
+            local pattern
+            for pattern in "$@"; do
+              local found
+              found=$(find ./workspace -maxdepth 1 -type f ! -iname "${RENDERED_OUT_NAME}" -iname "${pattern}" -size +0c | sort | head -n 1 || true)
+              if [ -n "${found}" ] && [ -s "${found}" ]; then
+                echo "${found}"
+                return 0
+              fi
+            done
             return 1
           }
 
-          V1_PATH=$(find_file "${CFG_V1}" "video01" || find_file "video_01.mp4" "video*1" || true)
-          V2_PATH=$(find_file "${CFG_V2}" "video02" || find_file "video_02.mp4" "video*2" || echo "${V1_PATH}")
-          BGM_PATH=$(find_file "${CFG_BGM}" "bgm" || find ./workspace -maxdepth 1 -type f \( -iname "*.mp3" -o -iname "*.wav" -o -iname "*.m4a" \) | head -n 1 || true)
+          # 1. Resolve Video 01 (direct URL / video01.* / configured name / fallback single video in Release)
+          V1_PATH=""
+          if [ -s "./workspace/video01.mp4" ]; then
+            V1_PATH="./workspace/video01.mp4"
+          elif [ -n "${CFG_V1}" ] && [ -s "./workspace/${CFG_V1}" ]; then
+            V1_PATH="./workspace/${CFG_V1}"
+          else
+            V1_PATH=$(pick_first_match \
+              "video01.*" \
+              "video_01.*" \
+              "video.01.*" \
+              "video-01.*" \
+              "video1.*" \
+              "video_1.*" \
+              "video.1.*" \
+              "video-1.*" \
+              "v1.*" || true)
+          fi
+
+          if [ -z "${V1_PATH}" ]; then
+            # Fallback: pick first non-output, non-video02 video asset attached to the Release
+            V1_PATH=$(find ./workspace -maxdepth 1 -type f \
+              ! -iname "${RENDERED_OUT_NAME}" \
+              ! -iname "video02.*" ! -iname "video_02.*" ! -iname "video2.*" ! -iname "v2.*" \
+              \( -iname "*.mp4" -o -iname "*.mov" -o -iname "*.webm" -o -iname "*.mkv" -o -iname "*.m4v" \) \
+              -size +0c | sort | head -n 1 || true)
+          fi
+
+          # 2. Resolve Video 02 (direct URL / video02.* / configured name; if omitted/shared -> fall back V2="$V1")
+          V2_PATH=""
+          if [ -s "./workspace/video02.mp4" ]; then
+            V2_PATH="./workspace/video02.mp4"
+          else
+            V2_PATH=$(pick_first_match \
+              "video02.*" \
+              "video_02.*" \
+              "video.02.*" \
+              "video-02.*" \
+              "video2.*" \
+              "video_2.*" \
+              "video.2.*" \
+              "video-2.*" \
+              "v2.*" || true)
+            if [ -z "${V2_PATH}" ] && [ -n "${CFG_V2}" ] && [ "${CFG_V2}" != "${CFG_V1}" ] && [ -s "./workspace/${CFG_V2}" ]; then
+              V2_PATH="./workspace/${CFG_V2}"
+            fi
+          fi
+
+          if [ -z "${V2_PATH}" ] && [ -n "${V1_PATH}" ]; then
+            echo "Video 02 omitted or shared with Video 01 — falling back V2='${V1_PATH}'"
+            V2_PATH="${V1_PATH}"
+          fi
+
+          # 3. Resolve BGM (direct URL / bgm.* / configured name / any audio file in Release)
+          BGM_PATH=""
+          if [ -s "./workspace/bgm.mp3" ]; then
+            BGM_PATH="./workspace/bgm.mp3"
+          elif [ -n "${CFG_BGM}" ] && [ -s "./workspace/${CFG_BGM}" ]; then
+            BGM_PATH="./workspace/${CFG_BGM}"
+          else
+            BGM_PATH=$(pick_first_match "bgm.*" || true)
+          fi
+
+          if [ -z "${BGM_PATH}" ]; then
+            BGM_PATH=$(find ./workspace -maxdepth 1 -type f \
+              \( -iname "*.mp3" -o -iname "*.wav" -o -iname "*.m4a" -o -iname "*.aac" -o -iname "*.ogg" -o -iname "*.flac" \) \
+              -size +0c | sort | head -n 1 || true)
+          fi
+
+          echo "Resolved media files: V1='${V1_PATH}', V2='${V2_PATH}', BGM='${BGM_PATH}'"
 
           if [ -z "${V1_PATH}" ] || [ -z "${V2_PATH}" ] || [ -z "${BGM_PATH}" ]; then
             echo "Missing media files! Found: V1='${V1_PATH}', V2='${V2_PATH}', BGM='${BGM_PATH}'"
+            echo "Workspace contents:"
+            ls -la ./workspace
             exit 1
           fi
 
@@ -175,7 +250,7 @@ jobs:
             --bgm "${BGM_PATH}" \
             --output "${OUT_FILE}" \
             --fonts-dir ./renderer/fonts \
-            "${EXTRA_ARGS[@]}"
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
           echo "OUT_FILE=${OUT_FILE}" >> "$GITHUB_ENV"
 
