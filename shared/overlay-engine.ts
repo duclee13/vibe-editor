@@ -18,6 +18,7 @@ import {
   getProgramDuration,
   resolveBlurRampDuration,
   resolveEndFadeOut,
+  resolveMusicBarGlow,
   resolveMusicBarShadow,
   tokenizeWords,
 } from './schema';
@@ -78,6 +79,7 @@ export interface OverlayCanvasContext {
   lineCap: CanvasLineCap;
   lineJoin: CanvasLineJoin;
   globalAlpha: number;
+  globalCompositeOperation?: GlobalCompositeOperation | string;
   font: string;
   textAlign: CanvasTextAlign;
   textBaseline: CanvasTextBaseline;
@@ -420,6 +422,97 @@ export function drawMusicBarOuterShadow(
     addEasedShadowStops(bottomGrad);
     ctx.fillStyle = bottomGrad;
     ctx.fillRect(0, barBottom, width, bottomH);
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Draws subtle backlit top & bottom soft rim glow halos strictly outside the Row 2 Music Bar:
+ * - Synced to the exact `0.30s` beat-drop ramp (`activeLayerAlpha` over `[T0 + 0.12s, T0 + 0.42s]`)
+ *   so ZERO glow appears before the beat drop.
+ * - Uses `globalCompositeOperation = 'screen'` (restored cleanly via `ctx.save()`/`ctx.restore()`)
+ *   for soft luminous backlit sheen + a razor-thin `1px` edge highlight strictly outside Row 2.
+ */
+export function drawMusicBarBacklitGlow(
+  ctx: OverlayCanvasContext,
+  width: number,
+  height: number,
+  scale1080: number,
+  activeLayerAlpha: number,
+  config: ProjectConfig
+): void {
+  const glow = resolveMusicBarGlow(config.musicBarGlow);
+  if (!glow.enabled) return;
+
+  const normIntensity = clamp(glow.intensity / 100, 0, 1);
+  if (normIntensity <= 0.002) return;
+
+  const rampAlpha = clamp(activeLayerAlpha, 0, 1);
+  if (rampAlpha <= 0.002) return;
+
+  // Calibrated subtle backlit sheen (default intensity 22 -> ~0.158 peak screen alpha, never harsh neon)
+  const peakAlpha = clamp(normIntensity * 0.72, 0, 0.78) * rampAlpha;
+  if (peakAlpha <= 0.002) return;
+
+  const spreadPx = clamp(glow.spread, 8, 100) * scale1080;
+  if (spreadPx <= 0.5) return;
+
+  const barRect = computeActiveBarRect(width, height, config.activeBar);
+  const barTop = barRect.y;
+  const barBottom = barRect.y + barRect.height;
+  const rgb = hexToRgb(glow.color || '#7EF2A8');
+  const hairlinePx = Math.max(1, 1.15 * scale1080);
+
+  const addBacklitStops = (grad: CanvasGradient): void => {
+    grad.addColorStop(0, rgbString(rgb, peakAlpha));
+    grad.addColorStop(0.15, rgbString(rgb, peakAlpha * 0.62));
+    grad.addColorStop(0.35, rgbString(rgb, peakAlpha * 0.35));
+    grad.addColorStop(0.65, rgbString(rgb, peakAlpha * 0.11));
+    grad.addColorStop(1, rgbString(rgb, 0));
+  };
+
+  ctx.save();
+  ctx.globalAlpha = 1;
+  if ('globalCompositeOperation' in ctx) {
+    ctx.globalCompositeOperation = 'screen';
+  }
+  ctx.shadowColor = 'rgba(0, 0, 0, 0)';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+
+  // 1. Top Backlit Halo: strictly y in [barTop - spreadPx, barTop) + 1px soft highlight right along barTop
+  const topStart = Math.max(0, barTop - spreadPx);
+  const topH = barTop - topStart;
+  if (topH > 0.5) {
+    const topGrad = ctx.createLinearGradient(0, barTop, 0, barTop - spreadPx);
+    addBacklitStops(topGrad);
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(0, topStart, width, topH);
+
+    const topLineY = Math.max(0, barTop - hairlinePx);
+    const topLineH = barTop - topLineY;
+    if (topLineH > 0.2) {
+      ctx.fillStyle = rgbString(rgb, peakAlpha * 0.65);
+      ctx.fillRect(0, topLineY, width, topLineH);
+    }
+  }
+
+  // 2. Bottom Backlit Halo: strictly y in [barBottom, barBottom + spreadPx] + 1px soft highlight right along barBottom
+  const bottomEnd = Math.min(height, barBottom + spreadPx);
+  const bottomH = bottomEnd - barBottom;
+  if (bottomH > 0.5) {
+    const bottomGrad = ctx.createLinearGradient(0, barBottom, 0, barBottom + spreadPx);
+    addBacklitStops(bottomGrad);
+    ctx.fillStyle = bottomGrad;
+    ctx.fillRect(0, barBottom, width, bottomH);
+
+    const botLineH = Math.min(hairlinePx, height - barBottom);
+    if (botLineH > 0.2) {
+      ctx.fillStyle = rgbString(rgb, peakAlpha * 0.65);
+      ctx.fillRect(0, barBottom, width, botLineH);
+    }
   }
 
   ctx.restore();
@@ -1828,6 +1921,16 @@ export function renderOverlayFrame(
 
   // Elevated Top & Bottom Soft Outer Shadow strictly outside Row 2 Music Bar (synced to activeLayerAlpha)
   drawMusicBarOuterShadow(
+    ctx,
+    width,
+    height,
+    scale1080,
+    envelope.activeLayerAlpha,
+    config
+  );
+
+  // Subtle Backlit Top & Bottom Soft Rim Glow strictly outside Row 2 Music Bar (synced to 0.30s ramp)
+  drawMusicBarBacklitGlow(
     ctx,
     width,
     height,

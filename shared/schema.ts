@@ -201,6 +201,16 @@ export interface MusicBarShadowConfig {
   spread: number;
 }
 
+export interface MusicBarGlowConfig {
+  enabled: boolean;
+  /** Default '#7EF2A8' (soft pale Spotify-green-tinted white) */
+  color: string;
+  /** Default 22 (0..100 subtle backlit sheen — never harsh neon) */
+  intensity: number;
+  /** Default 38 (1080p-normalized px, scaled by width / 1080), range 8..100 */
+  spread: number;
+}
+
 export const DEFAULT_COLOR_GRADE: VideoColorGradeConfig = {
   enabled: true,
   contrast: 1.28,
@@ -212,6 +222,13 @@ export const DEFAULT_MUSIC_BAR_SHADOW: MusicBarShadowConfig = {
   enabled: true,
   opacity: 0.82,
   spread: 48,
+};
+
+export const DEFAULT_MUSIC_BAR_GLOW: MusicBarGlowConfig = {
+  enabled: true,
+  color: '#7EF2A8',
+  intensity: 22,
+  spread: 38,
 };
 
 export const VIDEO02_CROSSFADE_DURATION = 0.25;
@@ -406,6 +423,29 @@ export function resolveMusicBarShadow(
   };
 }
 
+export function resolveMusicBarGlow(
+  raw?: Partial<MusicBarGlowConfig> | null
+): MusicBarGlowConfig {
+  const clampNum = (v: unknown, fallback: number, min: number, max: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  const rawColor = typeof raw?.color === 'string' ? raw.color.trim() : '';
+  const validHex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(rawColor)
+    ? rawColor.toUpperCase()
+    : DEFAULT_MUSIC_BAR_GLOW.color;
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_MUSIC_BAR_GLOW.enabled,
+    color: validHex,
+    intensity: Number(
+      clampNum(raw?.intensity, DEFAULT_MUSIC_BAR_GLOW.intensity, 0, 100).toFixed(2)
+    ),
+    spread: Number(
+      clampNum(raw?.spread, DEFAULT_MUSIC_BAR_GLOW.spread, 8, 100).toFixed(2)
+    ),
+  };
+}
+
 export interface ProjectConfig {
   version: '1.0.0';
   projectName: string;
@@ -490,6 +530,8 @@ export interface ProjectConfig {
   colorGrade?: VideoColorGradeConfig;
   /** Soft outer top & bottom radiating shadow elevating the Row 2 Music Bar */
   musicBarShadow?: MusicBarShadowConfig;
+  /** Subtle backlit top & bottom soft rim glow halos outside the Row 2 Music Bar */
+  musicBarGlow?: MusicBarGlowConfig;
   lyrics: Array<LyricSegment>;
   render: {
     resolution: '4k' | '1440p' | '1080p'; // mặc định '4k'
@@ -1388,6 +1430,7 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
     fadeOut: resolveEndFadeOut(raw.fadeOut),
     colorGrade: resolveColorGrade(raw.colorGrade),
     musicBarShadow: resolveMusicBarShadow(raw.musicBarShadow),
+    musicBarGlow: resolveMusicBarGlow(raw.musicBarGlow),
     lyrics,
   };
 }
@@ -1466,6 +1509,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
     fadeOut: { ...DEFAULT_END_FADE_OUT },
     colorGrade: { ...DEFAULT_COLOR_GRADE },
     musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
+    musicBarGlow: { ...DEFAULT_MUSIC_BAR_GLOW },
     lyrics: [
       {
         id: 'seg-1',

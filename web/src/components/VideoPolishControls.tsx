@@ -1,17 +1,19 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ChevronRight, Contrast, Layers, Moon, RotateCcw, Star } from 'lucide-react';
+import { ChevronRight, Contrast, Layers, Moon, RotateCcw, Sparkles, Star } from 'lucide-react';
 import {
   DEFAULT_BLUR_RAMP_DURATION,
   DEFAULT_COLOR_GRADE,
   DEFAULT_END_FADE_OUT,
+  DEFAULT_MUSIC_BAR_GLOW,
   DEFAULT_MUSIC_BAR_SHADOW,
   DEFAULT_STAR_ROTATION_SPEED,
   ProjectConfig,
   resolveBlurRampDuration,
   resolveColorGrade,
   resolveEndFadeOut,
+  resolveMusicBarGlow,
   resolveMusicBarShadow,
 } from '../../../shared/schema';
 import AppleSlider from './ui/AppleSlider';
@@ -25,8 +27,16 @@ interface VideoPolishControlsProps {
   defaultOpenHeader?: boolean;
   defaultOpenColorGrade?: boolean;
   defaultOpenBarShadow?: boolean;
+  defaultOpenBarGlow?: boolean;
   defaultOpenFadeOut?: boolean;
 }
+
+const BACKLIT_GLOW_SWATCHES = [
+  { hex: '#7EF2A8', label: 'Xanh bạc hà Spotify (Mặc định)' },
+  { hex: '#FFFFFF', label: 'Trắng tinh khiết' },
+  { hex: '#67E8F9', label: 'Xanh băng dịu' },
+  { hex: '#FDE68A', label: 'Trắng ngọc ấm' },
+];
 
 export default function VideoPolishControls({
   config,
@@ -35,15 +45,18 @@ export default function VideoPolishControls({
   defaultOpenHeader = false,
   defaultOpenColorGrade = false,
   defaultOpenBarShadow = false,
+  defaultOpenBarGlow = false,
   defaultOpenFadeOut = false,
 }: VideoPolishControlsProps) {
   const [openHeader, setOpenHeader] = useState(defaultOpenHeader);
   const [openColorGrade, setOpenColorGrade] = useState(defaultOpenColorGrade);
   const [openBarShadow, setOpenBarShadow] = useState(defaultOpenBarShadow);
+  const [openBarGlow, setOpenBarGlow] = useState(defaultOpenBarGlow);
   const [openFadeOut, setOpenFadeOut] = useState(defaultOpenFadeOut);
 
   const colorGrade = resolveColorGrade(config.colorGrade);
   const barShadow = resolveMusicBarShadow(config.musicBarShadow);
+  const barGlow = resolveMusicBarGlow(config.musicBarGlow);
   const blurRamp = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
   const fadeOut = resolveEndFadeOut(config.fadeOut);
 
@@ -530,6 +543,175 @@ export default function VideoPolishControls({
                       blurTransitionDuration: DEFAULT_BLUR_RAMP_DURATION,
                     },
                     musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
+                  }))
+                }
+                className="h-6 px-2.5 rounded-md bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.07] text-[11px] font-medium text-white/75 hover:text-white inline-flex items-center gap-1 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Đặt lại</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 3B. Subtle Backlit Top & Bottom Soft Rim Glow on Row 2 Music Bar */}
+      <div className="rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden">
+        <div className="h-9 px-3 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setOpenBarGlow((v) => !v)}
+            className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left group"
+          >
+            <ChevronRight
+              className={`w-3.5 h-3.5 text-white/40 group-hover:text-white/75 shrink-0 transition-transform duration-150 ${
+                openBarGlow ? 'rotate-90 text-white/75' : ''
+              }`}
+            />
+            <Sparkles
+              className="w-3.5 h-3.5 shrink-0"
+              style={{ color: barGlow.color }}
+            />
+            <span className="text-[12px] font-medium text-white/90 group-hover:text-white truncate">
+              Vầng sáng thanh nhạc
+            </span>
+          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span
+              className="w-2.5 h-2.5 rounded-full border border-white/25 shrink-0"
+              style={{ backgroundColor: barGlow.color }}
+            />
+            <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+              {barGlow.enabled
+                ? `${Math.round(barGlow.intensity)} · ${Math.round(barGlow.spread)}px`
+                : 'Tắt'}
+            </span>
+            <AppleSwitch
+              checked={barGlow.enabled}
+              onChange={(next) => {
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  musicBarGlow: {
+                    ...resolveMusicBarGlow(prev.musicBarGlow),
+                    enabled: next,
+                  },
+                }));
+                if (next && !openBarGlow) {
+                  setOpenBarGlow(true);
+                }
+              }}
+              title="Bật/tắt vầng sáng nền dịu (Backlit Rim Glow) tỏa ra từ mép trên & dưới thanh nhạc Hàng 2/5"
+            />
+          </div>
+        </div>
+
+        {openBarGlow && (
+          <div
+            className={`px-3 pb-3 pt-2 border-t border-white/[0.06] bg-black/[0.16] space-y-2.5 ${
+              barGlow.enabled ? '' : 'opacity-45 pointer-events-none'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-white/55">Màu vầng sáng</span>
+              <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1 mr-0.5">
+                  {BACKLIT_GLOW_SWATCHES.map((sw) => {
+                    const active = barGlow.color.toUpperCase() === sw.hex;
+                    return (
+                      <button
+                        key={sw.hex}
+                        type="button"
+                        title={sw.label}
+                        onClick={() =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            musicBarGlow: {
+                              ...resolveMusicBarGlow(prev.musicBarGlow),
+                              color: sw.hex,
+                            },
+                          }))
+                        }
+                        className={`w-4 h-4 rounded-full border transition-transform ${
+                          active
+                            ? 'border-white scale-110 ring-1 ring-[#0A84FF]'
+                            : 'border-white/25 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: sw.hex }}
+                      />
+                    );
+                  })}
+                </div>
+                <label
+                  title="Chọn màu vầng sáng tùy ý"
+                  className="relative w-6 h-6 rounded-md border border-white/20 overflow-hidden cursor-pointer shrink-0"
+                  style={{ backgroundColor: barGlow.color }}
+                >
+                  <input
+                    type="color"
+                    value={barGlow.color}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        musicBarGlow: {
+                          ...resolveMusicBarGlow(prev.musicBarGlow),
+                          color: e.target.value.toUpperCase(),
+                        },
+                      }))
+                    }
+                    className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <AppleSlider
+              label="Cường độ"
+              accentColor="green"
+              min={0}
+              max={100}
+              step={1}
+              defaultValue={DEFAULT_MUSIC_BAR_GLOW.intensity}
+              value={barGlow.intensity}
+              formatValue={(v) => `${Math.round(v)}`}
+              onChange={(val) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  musicBarGlow: {
+                    ...resolveMusicBarGlow(prev.musicBarGlow),
+                    intensity: Math.round(val),
+                  },
+                }))
+              }
+            />
+
+            <AppleSlider
+              label="Độ tỏa"
+              accentColor="green"
+              min={8}
+              max={100}
+              step={1}
+              defaultValue={DEFAULT_MUSIC_BAR_GLOW.spread}
+              value={barGlow.spread}
+              formatValue={(v) => `${Math.round(v)}px`}
+              onChange={(val) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  musicBarGlow: {
+                    ...resolveMusicBarGlow(prev.musicBarGlow),
+                    spread: Math.round(val),
+                  },
+                }))
+              }
+            />
+
+            <div className="pt-0.5 flex justify-end">
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    musicBarGlow: { ...DEFAULT_MUSIC_BAR_GLOW },
                   }))
                 }
                 className="h-6 px-2.5 rounded-md bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.07] text-[11px] font-medium text-white/75 hover:text-white inline-flex items-center gap-1 transition-colors"

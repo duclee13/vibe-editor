@@ -7,6 +7,7 @@ import {
   DEFAULT_BLUR_RAMP_DURATION,
   DEFAULT_COLOR_GRADE,
   DEFAULT_END_FADE_OUT,
+  DEFAULT_MUSIC_BAR_GLOW,
   DEFAULT_MUSIC_BAR_SHADOW,
   DEFAULT_STAR_ROTATION_SPEED,
   ProjectConfig,
@@ -85,6 +86,16 @@ async function runSmokeTest(): Promise<void> {
   ) {
     throw new Error(
       `Unexpected musicBarShadow defaults: ${JSON.stringify(defaultProjCheck.musicBarShadow)}`
+    );
+  }
+  if (
+    !defaultProjCheck.musicBarGlow?.enabled ||
+    defaultProjCheck.musicBarGlow.color !== DEFAULT_MUSIC_BAR_GLOW.color ||
+    defaultProjCheck.musicBarGlow.intensity !== DEFAULT_MUSIC_BAR_GLOW.intensity ||
+    defaultProjCheck.musicBarGlow.spread !== DEFAULT_MUSIC_BAR_GLOW.spread
+  ) {
+    throw new Error(
+      `Unexpected musicBarGlow defaults: ${JSON.stringify(defaultProjCheck.musicBarGlow)}`
     );
   }
   const eqClauseCheck = buildFfmpegColorGradeClause(defaultProjCheck);
@@ -550,7 +561,77 @@ async function runSmokeTest(): Promise<void> {
       );
     }
     console.log(
-      `[smoke-test] Row 2 Music Bar outer shadow check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
+      `[smoke-test] Row 2 Music Bar outer shadow + backlit glow combined check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
+    );
+
+    // 3) Dedicated Backlit Rim Glow check (#7EF2A8 mint halo strictly outside Row 2, 0 before beat drop, fades cleanly to black at end)
+    const glowOnlyCfg: ProjectConfig = {
+      ...barProbeCfg,
+      musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
+      musicBarGlow: { enabled: true, color: '#7EF2A8', intensity: 22, spread: 38 },
+      fadeOut: { enabled: true, duration: 1.0, fadeVideo: true, fadeAudio: true },
+    };
+
+    const cGlowPre = createCanvas(cw, ch);
+    renderOverlayFrame(
+      cGlowPre.getContext('2d') as unknown as OverlayCanvasContext,
+      cw,
+      ch,
+      0.9, // < T0 + 0.12s (0.85 + 0.12 = 0.97s) -> must be ZERO glow before beat drop ramp!
+      glowOnlyCfg
+    );
+    const preGlowPx = cGlowPre.getContext('2d').getImageData(cw >> 1, barTop - 1, 1, 1).data;
+    if (preGlowPx[3] !== 0) {
+      throw new Error(`Backlit glow appeared before T0+0.12s ramp: alpha=${preGlowPx[3]}`);
+    }
+
+    const cGlowAct = createCanvas(cw, ch);
+    renderOverlayFrame(
+      cGlowAct.getContext('2d') as unknown as OverlayCanvasContext,
+      cw,
+      ch,
+      2.0,
+      glowOnlyCfg
+    );
+    const gCtx = cGlowAct.getContext('2d');
+    const topRimPx = gCtx.getImageData(cw >> 1, barTop - 1, 1, 1).data;
+    const topHaloMidPx = gCtx.getImageData(cw >> 1, barTop - 7, 1, 1).data;
+    const botRimPx = gCtx.getImageData(cw >> 1, barBottom, 1, 1).data;
+    const glowInteriorPx = gCtx.getImageData(cw >> 1, barTop + 2, 1, 1).data;
+
+    if (
+      !(
+        topRimPx[1] > topRimPx[0] &&
+        topRimPx[3] > topHaloMidPx[3] &&
+        topHaloMidPx[3] > 2 &&
+        botRimPx[1] > botRimPx[0] &&
+        botRimPx[3] > 25 &&
+        glowInteriorPx[3] === 0
+      )
+    ) {
+      throw new Error(
+        `Backlit glow pixel check failed: topRim=${Array.from(topRimPx)}, mid=${Array.from(
+          topHaloMidPx
+        )}, botRim=${Array.from(botRimPx)}, interiorAlpha=${glowInteriorPx[3]}`
+      );
+    }
+
+    // End Fade Out cleanly fades backlit glow to pure black (#000000)
+    const cGlowEnd = createCanvas(cw, ch);
+    renderOverlayFrame(
+      cGlowEnd.getContext('2d') as unknown as OverlayCanvasContext,
+      cw,
+      ch,
+      4.0,
+      glowOnlyCfg,
+      { applyBlackFadeInCanvas: true }
+    );
+    const endPx = cGlowEnd.getContext('2d').getImageData(cw >> 1, barTop - 1, 1, 1).data;
+    if (endPx[0] !== 0 || endPx[1] !== 0 || endPx[2] !== 0 || endPx[3] !== 255) {
+      throw new Error(`End fade-out did not fade backlit glow to pure black: ${Array.from(endPx)}`);
+    }
+    console.log(
+      `[smoke-test] Row 2 Backlit Rim Glow (#7EF2A8, intensity=22, spread=38) check PASSED (topRimAlpha=${topRimPx[3]}, botRimAlpha=${botRimPx[3]}, interiorAlpha=0, endBlack=[0,0,0,255]).`
     );
   }
 
@@ -599,6 +680,7 @@ async function runSmokeTest(): Promise<void> {
       ...testConfig,
       atmosphere: { ...testConfig.atmosphere, lightSlashEnabled: false },
       musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
+      musicBarGlow: { enabled: false, color: '#7EF2A8', intensity: 0, spread: 38 },
       fadeOut: { enabled: false, duration: 1.8, fadeVideo: false, fadeAudio: false },
       lyrics: [],
     };
