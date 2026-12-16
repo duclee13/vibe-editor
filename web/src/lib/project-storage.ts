@@ -1,6 +1,7 @@
 import {
   ProjectConfig,
   createDefaultProjectConfig,
+  isLegacyUntouchedDemoLyrics,
   normalizeProjectConfig,
 } from '../../../shared/schema';
 import { BackgroundExportJob, SavedProjectRecord } from './studio-types';
@@ -41,11 +42,16 @@ export function loadProjectsFromStorage(): {
       if (Array.isArray(parsed) && parsed.length > 0) {
         const normalized = parsed
           .filter((item) => item && item.id && item.config)
-          .map((item) => ({
-            id: item.id,
-            updatedAt: Number(item.updatedAt) || Date.now(),
-            config: normalizeProjectConfig(item.config),
-          }));
+          .map((item) => {
+            const cleanedRaw: ProjectConfig = isLegacyUntouchedDemoLyrics(item.config.lyrics)
+              ? { ...item.config, lyrics: [], lyricLaneCount: 0 }
+              : item.config;
+            return {
+              id: item.id,
+              updatedAt: Number(item.updatedAt) || Date.now(),
+              config: normalizeProjectConfig(cleanedRaw),
+            };
+          });
 
         if (normalized.length > 0) {
           const activeExists = normalized.some((p) => p.id === savedActive);

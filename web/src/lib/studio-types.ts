@@ -7,6 +7,7 @@ export type CropWorkspaceTarget = 'video01' | 'video02' | 'strip';
 
 export type SelectedTimelineItem =
   | { kind: 'lyric'; segmentId: string }
+  | { kind: 'header' }
   | { kind: 'video02' }
   | { kind: 'video01' }
   | { kind: 'bgm' }
@@ -20,6 +21,7 @@ export interface LoadedMediaStatus {
 }
 
 export interface TrackVisibilityState {
+  header?: boolean;
   video02: boolean;
   video01: boolean;
   bgm: boolean;

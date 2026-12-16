@@ -16,11 +16,13 @@ import {
   createDefaultLyricLine,
   createDefaultLyricStyle,
   createDefaultProjectConfig,
+  getProgramDuration,
   parseEditorialHeaderFromFilename,
 } from '../../shared/schema';
 import {
   OverlayCanvasContext,
   computeActiveBarRect,
+  computeHeaderBlockBounds,
   computeStaggeredWordStarts,
   computeTimelineEnvelope,
   renderOverlayFrame,
@@ -67,8 +69,16 @@ async function runSmokeTest(): Promise<void> {
     );
   }
 
-  // Verify default High-Contrast Color Grade & Row 2 Music Bar Outer Shadow defaults
+  // Verify default clean non-lyrics state (lyrics: [], lyricLaneCount: 0), High-Contrast Color Grade & Row 2 Music Bar Shadow/Glow
   const defaultProjCheck = createDefaultProjectConfig();
+  if (
+    defaultProjCheck.lyrics.length !== 0 ||
+    (defaultProjCheck.lyricLaneCount ?? 0) !== 0
+  ) {
+    throw new Error(
+      `Expected clean 0-lyrics default project (lyrics=[], lyricLaneCount=0), got lyrics=${defaultProjCheck.lyrics.length}, laneCount=${defaultProjCheck.lyricLaneCount}`
+    );
+  }
   if (
     !defaultProjCheck.colorGrade?.enabled ||
     defaultProjCheck.colorGrade.contrast !== DEFAULT_COLOR_GRADE.contrast ||
@@ -230,9 +240,9 @@ async function runSmokeTest(): Promise<void> {
 
   const testConfig: ProjectConfig = {
     version: '1.0.0',
-    projectName: 'Smoke Test 4K Luminous Auto-Glow & Multi-Lane',
+    projectName: 'Smoke Test 4K Non-Lyrics Master (Editorial Header + T0 Drop + Backlit Glow)',
     templateId: 'spotify-rain',
-    lyricLaneCount: 2,
+    lyricLaneCount: 0,
     bgm: {
       fileName: 'bgm.mp3',
       duration: 4.0,
@@ -241,7 +251,7 @@ async function runSmokeTest(): Promise<void> {
       speed: 1,
       volume: 1,
       fadeIn: 0.2,
-      fadeOut: 0.5,
+      fadeOut: 0,
     },
     video01: {
       fileName: 'video01.mp4',
@@ -286,10 +296,17 @@ async function runSmokeTest(): Promise<void> {
       showStar: true,
       starRotationSpeed: -36,
       yNormalized: null,
+      fontFamily: 'Montserrat',
+      titleSize: 29,
+      subtitleSize: 13,
+      creditSize: 12.5,
+      starSize: 10.2,
+      letterSpacing: 7.4,
+      glowIntensity: 46,
     },
     atmosphere: {
       lightSlashEnabled: true,
-      lightSlashTime: 0.68,
+      lightSlashTime: 0.6,
       lightSlashDuration: 0.4,
       outroMode: 'fade-to-black',
       outroDuration: 1.0,
@@ -300,102 +317,10 @@ async function runSmokeTest(): Promise<void> {
       fadeVideo: true,
       fadeAudio: true,
     },
-    lyrics: [
-      // Lower lane (laneIndex: 1) placed first in array — must still render BEHIND laneIndex: 0!
-      {
-        id: 'seg-lower-lane-1',
-        startTime: 1.1,
-        endTime: 3.25,
-        laneIndex: 1,
-        yNormalized: 0.88,
-        colorMode: 'accent-all',
-        accentColor: '#3B82F6',
-        colorTransitionProgress: 0.5,
-        colorTransitionDuration: 0.3,
-        glowIntensity: 0.85,
-        glowMode: 'auto',
-        fontScale: 0.72,
-        lines: [
-          createDefaultLyricLine(
-            'bg-l1',
-            'FOREVER IN THE NIGHT · ECHO LANE 2',
-            1.1,
-            0.5,
-            [1.1, 1.18, 1.26, 1.34, 1.42, 1.5, 1.58]
-          ),
-        ],
-      },
-      // Top lane (laneIndex: 0) — Rich Character Spans + Drop Shadow + Glow 30/80 + Dual-Duration In/Out!
-      {
-        id: 'seg-top-lane-0',
-        startTime: 1.1,
-        endTime: 3.25,
-        laneIndex: 0,
-        yNormalized: 0.75,
-        colorMode: 'white-accent',
-        accentColor: '#D93838',
-        colorTransitionProgress: 0.6,
-        colorTransitionDuration: 0.35,
-        glowIntensity: 0.3,
-        glowMode: 'auto',
-        fontScale: 1,
-        style: createDefaultLyricStyle({
-          glowEnabled: true,
-          autoGlow: true,
-          glowIntensity: 30,
-          glowSpread: 80,
-          shadowEnabled: true,
-          shadowColor: '#000000',
-          shadowOpacity: 85,
-          shadowBlur: 14,
-          shadowOffsetX: 3,
-          shadowOffsetY: 6,
-          bgEnabled: true,
-          bgColor: '#09090B',
-          bgOpacity: 35,
-          bgPadding: 14,
-          bgRadius: 12,
-          totalInDuration: 1.2,
-          perWordInDuration: 0.25,
-          totalOutDuration: 0.35,
-          loopPreset: 'float',
-          loopIntensity: 35,
-          animIn: {
-            preset: 'kinetic-word',
-            duration: 0.25,
-            direction: 'left',
-            distance: 24,
-            startScale: 1,
-            endScale: 1,
-            wordStaggerMs: 0,
-            easing: 'expo-out',
-            easingIntensity: 85,
-            motionBlur: 45,
-          },
-        }),
-        lines: [
-          {
-            ...createDefaultLyricLine(
-              'l1',
-              'Mùa thu mang giấc mơ quay về',
-              1.1,
-              0.8
-            ),
-            spans: [
-              { text: 'Mùa thu ', bold: true, color: '#FFFFFF', glowAuto: true },
-              { text: 'mang giấc mơ ', bold: true, italic: true, underline: true, color: '#F2B705', glowAuto: true },
-              { text: 'quay về', bold: true, color: '#D93838', glowAuto: false, glowColor: '#FF8080' },
-            ],
-          },
-          createDefaultLyricLine(
-            'l2',
-            'Vẫn nguyên vẹn như hôm nào',
-            1.95,
-            0.75
-          ),
-        ],
-      },
-    ],
+    colorGrade: { ...DEFAULT_COLOR_GRADE },
+    musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
+    musicBarGlow: { ...DEFAULT_MUSIC_BAR_GLOW },
+    lyrics: [],
     render: {
       resolution: '4k',
       fps: 60,
@@ -403,6 +328,22 @@ async function runSmokeTest(): Promise<void> {
       entryBezier: [0.16, 1, 0.3, 1],
     },
   };
+
+  if (Math.abs(getProgramDuration(testConfig) - 4.0) > 1e-6) {
+    throw new Error(
+      `Expected 0-lyrics getProgramDuration=4.0s from BGM/V1, got ${getProgramDuration(testConfig)}`
+    );
+  }
+  const hdrBoundsCheck = computeHeaderBlockBounds(3840, 2860, testConfig);
+  if (
+    !hdrBoundsCheck.enabled ||
+    hdrBoundsCheck.width <= 100 ||
+    hdrBoundsCheck.height <= 60
+  ) {
+    throw new Error(
+      `Invalid computeHeaderBlockBounds at 4K: ${JSON.stringify(hdrBoundsCheck)}`
+    );
+  }
 
   fs.writeFileSync(projectJsonPath, JSON.stringify(testConfig, null, 2), 'utf8');
 
@@ -867,14 +808,18 @@ async function runSmokeTest(): Promise<void> {
   const vStream = probe.streams.find((s) => s.codec_type === 'video');
   const aStream = probe.streams.find((s) => s.codec_type === 'audio');
 
-  if (!vStream || vStream.width !== 3840 || vStream.height !== 2860) {
-    throw new Error(`Expected 3840x2860 video stream, got: ${JSON.stringify(vStream)}`);
+  if (!vStream || vStream.codec_name !== 'h264' || vStream.width !== 3840 || vStream.height !== 2860) {
+    throw new Error(`Expected H.264 3840x2860 video stream, got: ${JSON.stringify(vStream)}`);
   }
   if (vStream.r_frame_rate !== '60/1') {
     throw new Error(`Expected 60/1 frame rate, got: ${vStream.r_frame_rate}`);
   }
   if (!aStream || aStream.codec_name !== 'aac') {
     throw new Error(`Expected AAC audio stream, got: ${JSON.stringify(aStream)}`);
+  }
+  const probedDur = Number(probe.format.duration);
+  if (!Number.isFinite(probedDur) || Math.abs(probedDur - 4.0) > 0.2) {
+    throw new Error(`Expected 4.0s output duration for 0-lyrics master render, got: ${probe.format.duration}`);
   }
 
   const framePrePath = path.join(workDir, 'verify-frame-preblur.png');
@@ -912,7 +857,7 @@ async function runSmokeTest(): Promise<void> {
   ]);
 
   console.log(
-    '[smoke-test] SUCCESS! All 4K 60fps assertions passed (Drop Shadow, Glow 30/80, Dual-In Timing, Background Box, Loop & Multi-Lane Depth verified).'
+    '[smoke-test] SUCCESS! All 0-lyrics 4K 60fps master assertions passed (lyrics=[], 3-line Editorial Header, T0 drop choreography, Backlit Glow, High-Contrast Color Grade & End Fade-Out verified via ffprobe H.264 + AAC).'
   );
   console.log(`  - Pre-blur frame  : ${framePrePath}`);
   console.log(`  - Active 4K frame : ${frameActivePath}`);

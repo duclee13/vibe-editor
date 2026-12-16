@@ -18,6 +18,8 @@ import {
   Music,
   Plus,
   Scissors,
+  Sparkles,
+  Star,
   Trash2,
   Type,
   Video,
@@ -27,10 +29,12 @@ import {
 import {
   LyricSegment,
   ProjectConfig,
+  VIDEO02_CROSSFADE_DURATION,
   computeTimelineLimit,
   getEffectiveBgmDuration,
   getEffectiveVideoDuration,
   getLongestTimelineObjectEnd,
+  resolveHeaderConfig,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import {
@@ -98,6 +102,7 @@ interface TimelinePanelProps {
   onPasteAtPlayhead: () => void;
   onDuplicateSelected: () => void;
   onAddLane: () => void;
+  onAddFirstLyric?: () => void;
   onRegisterFitZoomHandler?: (fn: () => void) => void;
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
 }
@@ -126,7 +131,7 @@ type ArmedClipKind =
       origLane: number;
       currentLane: number;
     }
-  | { kind: 'v2-activate'; origActivateAt: number }
+  | { kind: 'header-activate' | 'v2-activate'; origActivateAt: number }
   | {
       kind: 'v1-end';
       origTrimEnd: number;
@@ -195,6 +200,7 @@ export default function TimelinePanel({
   onPasteAtPlayhead,
   onDuplicateSelected,
   onAddLane,
+  onAddFirstLyric,
   onRegisterFitZoomHandler,
   onUpdateConfig,
 }: TimelinePanelProps) {
@@ -272,13 +278,22 @@ export default function TimelinePanel({
   const timelineLimit = useMemo(() => computeTimelineLimit(config), [config]);
   const lastObjectEnd = useMemo(() => getLongestTimelineObjectEnd(config), [config]);
 
+  const hasLyricsWorkspace =
+    config.lyrics.length > 0 || Math.max(0, config.lyricLaneCount ?? 0) > 0;
+
   const laneCount = useMemo(() => {
+    if (!hasLyricsWorkspace) return 0;
     const maxSegLane = config.lyrics.reduce((m, s) => Math.max(m, s.laneIndex ?? 0), 0);
     return Math.max(1, config.lyricLaneCount ?? 1, maxSegLane + 1);
-  }, [config.lyricLaneCount, config.lyrics]);
+  }, [config.lyricLaneCount, config.lyrics, hasLyricsWorkspace]);
 
+  const headerTrackVisible = trackVisibility.header !== false;
   const isLyricsOnly =
-    !trackVisibility.video02 && !trackVisibility.video01 && !trackVisibility.bgm;
+    hasLyricsWorkspace &&
+    !headerTrackVisible &&
+    !trackVisibility.video02 &&
+    !trackVisibility.video01 &&
+    !trackVisibility.bgm;
 
   const clearOccupiedHover = useCallback(() => {
     if (occupiedHoverTimerRef.current) {
@@ -493,6 +508,8 @@ export default function TimelinePanel({
 
       if (target.kind === 'lyric-start' || target.kind === 'lyric-end') {
         onToggleSelectSegment(target.segmentId, false, { deferMobileSwitch: true });
+      } else if (target.kind === 'header-activate') {
+        onSelectItem({ kind: 'header' });
       } else if (target.kind === 'v2-activate') {
         onSelectItem({ kind: 'video02' });
       } else if (target.kind === 'v1-end') {
@@ -940,7 +957,7 @@ export default function TimelinePanel({
         return;
       }
 
-      if (t.kind === 'v2-activate') {
+      if (t.kind === 'header-activate' || t.kind === 'v2-activate') {
         const snapTargets = collectTimelineSnapTargets(config, {
           includePlayheadTime: currentTime,
           excludeV2Activate: true,
@@ -954,12 +971,17 @@ export default function TimelinePanel({
           minTime: 0,
           maxTime: Math.max(0.2, timelineLimit - 0.5),
         });
+        const nextT0 = Number(snapped.time.toFixed(2));
         setSnapGuideTime(snapped.snapGuideTime);
         onUpdateConfig((prev) => ({
           ...prev,
           activeBar: {
             ...prev.activeBar,
-            activateAt: Number(snapped.time.toFixed(2)),
+            activateAt: nextT0,
+          },
+          atmosphere: {
+            ...prev.atmosphere,
+            lightSlashTime: Math.max(0, Number((nextT0 - 0.25).toFixed(2))),
           },
         }));
         return;
@@ -1213,13 +1235,48 @@ export default function TimelinePanel({
   const v1EffDur = getEffectiveVideoDuration(config.video01);
   const bgmEffDur = getEffectiveBgmDuration(config.bgm);
   const playheadLeft = currentTime * pxPerSec;
-  const lyricsSectionHeight = Math.max(LANE_ROW_HEIGHT, laneCount * LANE_ROW_HEIGHT);
+  const t0Left = config.activeBar.activateAt * pxPerSec;
+  const lyricsSectionHeight = hasLyricsWorkspace
+    ? Math.max(LANE_ROW_HEIGHT, laneCount * LANE_ROW_HEIGHT)
+    : 0;
+
+  const resolvedHeader = useMemo(() => resolveHeaderConfig(config.header), [config.header]);
+  const cleanHeaderSubtitle = useMemo(
+    () => resolvedHeader.subtitle.replace(/^[\[\]\s]+|[\[\]\s]+$/g, '').trim(),
+    [resolvedHeader.subtitle]
+  );
+  const headerClipSummary = useMemo(() => {
+    if (!resolvedHeader.enabled) return 'Tiêu đề & Ngôi sao (Đang tắt)';
+    const titlePart = (resolvedHeader.songTitle || 'TIÊU ĐỀ').trim().toLocaleUpperCase('vi-VN');
+    const subPart = cleanHeaderSubtitle ? ` · [ ${cleanHeaderSubtitle.toLocaleLowerCase('vi-VN')} ]` : '';
+    const rawCred = (resolvedHeader.artistName || '').replace(/^[-–—\s]+|[-–—\s]+$/g, '').trim();
+    const credPart = rawCred
+      ? ` · ${resolvedHeader.flankingDashes ? `- ${rawCred.toLocaleUpperCase('vi-VN')} -` : rawCred.toLocaleUpperCase('vi-VN')}`
+      : '';
+    const starPart = resolvedHeader.showStar ? ' ★' : '';
+    return `${titlePart}${subPart}${credPart}${starPart}`;
+  }, [cleanHeaderSubtitle, resolvedHeader]);
+
+  const handleLockT0AtPlayhead = useCallback(() => {
+    const nextT0 = Number(clamp(currentTime, 0, Math.max(0.2, timelineLimit - 0.4)).toFixed(2));
+    onUpdateConfig((prev) => ({
+      ...prev,
+      activeBar: {
+        ...prev.activeBar,
+        activateAt: nextT0,
+      },
+      atmosphere: {
+        ...prev.atmosphere,
+        lightSlashTime: Math.max(0, Number((nextT0 - 0.25).toFixed(2))),
+      },
+    }));
+  }, [currentTime, onUpdateConfig, timelineLimit]);
 
   const toggleLyricsOnly = () => {
     if (isLyricsOnly) {
-      onTrackVisibilityChange({ video02: true, video01: true, bgm: true });
+      onTrackVisibilityChange({ header: true, video02: true, video01: true, bgm: true });
     } else {
-      onTrackVisibilityChange({ video02: false, video01: false, bgm: false });
+      onTrackVisibilityChange({ header: false, video02: false, video01: false, bgm: false });
     }
   };
 
@@ -1244,101 +1301,155 @@ export default function TimelinePanel({
         {/* Left Editing Actions */}
         <div className="flex items-center gap-1 shrink-0">
           <button
-            id="timeline-split-btn"
+            id="timeline-lock-t0-btn"
             type="button"
-            onClick={onSplitAtPlayhead}
-            title="Tách tại Playhead (Ctrl+B)"
-            className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1.5 transition-colors"
+            onClick={handleLockT0AtPlayhead}
+            title="Đặt mốc lên nhạc T0 (Tiêu đề + Video 02 + Mờ nền) ngay tại vị trí Playhead hiện tại"
+            className="h-7 px-2.5 rounded-lg bg-[#FFD60A]/14 hover:bg-[#FFD60A]/24 border border-[#FFD60A]/35 text-[11.5px] font-medium text-[#FFD60A] flex items-center gap-1.5 transition-colors"
           >
-            <Scissors className="w-3 h-3 text-[#0A84FF]" />
-            <span className="hidden sm:inline">Tách</span>
+            <Sparkles className="w-3 h-3 shrink-0" />
+            <span>Đặt T0 tại Playhead</span>
+            <span className="font-mono tabular-nums text-[10.5px] text-white/80">
+              ({config.activeBar.activateAt.toFixed(2)}s)
+            </span>
           </button>
 
-          <button
-            id="timeline-trim-left-btn"
-            type="button"
-            onClick={onTrimLeftAtPlayhead}
-            title="Cắt đầu tới Playhead (Q)"
-            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-          >
-            <ArrowLeftToLine className="w-3 h-3" />
-            <span className="hidden lg:inline">Q</span>
-          </button>
-
-          <button
-            id="timeline-trim-right-btn"
-            type="button"
-            onClick={onTrimRightAtPlayhead}
-            title="Cắt cuối tới Playhead (W)"
-            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-          >
-            <ArrowRightToLine className="w-3 h-3" />
-            <span className="hidden lg:inline">W</span>
-          </button>
-
-          <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
-
-          <button
-            id="timeline-copy-btn"
-            type="button"
-            onClick={onCopySelected}
-            title="Sao chép đối tượng (Ctrl+C)"
-            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-          >
-            <Copy className="w-3 h-3" />
-            <span className="hidden md:inline">Chép</span>
-          </button>
-          <button
-            id="timeline-paste-btn"
-            type="button"
-            onClick={onPasteAtPlayhead}
-            title="Dán tại Playhead (Ctrl+V)"
-            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-          >
-            <ClipboardPaste className="w-3 h-3" />
-            <span className="hidden md:inline">Dán</span>
-          </button>
-          <button
-            id="timeline-duplicate-btn"
-            type="button"
-            onClick={onDuplicateSelected}
-            title="Nhân bản thẳng hàng lên tầng trên (Ctrl+D)"
-            className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1.5 transition-colors"
-          >
-            <Files className="w-3 h-3 text-[#0A84FF]" />
-            <span className="hidden sm:inline">Nhân bản</span>
-          </button>
-
-          {selectedSegmentIds.length > 0 && (
+          {!hasLyricsWorkspace && onAddFirstLyric && (
             <button
-              id="timeline-delete-selected-btn"
+              id="timeline-add-lyrics-btn"
               type="button"
-              onClick={onDeleteSelected}
-              title="Xóa đối tượng đang chọn (Delete / Backspace)"
-              className="h-7 px-2.5 rounded-lg bg-[#FF453A]/15 hover:bg-[#FF453A]/25 border border-[#FF453A]/35 text-[11.5px] text-[#FF6961] font-medium flex items-center gap-1 transition-colors"
+              onClick={onAddFirstLyric}
+              title="Mở thêm rãnh Lyrics tùy chọn nếu bạn muốn chèn lời bài hát"
+              className="h-7 px-2.5 rounded-lg bg-white/[0.045] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/65 hover:text-white flex items-center gap-1 transition-colors"
             >
-              <Trash2 className="w-3 h-3" />
-              <span className="tabular-nums">Xóa ({selectedSegmentIds.length})</span>
+              <Plus className="w-3 h-3 text-[#0A84FF]" />
+              <span>Thêm Lyrics</span>
             </button>
+          )}
+
+          {hasLyricsWorkspace && (
+            <>
+              <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
+
+              <button
+                id="timeline-split-btn"
+                type="button"
+                onClick={onSplitAtPlayhead}
+                title="Tách tại Playhead (Ctrl+B)"
+                className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1.5 transition-colors"
+              >
+                <Scissors className="w-3 h-3 text-[#0A84FF]" />
+                <span className="hidden sm:inline">Tách</span>
+              </button>
+
+              <button
+                id="timeline-trim-left-btn"
+                type="button"
+                onClick={onTrimLeftAtPlayhead}
+                title="Cắt đầu tới Playhead (Q)"
+                className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+              >
+                <ArrowLeftToLine className="w-3 h-3" />
+                <span className="hidden lg:inline">Q</span>
+              </button>
+
+              <button
+                id="timeline-trim-right-btn"
+                type="button"
+                onClick={onTrimRightAtPlayhead}
+                title="Cắt cuối tới Playhead (W)"
+                className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+              >
+                <ArrowRightToLine className="w-3 h-3" />
+                <span className="hidden lg:inline">W</span>
+              </button>
+
+              <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
+
+              <button
+                id="timeline-copy-btn"
+                type="button"
+                onClick={onCopySelected}
+                title="Sao chép đối tượng (Ctrl+C)"
+                className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+              >
+                <Copy className="w-3 h-3" />
+                <span className="hidden md:inline">Chép</span>
+              </button>
+              <button
+                id="timeline-paste-btn"
+                type="button"
+                onClick={onPasteAtPlayhead}
+                title="Dán tại Playhead (Ctrl+V)"
+                className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+              >
+                <ClipboardPaste className="w-3 h-3" />
+                <span className="hidden md:inline">Dán</span>
+              </button>
+              <button
+                id="timeline-duplicate-btn"
+                type="button"
+                onClick={onDuplicateSelected}
+                title="Nhân bản thẳng hàng lên tầng trên (Ctrl+D)"
+                className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1.5 transition-colors"
+              >
+                <Files className="w-3 h-3 text-[#0A84FF]" />
+                <span className="hidden sm:inline">Nhân bản</span>
+              </button>
+
+              {selectedSegmentIds.length > 0 && (
+                <button
+                  id="timeline-delete-selected-btn"
+                  type="button"
+                  onClick={onDeleteSelected}
+                  title="Xóa đối tượng đang chọn (Delete / Backspace)"
+                  className="h-7 px-2.5 rounded-lg bg-[#FF453A]/15 hover:bg-[#FF453A]/25 border border-[#FF453A]/35 text-[11.5px] text-[#FF6961] font-medium flex items-center gap-1 transition-colors"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span className="tabular-nums">Xóa ({selectedSegmentIds.length})</span>
+                </button>
+              )}
+            </>
           )}
         </div>
 
         {/* Right: Apple Pill Track Filters + Tactile Zoom */}
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="flex items-center rounded-full bg-white/[0.045] border border-white/[0.07] p-[2px] gap-[2px]">
+            {hasLyricsWorkspace && (
+              <button
+                id="toggle-lyrics-only-btn"
+                type="button"
+                onClick={toggleLyricsOnly}
+                title="Ẩn các rãnh Video & BGM để tập trung dựng Lyrics"
+                className={`h-6 px-2.5 rounded-full text-[11px] font-medium flex items-center gap-1 transition-all ${
+                  isLyricsOnly
+                    ? 'bg-[#0A84FF] text-white shadow-apple-sm'
+                    : 'text-white/65 hover:text-white'
+                }`}
+              >
+                {isLyricsOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                <span>Chỉ hiện Lyrics</span>
+              </button>
+            )}
+
             <button
-              id="toggle-lyrics-only-btn"
+              id="toggle-track-header-btn"
               type="button"
-              onClick={toggleLyricsOnly}
-              title="Ẩn các rãnh Video & BGM để tập trung dựng Lyrics"
-              className={`h-6 px-2.5 rounded-full text-[11px] font-medium flex items-center gap-1 transition-all ${
-                isLyricsOnly
-                  ? 'bg-[#0A84FF] text-white shadow-apple-sm'
-                  : 'text-white/65 hover:text-white'
+              onClick={() =>
+                onTrackVisibilityChange({
+                  ...trackVisibility,
+                  header: !headerTrackVisible,
+                })
+              }
+              title="Bật / tắt hiển thị rãnh Tiêu đề & Ngôi sao"
+              className={`hidden sm:inline-flex h-6 px-2 rounded-full text-[10.5px] font-mono items-center transition-all ${
+                headerTrackVisible
+                  ? 'bg-white/[0.11] text-white font-medium'
+                  : 'text-white/35 hover:text-white/70'
               }`}
             >
-              {isLyricsOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-              <span>Chỉ hiện Lyrics</span>
+              Tiêu đề
             </button>
 
             {(
@@ -1421,17 +1532,21 @@ export default function TimelinePanel({
       <div className="h-7 shrink-0 flex bg-[#0D0D10] border-b border-white/[0.08] relative z-40">
         {/* Left Corner Cell */}
         <div className="w-36 sm:w-44 shrink-0 bg-[#111114] border-r border-white/[0.08] px-2.5 flex items-center justify-between text-[10.5px] font-medium text-white/45">
-          <span>Lớp hiển thị</span>
-          <button
-            id="timeline-add-lane-btn"
-            type="button"
-            onClick={onAddLane}
-            title="Thêm tầng Lyrics mới"
-            className="px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] text-white/85 hover:text-white flex items-center gap-0.5 text-[10px] font-medium transition-colors"
-          >
-            <Plus className="w-2.5 h-2.5 text-[#0A84FF]" />
-            <span>Layer</span>
-          </button>
+          <span>4 rãnh chính</span>
+          {hasLyricsWorkspace ? (
+            <button
+              id="timeline-add-lane-btn"
+              type="button"
+              onClick={onAddLane}
+              title="Thêm tầng Lyrics mới"
+              className="px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] text-white/85 hover:text-white flex items-center gap-0.5 text-[10px] font-medium transition-colors"
+            >
+              <Plus className="w-2.5 h-2.5 text-[#0A84FF]" />
+              <span>Layer</span>
+            </button>
+          ) : (
+            <span className="font-mono tabular-nums text-[9.5px] text-white/35">Master</span>
+          )}
         </div>
 
         {/* Synchronized Horizontal Time Ruler */}
@@ -1554,84 +1669,83 @@ export default function TimelinePanel({
         >
           {/* Sticky Left Track / Layer Headers */}
           <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-[#111114] border-r border-white/[0.08] flex flex-col text-[11.5px]">
-            {/* Unified Lyrics Layers (Identical Type Icon, 0.2s Hold-Drag Reorder, Click Select All) */}
-            <div
-              style={{ height: `${lyricsSectionHeight}px` }}
-              className="border-b border-white/[0.08] flex flex-col shrink-0"
-            >
-              {Array.from({ length: laneCount }).map((_, laneIdx) => {
-                const layerClips = config.lyrics.filter(
-                  (s) => (s.laneIndex ?? 0) === laneIdx
-                );
-                const isLayerHighlighted =
-                  selectedLayerIndex === laneIdx ||
-                  (layerClips.length > 0 &&
-                    layerClips.every((s) => selectedSet.has(s.id)));
-                const isDraggingThisLayer =
-                  layerDrag !== null && layerDrag.fromLane === laneIdx;
-                const isHoldingThisLayer = holdingLayerIndex === laneIdx;
-                const isDragOver =
-                  layerDrag !== null &&
-                  layerDrag.overLane === laneIdx &&
-                  layerDrag.fromLane !== laneIdx;
+            {/* Optional Multi-Lane Lyrics Layers (Shown ONLY when user adds Lyrics) */}
+            {hasLyricsWorkspace && (
+              <div
+                style={{ height: `${lyricsSectionHeight}px` }}
+                className="border-b border-white/[0.08] flex flex-col shrink-0"
+              >
+                {Array.from({ length: laneCount }).map((_, laneIdx) => {
+                  const layerClips = config.lyrics.filter(
+                    (s) => (s.laneIndex ?? 0) === laneIdx
+                  );
+                  const isLayerHighlighted =
+                    selectedLayerIndex === laneIdx ||
+                    (layerClips.length > 0 &&
+                      layerClips.every((s) => selectedSet.has(s.id)));
+                  const isDraggingThisLayer =
+                    layerDrag !== null && layerDrag.fromLane === laneIdx;
+                  const isHoldingThisLayer = holdingLayerIndex === laneIdx;
+                  const isDragOver =
+                    layerDrag !== null &&
+                    layerDrag.overLane === laneIdx &&
+                    layerDrag.fromLane !== laneIdx;
 
-                return (
-                  <div
-                    key={`lane-hdr-${laneIdx}`}
-                    data-layer-header-index={laneIdx}
-                    style={{
-                      height: `${LANE_ROW_HEIGHT}px`,
-                      opacity: isDraggingThisLayer ? 0.55 : 1,
-                    }}
-                    onPointerDown={(e) => handleLayerHeaderPointerDown(e, laneIdx)}
-                    title="Nhấn để chọn toàn bộ Layer · Giữ 0.2s và kéo lên/xuống để đổi thứ tự chiều sâu"
-                    className={`group px-2 border-b last:border-b-0 border-white/[0.05] flex items-center justify-between gap-1 touch-none transition-all ${
-                      isDraggingThisLayer
-                        ? 'cursor-grabbing bg-[#0A84FF]/18 border-l-2 border-l-[#0A84FF] text-white'
-                        : isHoldingThisLayer
-                          ? 'cursor-grab bg-white/[0.08] text-white'
-                          : isLayerHighlighted
-                            ? 'cursor-pointer bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
-                            : 'cursor-pointer text-white/75 hover:bg-white/[0.04]'
-                    } ${
-                      isDragOver
-                        ? 'ring-1 ring-inset ring-[#0A84FF] bg-[#0A84FF]/12'
-                        : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <GripVertical className="w-3 h-3 text-white/30 group-hover:text-white/70 shrink-0" />
-                      {/* IDENTICAL Type Icon across ALL Lyrics Layers */}
-                      <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />
-                      <span className="truncate font-medium text-[11px] tabular-nums">
-                        Lyrics L{laneIdx + 1}
-                      </span>
-                    </div>
-
+                  return (
                     <div
-                      className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => e.stopPropagation()}
+                      key={`lane-hdr-${laneIdx}`}
+                      data-layer-header-index={laneIdx}
+                      style={{
+                        height: `${LANE_ROW_HEIGHT}px`,
+                        opacity: isDraggingThisLayer ? 0.55 : 1,
+                      }}
+                      onPointerDown={(e) => handleLayerHeaderPointerDown(e, laneIdx)}
+                      title="Nhấn để chọn toàn bộ Layer · Giữ 0.2s và kéo lên/xuống để đổi thứ tự chiều sâu"
+                      className={`group px-2 border-b last:border-b-0 border-white/[0.05] flex items-center justify-between gap-1 touch-none transition-all ${
+                        isDraggingThisLayer
+                          ? 'cursor-grabbing bg-[#0A84FF]/18 border-l-2 border-l-[#0A84FF] text-white'
+                          : isHoldingThisLayer
+                            ? 'cursor-grab bg-white/[0.08] text-white'
+                            : isLayerHighlighted
+                              ? 'cursor-pointer bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
+                              : 'cursor-pointer text-white/75 hover:bg-white/[0.04]'
+                      } ${
+                        isDragOver
+                          ? 'ring-1 ring-inset ring-[#0A84FF] bg-[#0A84FF]/12'
+                          : ''
+                      }`}
                     >
-                      <button
-                        type="button"
-                        disabled={laneIdx === 0}
-                        onClick={() => onReorderLayer(laneIdx, laneIdx - 1)}
-                        title="Đưa lên trên"
-                        className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-white disabled:opacity-20"
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <GripVertical className="w-3 h-3 text-white/30 group-hover:text-white/70 shrink-0" />
+                        <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />
+                        <span className="truncate font-medium text-[11px] tabular-nums">
+                          Lyrics L{laneIdx + 1}
+                        </span>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <ArrowUp className="w-2.5 h-2.5" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={laneIdx === laneCount - 1}
-                        onClick={() => onReorderLayer(laneIdx, laneIdx + 1)}
-                        title="Đưa xuống dưới"
-                        className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-white disabled:opacity-20"
-                      >
-                        <ArrowDown className="w-2.5 h-2.5" />
-                      </button>
-                      {(laneCount > 1 || layerClips.length > 0) && (
+                        <button
+                          type="button"
+                          disabled={laneIdx === 0}
+                          onClick={() => onReorderLayer(laneIdx, laneIdx - 1)}
+                          title="Đưa lên trên"
+                          className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-white disabled:opacity-20"
+                        >
+                          <ArrowUp className="w-2.5 h-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={laneIdx === laneCount - 1}
+                          onClick={() => onReorderLayer(laneIdx, laneIdx + 1)}
+                          title="Đưa xuống dưới"
+                          className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-white disabled:opacity-20"
+                        >
+                          <ArrowDown className="w-2.5 h-2.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => onDeleteLayer(laneIdx)}
@@ -1640,13 +1754,29 @@ export default function TimelinePanel({
                         >
                           <Trash2 className="w-2.5 h-2.5" />
                         </button>
-                      )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
 
+            {/* Track 1: Tiêu đề & Ngôi sao (Header) */}
+            {headerTrackVisible && (
+              <div
+                onClick={() => onSelectItem({ kind: 'header' })}
+                className={`h-9 border-b border-white/[0.07] px-2.5 flex items-center gap-2 text-white/85 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
+                  selectedItem.kind === 'header'
+                    ? 'bg-[#FFD60A]/14 border-l-2 border-l-[#FFD60A] text-white'
+                    : ''
+                }`}
+              >
+                <Star className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
+                <span className="truncate font-medium text-[11px]">Tiêu đề & Ngôi sao</span>
+              </div>
+            )}
+
+            {/* Track 2: Video 02 (Hàng 2/5) */}
             {trackVisibility.video02 && (
               <div
                 onClick={() => onSelectItem({ kind: 'video02' })}
@@ -1661,6 +1791,7 @@ export default function TimelinePanel({
               </div>
             )}
 
+            {/* Track 3: Video 01 (145:108) */}
             {trackVisibility.video01 && (
               <div
                 onClick={() => onSelectItem({ kind: 'video01' })}
@@ -1675,10 +1806,13 @@ export default function TimelinePanel({
               </div>
             )}
 
+            {/* Track 4: Nhạc nền BGM */}
             {trackVisibility.bgm && (
               <div
                 onClick={() => onSelectItem({ kind: 'bgm' })}
-                className={`h-12 px-2.5 flex items-center gap-2 text-white/80 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
+                className={`${
+                  hasLyricsWorkspace ? 'h-12' : 'h-14'
+                } px-2.5 flex items-center gap-2 text-white/80 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
                   selectedItem.kind === 'bgm'
                     ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
                     : ''
@@ -1696,195 +1830,266 @@ export default function TimelinePanel({
             style={{ width: `${trackPixelWidth}px` }}
             className="relative flex flex-col shrink-0"
           >
-            {/* Multi-Lane Lyrics Track Area */}
-            <div
-              ref={lyricsLanesRef}
-              style={{ height: `${lyricsSectionHeight}px` }}
-              onPointerDown={(e) => {
-                if (e.target === e.currentTarget) {
-                  onClearSelection();
-                  onSeek(clientXToRawTime(e.clientX));
-                }
-              }}
-              className="border-b border-white/[0.08] relative shrink-0"
-            >
-              {Array.from({ length: laneCount }).map((_, idx) => {
-                const isLayerDropTarget =
-                  layerDrag !== null &&
-                  layerDrag.overLane === idx &&
-                  layerDrag.fromLane !== idx;
+            {/* Optional Multi-Lane Lyrics Track Area */}
+            {hasLyricsWorkspace && (
+              <div
+                ref={lyricsLanesRef}
+                style={{ height: `${lyricsSectionHeight}px` }}
+                onPointerDown={(e) => {
+                  if (e.target === e.currentTarget) {
+                    onClearSelection();
+                    onSeek(clientXToRawTime(e.clientX));
+                  }
+                }}
+                className="border-b border-white/[0.08] relative shrink-0"
+              >
+                {Array.from({ length: laneCount }).map((_, idx) => {
+                  const isLayerDropTarget =
+                    layerDrag !== null &&
+                    layerDrag.overLane === idx &&
+                    layerDrag.fromLane !== idx;
 
-                return (
+                  return (
+                    <div
+                      key={`lane-row-bg-${idx}`}
+                      style={{
+                        top: `${idx * LANE_ROW_HEIGHT}px`,
+                        height: `${LANE_ROW_HEIGHT}px`,
+                      }}
+                      className={`absolute inset-x-0 border-b last:border-b-0 border-white/[0.04] pointer-events-none transition-colors ${
+                        isLayerDropTarget
+                          ? 'bg-[#0A84FF]/12 border-b-[#0A84FF]'
+                          : selectedLayerIndex === idx
+                            ? 'bg-white/[0.03]'
+                            : ''
+                      }`}
+                    />
+                  );
+                })}
+
+                {/* 0.75s Occupied-Hover Insertion Line Showing Where New Layer Spawns Directly ABOVE (ON TOP) */}
+                {occupiedHoverIndicator && (
                   <div
-                    key={`lane-row-bg-${idx}`}
                     style={{
-                      top: `${idx * LANE_ROW_HEIGHT}px`,
-                      height: `${LANE_ROW_HEIGHT}px`,
+                      left: `${occupiedHoverIndicator.startTime * pxPerSec}px`,
+                      top: `${Math.max(1, occupiedHoverIndicator.laneIndex * LANE_ROW_HEIGHT - 1)}px`,
+                      width: `${Math.max(
+                        120,
+                        (occupiedHoverIndicator.endTime - occupiedHoverIndicator.startTime) *
+                          pxPerSec
+                      )}px`,
                     }}
-                    className={`absolute inset-x-0 border-b last:border-b-0 border-white/[0.04] pointer-events-none transition-colors ${
-                      isLayerDropTarget
-                        ? 'bg-[#0A84FF]/12 border-b-[#0A84FF]'
-                        : selectedLayerIndex === idx
-                          ? 'bg-white/[0.03]'
-                          : ''
-                    }`}
-                  />
-                );
-              })}
+                    className="absolute h-1.5 z-30 pointer-events-none flex items-center"
+                  >
+                    <div className="w-full h-[2px] rounded-full bg-[#0A84FF] shadow-[0_0_8px_#0A84FF] animate-pulse" />
+                    <span className="ml-2 px-2 py-0.5 rounded-full bg-[#0A84FF] text-white font-medium text-[10px] whitespace-nowrap shadow-md flex items-center gap-1">
+                      <Layers className="w-2.5 h-2.5" />
+                      <span>Giữ 0.75s → Chèn Layer trên</span>
+                    </span>
+                  </div>
+                )}
 
-              {/* 0.75s Occupied-Hover Insertion Line Showing Where New Layer Spawns Directly ABOVE (ON TOP) */}
-              {occupiedHoverIndicator && (
+                {/* Lyric Clip Capsules */}
+                {config.lyrics.map((seg) => {
+                  const isBatchDraggingThis =
+                    activeClipDrag?.target.kind === 'lyric-batch-move' &&
+                    activeClipDrag.target.items.some((it) => it.id === seg.id);
+
+                  const isEdgeDraggingThis =
+                    activeClipDrag !== null &&
+                    (activeClipDrag.target.kind === 'lyric-start' ||
+                      activeClipDrag.target.kind === 'lyric-end') &&
+                    activeClipDrag.target.segmentId === seg.id;
+
+                  const isLayerDraggingThis =
+                    layerDrag !== null && (seg.laneIndex ?? 0) === layerDrag.fromLane;
+
+                  const isDraggingThis = isBatchDraggingThis || isEdgeDraggingThis;
+                  const isHoldingThis = holdingSegmentIds.has(seg.id);
+                  const stagedOrigin = stagedSpawnMap.get(seg.id);
+
+                  let effStart = seg.startTime;
+                  let effEnd = seg.endTime;
+                  let effLane = seg.laneIndex ?? 0;
+
+                  if (isBatchDraggingThis && activeClipDrag?.target.kind === 'lyric-batch-move') {
+                    const orig = activeClipDrag.target.items.find((it) => it.id === seg.id);
+                    if (orig) {
+                      effStart = Math.max(0, orig.origStart + activeClipDrag.deltaSec);
+                      effEnd = effStart + Math.max(0.25, orig.origEnd - orig.origStart);
+                      effLane = Math.max(0, orig.origLane + activeClipDrag.deltaLane);
+                    }
+                  } else if (
+                    isEdgeDraggingThis &&
+                    activeClipDrag &&
+                    (activeClipDrag.target.kind === 'lyric-start' ||
+                      activeClipDrag.target.kind === 'lyric-end')
+                  ) {
+                    effStart = activeClipDrag.previewStart ?? seg.startTime;
+                    effEnd = activeClipDrag.previewEnd ?? seg.endTime;
+                    effLane = activeClipDrag.target.currentLane;
+                  } else if (stagedOrigin) {
+                    effStart = stagedOrigin.fromStartTime;
+                    effEnd = stagedOrigin.fromEndTime;
+                    effLane = stagedOrigin.fromLaneIndex;
+                  }
+
+                  const left = effStart * pxPerSec;
+                  const width = Math.max(18, (effEnd - effStart) * pxPerSec);
+                  const top = effLane * LANE_ROW_HEIGHT + 3;
+                  const height = LANE_ROW_HEIGHT - 6;
+
+                  const isSel = selectedSet.has(seg.id);
+
+                  return (
+                    <div
+                      key={seg.id}
+                      data-segment-id={seg.id}
+                      data-lane-index={seg.laneIndex ?? 0}
+                      data-selected={isSel ? 'true' : 'false'}
+                      style={{
+                        left: `${left}px`,
+                        top: `${top}px`,
+                        width: `${width}px`,
+                        height: `${height}px`,
+                        opacity: isDraggingThis || isLayerDraggingThis ? 0.55 : 1,
+                        transition: isBatchDraggingThis
+                          ? DRAG_VERTICAL_TRANSITION
+                          : isEdgeDraggingThis
+                            ? 'none'
+                            : EASED_TRANSITION,
+                        zIndex: isDraggingThis ? 15 : isSel ? 10 : 5,
+                      }}
+                      onPointerDown={(e) => handleLyricClipPointerDown(e, seg)}
+                      className={`group/clip absolute rounded-[8px] border px-2.5 flex items-center overflow-hidden touch-none ${
+                        isDraggingThis
+                          ? 'cursor-grabbing bg-[#0A84FF]/35 border-white ring-2 ring-[#0A84FF] shadow-xl'
+                          : isHoldingThis
+                            ? 'cursor-grab bg-[#0A84FF]/28 border-white/80 ring-1 ring-[#0A84FF]'
+                            : isSel
+                              ? 'cursor-pointer bg-[#1E3A5F]/85 border-white/95 ring-1 ring-[#0A84FF]/80 shadow-md'
+                              : 'cursor-pointer bg-[#23232B] border-white/[0.12] hover:bg-[#2A2A34] hover:border-white/[0.24]'
+                      }`}
+                    >
+                      <div
+                        title="Kéo để chỉnh hoặc mở rộng điểm bắt đầu (0ms tức thì · tự chèn Layer trên nếu đè clip khác)"
+                        onPointerDown={(e) =>
+                          handleEdgePointerDown(e, {
+                            kind: 'lyric-start',
+                            segmentId: seg.id,
+                            origStart: seg.startTime,
+                            origEnd: seg.endTime,
+                            origLane: seg.laneIndex ?? 0,
+                            currentLane: seg.laneIndex ?? 0,
+                          })
+                        }
+                        className="absolute left-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize transition-colors"
+                      >
+                        <span className="w-[2px] h-3 rounded-full bg-white/40 group-hover/clip:bg-white/80" />
+                      </div>
+
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0 mr-1.5 pointer-events-none"
+                        style={{ backgroundColor: seg.accentColor || '#D93838' }}
+                      />
+                      <span className="text-[11px] font-medium text-white/95 truncate pointer-events-none">
+                        {seg.lines.map((l) => l.text).join(' / ')}
+                      </span>
+
+                      <div
+                        title="Kéo để chỉnh hoặc mở rộng điểm kết thúc (0ms tức thì · tự chèn Layer trên nếu đè clip khác)"
+                        onPointerDown={(e) =>
+                          handleEdgePointerDown(e, {
+                            kind: 'lyric-end',
+                            segmentId: seg.id,
+                            origStart: seg.startTime,
+                            origEnd: seg.endTime,
+                            origLane: seg.laneIndex ?? 0,
+                            currentLane: seg.laneIndex ?? 0,
+                          })
+                        }
+                        className="absolute right-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize transition-colors"
+                      >
+                        <span className="w-[2px] h-3 rounded-full bg-white/40 group-hover/clip:bg-white/80" />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Track 1: Tiêu đề & Ngôi sao (Header) — Anchored at T0 (`activateAt`) */}
+            {headerTrackVisible && (
+              <div
+                onPointerDown={(e) => {
+                  if (e.target === e.currentTarget) {
+                    onSeek(clientXToRawTime(e.clientX));
+                  }
+                }}
+                className="h-9 border-b border-white/[0.06] relative shrink-0"
+              >
                 <div
                   style={{
-                    left: `${occupiedHoverIndicator.startTime * pxPerSec}px`,
-                    top: `${Math.max(1, occupiedHoverIndicator.laneIndex * LANE_ROW_HEIGHT - 1)}px`,
+                    left: `${t0Left}px`,
                     width: `${Math.max(
-                      120,
-                      (occupiedHoverIndicator.endTime - occupiedHoverIndicator.startTime) *
+                      32,
+                      (Math.max(lastObjectEnd, config.activeBar.activateAt + 1) -
+                        config.activeBar.activateAt) *
                         pxPerSec
                     )}px`,
+                    opacity:
+                      activeClipDrag?.target.kind === 'header-activate'
+                        ? 0.55
+                        : resolvedHeader.enabled
+                          ? 1
+                          : 0.45,
+                    transition:
+                      activeClipDrag?.target.kind === 'header-activate' ||
+                      activeClipDrag?.target.kind === 'v2-activate'
+                        ? 'none'
+                        : EASED_TRANSITION,
                   }}
-                  className="absolute h-1.5 z-30 pointer-events-none flex items-center"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSelectItem({ kind: 'header' });
+                  }}
+                  className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden cursor-pointer ${
+                    selectedItem.kind === 'header'
+                      ? 'bg-[#382E12] border-white/90 ring-1 ring-[#FFD60A]/75'
+                      : 'bg-[#28210E]/90 border-[#FFD60A]/35 hover:border-[#FFD60A]/65'
+                  }`}
                 >
-                  <div className="w-full h-[2px] rounded-full bg-[#0A84FF] shadow-[0_0_8px_#0A84FF] animate-pulse" />
-                  <span className="ml-2 px-2 py-0.5 rounded-full bg-[#0A84FF] text-white font-medium text-[10px] whitespace-nowrap shadow-md flex items-center gap-1">
-                    <Layers className="w-2.5 h-2.5" />
-                    <span>Giữ 0.75s → Chèn Layer trên</span>
+                  {/* Draggable Start Edge Handle for Beat-Drop T0 */}
+                  <div
+                    onPointerDown={(e) =>
+                      handleEdgePointerDown(e, {
+                        kind: 'header-activate',
+                        origActivateAt: config.activeBar.activateAt,
+                      })
+                    }
+                    title="Kéo cạnh đầu để chỉnh trực tiếp mốc lên nhạc T0 khớp với sóng âm BGM"
+                    className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#FFD60A]/45 cursor-ew-resize"
+                  >
+                    <span className="w-[2px] h-3.5 rounded-full bg-[#FFD60A]" />
+                  </div>
+
+                  <div className="flex items-center gap-1.5 min-w-0 pl-1 pointer-events-none">
+                    <span className="px-1.5 py-[0.5px] rounded bg-[#FFD60A]/18 text-[#FFD60A] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
+                      {cleanHeaderSubtitle ? '3 dòng' : '2 dòng'}
+                    </span>
+                    <span className="text-[11px] font-medium text-white/95 truncate">
+                      {headerClipSummary}
+                    </span>
+                  </div>
+
+                  <span className="text-[10px] font-mono tabular-nums text-[#FFD60A] pointer-events-none shrink-0">
+                    T0={config.activeBar.activateAt.toFixed(2)}s
                   </span>
                 </div>
-              )}
+              </div>
+            )}
 
-              {/* Lyric Clip Capsules */}
-              {config.lyrics.map((seg) => {
-                const isBatchDraggingThis =
-                  activeClipDrag?.target.kind === 'lyric-batch-move' &&
-                  activeClipDrag.target.items.some((it) => it.id === seg.id);
-
-                const isEdgeDraggingThis =
-                  activeClipDrag !== null &&
-                  (activeClipDrag.target.kind === 'lyric-start' ||
-                    activeClipDrag.target.kind === 'lyric-end') &&
-                  activeClipDrag.target.segmentId === seg.id;
-
-                const isLayerDraggingThis =
-                  layerDrag !== null && (seg.laneIndex ?? 0) === layerDrag.fromLane;
-
-                const isDraggingThis = isBatchDraggingThis || isEdgeDraggingThis;
-                const isHoldingThis = holdingSegmentIds.has(seg.id);
-                const stagedOrigin = stagedSpawnMap.get(seg.id);
-
-                let effStart = seg.startTime;
-                let effEnd = seg.endTime;
-                let effLane = seg.laneIndex ?? 0;
-
-                if (isBatchDraggingThis && activeClipDrag?.target.kind === 'lyric-batch-move') {
-                  const orig = activeClipDrag.target.items.find((it) => it.id === seg.id);
-                  if (orig) {
-                    effStart = Math.max(0, orig.origStart + activeClipDrag.deltaSec);
-                    effEnd = effStart + Math.max(0.25, orig.origEnd - orig.origStart);
-                    effLane = Math.max(0, orig.origLane + activeClipDrag.deltaLane);
-                  }
-                } else if (
-                  isEdgeDraggingThis &&
-                  activeClipDrag &&
-                  (activeClipDrag.target.kind === 'lyric-start' ||
-                    activeClipDrag.target.kind === 'lyric-end')
-                ) {
-                  effStart = activeClipDrag.previewStart ?? seg.startTime;
-                  effEnd = activeClipDrag.previewEnd ?? seg.endTime;
-                  effLane = activeClipDrag.target.currentLane;
-                } else if (stagedOrigin) {
-                  effStart = stagedOrigin.fromStartTime;
-                  effEnd = stagedOrigin.fromEndTime;
-                  effLane = stagedOrigin.fromLaneIndex;
-                }
-
-                const left = effStart * pxPerSec;
-                const width = Math.max(18, (effEnd - effStart) * pxPerSec);
-                const top = effLane * LANE_ROW_HEIGHT + 3;
-                const height = LANE_ROW_HEIGHT - 6;
-
-                const isSel = selectedSet.has(seg.id);
-
-                return (
-                  <div
-                    key={seg.id}
-                    data-segment-id={seg.id}
-                    data-lane-index={seg.laneIndex ?? 0}
-                    data-selected={isSel ? 'true' : 'false'}
-                    style={{
-                      left: `${left}px`,
-                      top: `${top}px`,
-                      width: `${width}px`,
-                      height: `${height}px`,
-                      opacity: isDraggingThis || isLayerDraggingThis ? 0.55 : 1,
-                      transition: isBatchDraggingThis
-                        ? DRAG_VERTICAL_TRANSITION
-                        : isEdgeDraggingThis
-                          ? 'none'
-                          : EASED_TRANSITION,
-                      zIndex: isDraggingThis ? 15 : isSel ? 10 : 5,
-                    }}
-                    onPointerDown={(e) => handleLyricClipPointerDown(e, seg)}
-                    className={`group/clip absolute rounded-[8px] border px-2.5 flex items-center overflow-hidden touch-none ${
-                      isDraggingThis
-                        ? 'cursor-grabbing bg-[#0A84FF]/35 border-white ring-2 ring-[#0A84FF] shadow-xl'
-                        : isHoldingThis
-                          ? 'cursor-grab bg-[#0A84FF]/28 border-white/80 ring-1 ring-[#0A84FF]'
-                          : isSel
-                            ? 'cursor-pointer bg-[#1E3A5F]/85 border-white/95 ring-1 ring-[#0A84FF]/80 shadow-md'
-                            : 'cursor-pointer bg-[#23232B] border-white/[0.12] hover:bg-[#2A2A34] hover:border-white/[0.24]'
-                    }`}
-                  >
-                    {/* Instant 0ms Left Trim / Extend Handle */}
-                    <div
-                      title="Kéo để chỉnh hoặc mở rộng điểm bắt đầu (0ms tức thì · tự chèn Layer trên nếu đè clip khác)"
-                      onPointerDown={(e) =>
-                        handleEdgePointerDown(e, {
-                          kind: 'lyric-start',
-                          segmentId: seg.id,
-                          origStart: seg.startTime,
-                          origEnd: seg.endTime,
-                          origLane: seg.laneIndex ?? 0,
-                          currentLane: seg.laneIndex ?? 0,
-                        })
-                      }
-                      className="absolute left-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize transition-colors"
-                    >
-                      <span className="w-[2px] h-3 rounded-full bg-white/40 group-hover/clip:bg-white/80" />
-                    </div>
-
-                    <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0 mr-1.5 pointer-events-none"
-                      style={{ backgroundColor: seg.accentColor || '#D93838' }}
-                    />
-                    <span className="text-[11px] font-medium text-white/95 truncate pointer-events-none">
-                      {seg.lines.map((l) => l.text).join(' / ')}
-                    </span>
-
-                    {/* Instant 0ms Right Trim / Extend Handle */}
-                    <div
-                      title="Kéo để chỉnh hoặc mở rộng điểm kết thúc (0ms tức thì · tự chèn Layer trên nếu đè clip khác)"
-                      onPointerDown={(e) =>
-                        handleEdgePointerDown(e, {
-                          kind: 'lyric-end',
-                          segmentId: seg.id,
-                          origStart: seg.startTime,
-                          origEnd: seg.endTime,
-                          origLane: seg.laneIndex ?? 0,
-                          currentLane: seg.laneIndex ?? 0,
-                        })
-                      }
-                      className="absolute right-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize transition-colors"
-                    >
-                      <span className="w-[2px] h-3 rounded-full bg-white/40 group-hover/clip:bg-white/80" />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Video 02 Track */}
+            {/* Track 2: Video 02 (Hàng 2/5) — Synced to T0 with Clear 0.25s Fade-In */}
             {trackVisibility.video02 && (
               <div
                 onPointerDown={(e) => {
@@ -1896,27 +2101,58 @@ export default function TimelinePanel({
               >
                 <div
                   style={{
-                    left: `${config.activeBar.activateAt * pxPerSec}px`,
+                    left: `${t0Left}px`,
                     width: `${Math.max(
-                      24,
+                      28,
                       (Math.max(lastObjectEnd, config.activeBar.activateAt + 1) -
                         config.activeBar.activateAt) *
                         pxPerSec
                     )}px`,
                     opacity: activeClipDrag?.target.kind === 'v2-activate' ? 0.55 : 1,
                     transition:
-                      activeClipDrag?.target.kind === 'v2-activate' ? 'none' : EASED_TRANSITION,
+                      activeClipDrag?.target.kind === 'v2-activate' ||
+                      activeClipDrag?.target.kind === 'header-activate'
+                        ? 'none'
+                        : EASED_TRANSITION,
                   }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     onSelectItem({ kind: 'video02' });
                   }}
-                  className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between overflow-hidden cursor-pointer ${
+                  className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden cursor-pointer ${
                     selectedItem.kind === 'video02'
                       ? 'bg-[#153824] border-white/90 ring-1 ring-[#30D158]/70'
                       : 'bg-[#122B1D]/85 border-[#30D158]/35 hover:border-[#30D158]/65'
                   }`}
                 >
+                  {/* Visual 0.25s Fade-In Wedge Overlay */}
+                  <div
+                    style={{
+                      width: `${Math.max(16, Math.round(VIDEO02_CROSSFADE_DURATION * pxPerSec))}px`,
+                    }}
+                    className="absolute left-0 top-0 bottom-0 pointer-events-none overflow-hidden"
+                  >
+                    <svg
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      className="w-full h-full"
+                    >
+                      <polygon
+                        points="0,100 100,0 0,0"
+                        fill="rgba(0, 0, 0, 0.42)"
+                      />
+                      <line
+                        x1="0"
+                        y1="100"
+                        x2="100"
+                        y2="0"
+                        stroke="#30D158"
+                        strokeWidth="3"
+                        strokeOpacity="0.85"
+                      />
+                    </svg>
+                  </div>
+
                   <div
                     onPointerDown={(e) =>
                       handleEdgePointerDown(e, {
@@ -1924,15 +2160,22 @@ export default function TimelinePanel({
                         origActivateAt: config.activeBar.activateAt,
                       })
                     }
-                    title="Kéo mốc kích hoạt Dải nhạc Hàng 2/5 & Làm mờ nền"
-                    className="absolute left-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
+                    title="Kéo mốc lên nhạc T0 (Video 02 Fade-In 0.25s + Làm mờ nền)"
+                    className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
                   >
-                    <span className="w-[2px] h-3 rounded-full bg-[#30D158]" />
+                    <span className="w-[2px] h-3.5 rounded-full bg-[#30D158]" />
                   </div>
-                  <span className="text-[11px] font-medium text-white/90 truncate pointer-events-none pl-1">
-                    Hàng 2/5 · {config.video02.fileName} (σ={config.activeBar.blurStrength})
-                  </span>
-                  <span className="text-[10px] font-mono tabular-nums text-[#30D158] pointer-events-none">
+
+                  <div className="flex items-center gap-1.5 min-w-0 pl-1.5 z-[1] pointer-events-none">
+                    <span className="px-1.5 py-[0.5px] rounded bg-[#30D158]/20 text-[#30D158] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
+                      Fade 0.25s
+                    </span>
+                    <span className="text-[11px] font-medium text-white/90 truncate">
+                      Hàng 2/5 · {config.video02.fileName} (σ={config.activeBar.blurStrength})
+                    </span>
+                  </div>
+
+                  <span className="text-[10px] font-mono tabular-nums text-[#30D158] pointer-events-none shrink-0 z-[1]">
                     {config.activeBar.activateAt.toFixed(2)}s
                   </span>
                 </div>
@@ -2001,7 +2244,7 @@ export default function TimelinePanel({
               </div>
             )}
 
-            {/* BGM Audio Track */}
+            {/* Track 4: Nhạc nền BGM — High-Detail Waveform for Beat-Drop T0 Alignment */}
             {trackVisibility.bgm && (
               <div
                 onPointerDown={(e) => {
@@ -2009,7 +2252,7 @@ export default function TimelinePanel({
                     onSeek(clientXToRawTime(e.clientX));
                   }
                 }}
-                className="h-12 relative shrink-0"
+                className={`${hasLyricsWorkspace ? 'h-12' : 'h-14'} relative shrink-0`}
               >
                 <div
                   style={{
@@ -2037,14 +2280,23 @@ export default function TimelinePanel({
                     <span className="font-mono text-white/55">{bgmEffDur.toFixed(2)}s</span>
                   </div>
 
-                  <div className="h-5 w-full flex items-end gap-[1.5px] pb-0.5 pointer-events-none">
-                    {waveformPeaks.map((peak, idx) => (
-                      <div
-                        key={idx}
-                        style={{ height: `${Math.round(peak * 100)}%` }}
-                        className="flex-1 min-w-[1px] bg-[#0A84FF]/70 rounded-t-[1px]"
-                      />
-                    ))}
+                  <div
+                    className={`${
+                      hasLyricsWorkspace ? 'h-5' : 'h-7'
+                    } w-full flex items-end gap-[1px] pb-0.5 pointer-events-none`}
+                  >
+                    {waveformPeaks.map((peak, idx) => {
+                      const isBeatPeak = peak >= 0.72;
+                      return (
+                        <div
+                          key={idx}
+                          style={{ height: `${Math.max(8, Math.round(peak * 100))}%` }}
+                          className={`flex-1 min-w-[1px] rounded-t-[1px] ${
+                            isBeatPeak ? 'bg-[#5AC8FA]/95' : 'bg-[#0A84FF]/65'
+                          }`}
+                        />
+                      );
+                    })}
                   </div>
 
                   <div
@@ -2065,6 +2317,12 @@ export default function TimelinePanel({
                 </div>
               </div>
             )}
+
+            {/* Vertical Beat-Drop T0 Reference Line Across All Tracks */}
+            <div
+              style={{ left: `${t0Left}px` }}
+              className="absolute top-0 bottom-0 w-[1px] border-l border-dashed border-[#FFD60A]/45 z-[18] pointer-events-none"
+            />
 
             {/* Snap Guide Vertical Line */}
             {snapGuideTime !== null && (

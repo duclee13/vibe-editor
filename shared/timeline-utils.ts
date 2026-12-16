@@ -209,14 +209,19 @@ export function insertEmptyLyricLaneBelow(
 /**
  * Auto-Delete Empty Layers:
  * Removes any completely empty lyric lane and densely re-indexes remaining occupied lanes
- * into 0, 1, 2, ... (L1, L2, L3, ...), always keeping at least 1 base Lyrics L1 layer.
+ * into 0, 1, 2, ... (L1, L2, L3, ...). When `lyrics` is empty, returns `laneCount = minLaneCount` (default 0)
+ * so non-lyrics projects display the clean 4-track master timeline with zero empty lyric rows.
  */
-export function compactLyricLanes(lyrics: LyricSegment[]): {
+export function compactLyricLanes(
+  lyrics: LyricSegment[],
+  minLaneCount = 0
+): {
   lyrics: LyricSegment[];
   laneCount: number;
 } {
+  const safeMin = Math.max(0, Math.floor(minLaneCount));
   if (!lyrics || lyrics.length === 0) {
-    return { lyrics: [], laneCount: 1 };
+    return { lyrics: [], laneCount: safeMin };
   }
 
   const occupied = Array.from(
@@ -235,7 +240,7 @@ export function compactLyricLanes(lyrics: LyricSegment[]): {
 
   return {
     lyrics: remapped,
-    laneCount: Math.max(1, occupied.length),
+    laneCount: Math.max(1, safeMin, occupied.length),
   };
 }
 
@@ -255,7 +260,7 @@ export function sanitizeAllLyricLaneCollisions(
   }
 ): { lyrics: LyricSegment[]; laneCount: number } {
   if (!lyrics || lyrics.length === 0) {
-    return { lyrics: [], laneCount: Math.max(1, options?.minLaneCount ?? 1) };
+    return { lyrics: [], laneCount: Math.max(0, Math.floor(options?.minLaneCount ?? 0)) };
   }
 
   const priority = options?.priorityIds;
@@ -332,7 +337,7 @@ export function sanitizeAllLyricLaneCollisions(
   const restoredOrder = lyrics.map((s) => placedById.get(s.id) ?? s);
 
   if (options?.compactEmptyLanes !== false) {
-    return compactLyricLanes(restoredOrder);
+    return compactLyricLanes(restoredOrder, options?.minLaneCount ?? 0);
   }
 
   const maxLane = restoredOrder.reduce((m, s) => Math.max(m, s.laneIndex ?? 0), 0);

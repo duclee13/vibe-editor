@@ -107,7 +107,7 @@ jobs:
             local label="$3"
             if [ -n "${url}" ]; then
               echo "Downloading ${label} from direct URL -> ${target}..."
-              curl -fSL --retry 3 --retry-delay 2 "${url}" -o "${target}.part"
+              curl -fsSL --retry 3 --retry-delay 2 "${url}" -o "${target}.part"
               if [ ! -s "${target}.part" ]; then
                 echo "Error: Downloaded ${label} from direct URL is empty!"
                 exit 1
@@ -232,6 +232,27 @@ jobs:
             echo "Workspace contents:"
             ls -la ./workspace
             exit 1
+          fi
+
+          # Normalize filenames with zero spaces to prevent any shell/FFmpeg path issues
+          if [ "${V1_PATH}" != "./workspace/video01.mp4" ]; then
+            cp -f "${V1_PATH}" "./workspace/video01.mp4"
+            if [ "${V2_PATH}" = "${V1_PATH}" ]; then
+              V2_PATH="./workspace/video01.mp4"
+            fi
+            V1_PATH="./workspace/video01.mp4"
+          fi
+          if [ "${V2_PATH}" != "${V1_PATH}" ] && [ "${V2_PATH}" != "./workspace/video02.mp4" ]; then
+            cp -f "${V2_PATH}" "./workspace/video02.mp4"
+            V2_PATH="./workspace/video02.mp4"
+          fi
+          if [ "${BGM_PATH}" != "./workspace/bgm.mp3" ]; then
+            EXT="${BGM_PATH##*.}"
+            NORM_BGM="./workspace/bgm.${EXT:-mp3}"
+            if [ "${BGM_PATH}" != "${NORM_BGM}" ]; then
+              cp -f "${BGM_PATH}" "${NORM_BGM}"
+              BGM_PATH="${NORM_BGM}"
+            fi
           fi
 
           EXTRA_ARGS=()

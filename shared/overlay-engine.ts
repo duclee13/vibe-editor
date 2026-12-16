@@ -18,6 +18,7 @@ import {
   getProgramDuration,
   resolveBlurRampDuration,
   resolveEndFadeOut,
+  resolveHeaderConfig,
   resolveMusicBarGlow,
   resolveMusicBarShadow,
   tokenizeWords,
@@ -578,6 +579,141 @@ export interface OverlayFontFamilies {
   familyMap?: Record<string, string>;
 }
 
+function resolveCanvasFontStack(
+  requestedFamily: string,
+  bold: boolean,
+  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>,
+  familyMap?: Record<string, string>
+): string {
+  const clean = (requestedFamily || 'Montserrat').trim().replace(/^['"]|['"]$/g, '');
+  if (familyMap && familyMap[clean]) {
+    return familyMap[clean];
+  }
+  if (clean.toLowerCase() === 'montserrat') {
+    return bold ? fonts.extraBold : fonts.semiBold;
+  }
+  return `"${clean}", ${bold ? fonts.extraBold : fonts.semiBold}`;
+}
+
+export interface HeaderBlockBounds {
+  enabled: boolean;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+  headerTopY: number;
+  titleY: number;
+  subtitleY: number;
+  creditY: number;
+  starY: number;
+  defaultTopY: number;
+  defaultTopNorm: number;
+}
+
+/**
+ * Computes deterministic pixel bounds and anchor coordinates for the 2-Line / 3-Line Editorial Header & Star block.
+ * Shared between `drawHeaderAndStar` and `CenterPlayer.tsx` direct vertical canvas drag hit-testing.
+ */
+export function computeHeaderBlockBounds(
+  width: number,
+  height: number,
+  config: ProjectConfig
+): HeaderBlockBounds {
+  const scale1080 = width / 1080;
+  const headerCfg = resolveHeaderConfig(config.header);
+
+  const rawTitle = (headerCfg.songTitle || '').trim();
+  const rawSubtitle = (headerCfg.subtitle || '')
+    .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
+    .trim();
+  const hasSubtitle = rawSubtitle.length > 0;
+  const rawCredit = (headerCfg.artistName || '')
+    .replace(/^[-–—\s]+|[-–—\s]+$/g, '')
+    .trim();
+
+  const barRect = computeActiveBarRect(width, height, config.activeBar);
+  const titleSize = Math.max(10, Math.round(headerCfg.titleSize * scale1080));
+  const subtitleSize = Math.max(8, Math.round(headerCfg.subtitleSize * scale1080));
+  const creditSize = Math.max(8, Math.round(headerCfg.creditSize * scale1080));
+  const outerR = Math.max(3, headerCfg.starSize * scale1080);
+
+  const defaultTopOffset = (hasSubtitle ? 34 : 42) * scale1080;
+  const defaultTopY = barRect.y + barRect.height + defaultTopOffset;
+  const defaultTopNorm = clamp(defaultTopY / Math.max(1, height), 0.32, 0.76);
+  const headerTopY =
+    headerCfg.yNormalized !== null
+      ? clamp(headerCfg.yNormalized, 0.05, 0.85) * height
+      : defaultTopY;
+
+  let yCursor = headerTopY;
+  const titleY = yCursor;
+  if (rawTitle.length > 0) {
+    yCursor += titleSize * (hasSubtitle ? 1.38 : 1.48);
+  }
+  const subtitleY = yCursor;
+  if (hasSubtitle) {
+    yCursor += subtitleSize * 1.66;
+  }
+  const creditY = yCursor;
+  if (rawCredit.length > 0) {
+    yCursor += creditSize * 1.82;
+  }
+  const starGap = (hasSubtitle ? 18 : 20) * scale1080;
+  const starY = yCursor + starGap;
+
+  const titleChars = Array.from(rawTitle).length;
+  const estTitleW =
+    titleChars > 0
+      ? titleChars * (titleSize * 0.68 + headerCfg.letterSpacing * scale1080)
+      : 0;
+  const subChars = hasSubtitle ? Array.from(rawSubtitle).length + 4 : 0;
+  const estSubW =
+    subChars > 0
+      ? subChars *
+        (subtitleSize * 0.58 + Math.max(0.5, headerCfg.letterSpacing * 0.297) * scale1080)
+      : 0;
+  const creditChars =
+    rawCredit.length > 0
+      ? Array.from(rawCredit).length + (headerCfg.flankingDashes ? 6 : 0)
+      : 0;
+  const estCreditW =
+    creditChars > 0
+      ? creditChars *
+        (creditSize * 0.64 + Math.max(1, headerCfg.letterSpacing * 0.676) * scale1080)
+      : 0;
+
+  const boxW = Math.min(
+    width * 0.92,
+    Math.max(160 * scale1080, estTitleW, estSubW, estCreditW, outerR * 5) + 34 * scale1080
+  );
+  const top = headerTopY - 10 * scale1080;
+  const bottomRaw = headerCfg.showStar
+    ? starY + outerR + 10 * scale1080
+    : yCursor + 8 * scale1080;
+  const bottom = Math.max(top + 34 * scale1080, bottomRaw);
+  const left = width / 2 - boxW / 2;
+  const right = width / 2 + boxW / 2;
+
+  return {
+    enabled: headerCfg.enabled,
+    left,
+    right,
+    top,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+    headerTopY,
+    titleY,
+    subtitleY,
+    creditY,
+    starY,
+    defaultTopY,
+    defaultTopNorm,
+  };
+}
+
 function tryApplyCanvasBlurFilter(ctx: OverlayCanvasContext, blurPx: number): boolean {
   if (!('filter' in ctx)) return false;
   try {
@@ -611,52 +747,43 @@ function drawHeaderAndStar(
   timeSec: number,
   overlayOutroFactor: number,
   config: ProjectConfig,
-  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>
+  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>,
+  familyMap?: Record<string, string>
 ): void {
-  if (!config.header.enabled || overlayOutroFactor <= 0.002) return;
+  const headerCfg = resolveHeaderConfig(config.header);
+  if (!headerCfg.enabled || overlayOutroFactor <= 0.002) return;
 
   const t0 = Math.max(0, config.activeBar.activateAt);
   if (timeSec < t0 + 0.17) return;
 
-  const rawTitle = (config.header.songTitle || '').trim();
-  const rawSubtitle = (config.header.subtitle || '')
+  const rawTitle = (headerCfg.songTitle || '').trim();
+  const rawSubtitle = (headerCfg.subtitle || '')
     .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
     .trim();
   const hasSubtitle = rawSubtitle.length > 0;
-  const rawCredit = (config.header.artistName || '')
+  const rawCredit = (headerCfg.artistName || '')
     .replace(/^[-–—\s]+|[-–—\s]+$/g, '')
     .trim();
-  const useFlankingDashes = config.header.flankingDashes !== false;
+  const useFlankingDashes = headerCfg.flankingDashes !== false;
 
-  const barRect = computeActiveBarRect(width, height, config.activeBar);
-  const titleSize = Math.max(13, Math.round(29 * scale1080));
-  const subtitleSize = Math.max(9, Math.round(titleSize * 0.45));
-  const creditSize = Math.max(9, Math.round(titleSize * 0.43));
+  const titleSize = Math.max(10, Math.round(headerCfg.titleSize * scale1080));
+  const subtitleSize = Math.max(8, Math.round(headerCfg.subtitleSize * scale1080));
+  const creditSize = Math.max(8, Math.round(headerCfg.creditSize * scale1080));
 
-  const defaultTopOffset = (hasSubtitle ? 34 : 42) * scale1080;
-  const headerTopY =
-    config.header.yNormalized !== null && config.header.yNormalized !== undefined
-      ? clamp(config.header.yNormalized, 0.05, 0.85) * height
-      : barRect.y + barRect.height + defaultTopOffset;
+  const titleFontStack = resolveCanvasFontStack(headerCfg.fontFamily, true, fonts, familyMap);
+  const subCreditFontStack = resolveCanvasFontStack(
+    headerCfg.fontFamily,
+    false,
+    fonts,
+    familyMap
+  );
 
+  const bounds = computeHeaderBlockBounds(width, height, config);
   const centerX = width / 2;
+  const { titleY, subtitleY, creditY, starY } = bounds;
 
-  // Fixed spatial layout anchors in Row 3–4 zone (zero layout jump as staggered objects enter!)
-  let yCursor = headerTopY;
-  const titleY = yCursor;
-  if (rawTitle.length > 0) {
-    yCursor += titleSize * (hasSubtitle ? 1.38 : 1.48);
-  }
-  const subtitleY = yCursor;
-  if (hasSubtitle) {
-    yCursor += subtitleSize * 1.66;
-  }
-  const creditY = yCursor;
-  if (rawCredit.length > 0) {
-    yCursor += creditSize * 1.82;
-  }
-  const starGap = (hasSubtitle ? 18 : 20) * scale1080;
-  const starY = yCursor + starGap;
+  const glowAlphaPeak = clamp(headerCfg.glowIntensity / 100, 0, 1);
+  const starGlowPeak = clamp((headerCfg.glowIntensity / 46) * 0.66, 0, 1);
 
   const HEADER_BEZIER: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
@@ -669,7 +796,7 @@ function drawHeaderAndStar(
 
     if (titleAlpha > 0.002) {
       const upperTitle = rawTitle.toLocaleUpperCase('vi-VN');
-      const finalTracking = 7.4 * scale1080;
+      const finalTracking = headerCfg.letterSpacing * scale1080;
       const titleScale = 1.05 - 0.05 * eTitle;
       const titleMidY = titleY + titleSize * 0.5;
 
@@ -681,7 +808,7 @@ function drawHeaderAndStar(
         ctx.scale(titleScale, titleScale);
         ctx.translate(-centerX, -titleMidY);
       }
-      ctx.font = `800 ${titleSize}px ${fonts.extraBold}`;
+      ctx.font = `800 ${titleSize}px ${titleFontStack}`;
 
       // Wide-to-normal letter-spacing collapse: total horizontal span starts ~3.2x wider
       // from center toward the edges (without stretching glyph shapes) and pulls inward to 1.0x
@@ -701,7 +828,7 @@ function drawHeaderAndStar(
 
       // Pass B: Soft white Auto-Glow rising smoothly with eTitle + pure white glyph core
       ctx.fillStyle = '#FFFFFF';
-      ctx.shadowColor = `rgba(255, 250, 244, ${(0.46 * eTitle).toFixed(3)})`;
+      ctx.shadowColor = `rgba(255, 250, 244, ${(glowAlphaPeak * eTitle).toFixed(3)})`;
       ctx.shadowBlur = (9 + 8 * eTitle) * scale1080;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 0;
@@ -719,12 +846,12 @@ function drawHeaderAndStar(
 
     if (subAlpha > 0.002) {
       const formattedSub = `[ ${rawSubtitle.toLocaleLowerCase('vi-VN')} ]`;
-      const subTracking = 2.2 * scale1080;
+      const subTracking = Math.max(0.5, headerCfg.letterSpacing * 0.297) * scale1080;
 
       ctx.save();
       ctx.globalAlpha = subAlpha;
       ctx.textBaseline = 'top';
-      ctx.font = `600 ${subtitleSize}px ${fonts.semiBold}`;
+      ctx.font = `600 ${subtitleSize}px ${subCreditFontStack}`;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
       ctx.shadowColor = 'rgba(0, 0, 0, 0.76)';
       ctx.shadowBlur = 8 * scale1080;
@@ -737,20 +864,20 @@ function drawHeaderAndStar(
 
   // ================= OBJECT 3: 5-POINT STAR `★` (Enters BEFORE Credit + -36°/s Counter-Clockwise) =================
   const starStart = t0 + (hasSubtitle ? 0.67 : 0.5);
-  if (config.header.showStar && timeSec >= starStart) {
+  if (headerCfg.showStar && timeSec >= starStart) {
     const pStar = clamp((timeSec - starStart) / 0.17, 0, 1);
     const eStar = solveCubicBezier(pStar, HEADER_BEZIER);
     const starAlpha = clamp(eStar * overlayOutroFactor, 0, 1);
 
     if (starAlpha > 0.002) {
-      const speedDeg = Number.isFinite(config.header.starRotationSpeed)
-        ? config.header.starRotationSpeed
+      const speedDeg = Number.isFinite(headerCfg.starRotationSpeed)
+        ? headerCfg.starRotationSpeed
         : DEFAULT_STAR_ROTATION_SPEED;
       const elapsedSinceT0 = Math.max(0, timeSec - t0);
       const angleRad = (elapsedSinceT0 * speedDeg * Math.PI) / 180;
 
-      const outerR = 10.2 * scale1080;
-      const innerR = 4.3 * scale1080;
+      const outerR = Math.max(3, headerCfg.starSize * scale1080);
+      const innerR = outerR * (4.3 / 10.2);
 
       ctx.save();
       ctx.globalAlpha = starAlpha;
@@ -761,7 +888,7 @@ function drawHeaderAndStar(
       ctx.shadowOffsetY = 2.2 * scale1080;
       drawFivePointStar(ctx, centerX, starY, outerR, innerR, angleRad);
 
-      ctx.shadowColor = 'rgba(255, 250, 242, 0.66)';
+      ctx.shadowColor = `rgba(255, 250, 242, ${starGlowPeak.toFixed(3)})`;
       ctx.shadowBlur = 15 * scale1080;
       ctx.shadowOffsetY = 0;
       drawFivePointStar(ctx, centerX, starY, outerR, innerR, angleRad);
@@ -779,13 +906,13 @@ function drawHeaderAndStar(
     if (creditAlpha > 0.002) {
       const upperCredit = rawCredit.toLocaleUpperCase('vi-VN');
       const formattedCredit = useFlankingDashes ? `-  ${upperCredit}  -` : upperCredit;
-      const creditTracking = 5.0 * scale1080;
+      const creditTracking = Math.max(1, headerCfg.letterSpacing * 0.676) * scale1080;
       const blurRadiusPx = (1 - eCredit) * 10 * scale1080;
 
       ctx.save();
       ctx.globalAlpha = creditAlpha;
       ctx.textBaseline = 'top';
-      ctx.font = `600 ${creditSize}px ${fonts.semiBold}`;
+      ctx.font = `600 ${creditSize}px ${subCreditFontStack}`;
 
       if (blurRadiusPx <= 0.35) {
         // Fully focused razor-sharp Credit line
@@ -1017,22 +1144,6 @@ interface ResolvedStyledWord {
   glyphs: Array<{ glyph: ResolvedGlyph; relX: number }>;
   startX: number;
   width: number;
-}
-
-function resolveCanvasFontStack(
-  requestedFamily: string,
-  bold: boolean,
-  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>,
-  familyMap?: Record<string, string>
-): string {
-  const clean = (requestedFamily || 'Montserrat').trim().replace(/^['"]|['"]$/g, '');
-  if (familyMap && familyMap[clean]) {
-    return familyMap[clean];
-  }
-  if (clean.toLowerCase() === 'montserrat') {
-    return bold ? fonts.extraBold : fonts.semiBold;
-  }
-  return `"${clean}", ${fonts.extraBold}`;
 }
 
 function buildGlyphFontCss(
@@ -1942,7 +2053,7 @@ export function renderOverlayFrame(
   // Intro Light Slash (just before blur activates)
   drawLightSlash(ctx, width, height, scale1080, timeSec, config);
 
-  // Editorial 2-Line / 3-Line Header + Ghost Fade-In Intro + Slow Rotating 5-point Star
+  // Editorial 2-Line / 3-Line Header + Staggered Beat-Drop Intro + Slow Rotating 5-point Star
   drawHeaderAndStar(
     ctx,
     width,
@@ -1951,7 +2062,8 @@ export function renderOverlayFrame(
     timeSec,
     envelope.overlayOutroFactor,
     config,
-    fonts
+    fonts,
+    options?.fontFamilies?.familyMap
   );
 
   // Multi-Lane Rich Character Kinetic Lyrics (Lane 0 drawn ON TOP of lower lanes) + Luminous Auto-Glow

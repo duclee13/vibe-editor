@@ -77,8 +77,9 @@ export async function GET(req: NextRequest) {
         ) ?? null
       : runs[0] ?? null;
 
-    // 2. Fetch artifacts if a matched run exists
+    // 2. Fetch artifacts & exact failed step diagnostics if a matched run exists
     let artifacts: Array<{ id: number; name: string; sizeInBytes: number; expired: boolean }> = [];
+    let failedStep: string | null = null;
     if (matchedRun) {
       const artRes = await fetch(
         `https://api.github.com/repos/${env.owner}/${env.repo}/actions/runs/${matchedRun.id}/artifacts`,
@@ -102,6 +103,48 @@ export async function GET(req: NextRequest) {
           sizeInBytes: a.size_in_bytes,
           expired: a.expired,
         }));
+      }
+
+      if (
+        matchedRun.status === 'completed' &&
+        matchedRun.conclusion &&
+        matchedRun.conclusion !== 'success'
+      ) {
+        try {
+          const jobsRes = await fetch(
+            `https://api.github.com/repos/${env.owner}/${env.repo}/actions/runs/${matchedRun.id}/jobs`,
+            {
+              headers: ghHeaders(env.token),
+              cache: 'no-store',
+            }
+          );
+          if (jobsRes.ok) {
+            const jobsJson = (await jobsRes.json()) as {
+              jobs?: Array<{
+                name?: string;
+                conclusion?: string | null;
+                steps?: Array<{ name?: string; conclusion?: string | null }>;
+              }>;
+            };
+            for (const job of jobsJson.jobs ?? []) {
+              const badStep = (job.steps ?? []).find(
+                (s) =>
+                  s.conclusion === 'failure' ||
+                  s.conclusion === 'timed_out' ||
+                  s.conclusion === 'cancelled'
+              );
+              if (badStep?.name) {
+                failedStep = badStep.name;
+                break;
+              }
+              if (job.conclusion && job.conclusion !== 'success' && job.name) {
+                failedStep = job.name;
+              }
+            }
+          }
+        } catch {
+          // non-fatal diagnostic fetch
+        }
       }
     }
 
@@ -162,6 +205,7 @@ export async function GET(req: NextRequest) {
             title: matchedRun.display_title || matchedRun.name || `Run #${matchedRun.id}`,
             status: matchedRun.status,
             conclusion: matchedRun.conclusion,
+            failedStep,
             htmlUrl: matchedRun.html_url,
             createdAt: matchedRun.created_at,
             updatedAt: matchedRun.updated_at,

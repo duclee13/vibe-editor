@@ -26,6 +26,7 @@ import {
 } from '../../../shared/schema';
 import {
   OverlayCanvasContext,
+  computeHeaderBlockBounds,
   layoutLyricSegment,
   normalizeOverlayFonts,
 } from '../../../shared/overlay-engine';
@@ -102,6 +103,12 @@ type CanvasManipState =
       pivotClientY: number;
       startAngleDeg: number;
       origRotationDeg: number;
+    }
+  | {
+      mode: 'header-move-y';
+      startClientY: number;
+      origYNorm: number;
+      defaultTopNorm: number;
     };
 
 interface LiveManipPatch {
@@ -204,6 +211,7 @@ export default function CenterPlayer({
   });
   const [manipState, setManipState] = useState<CanvasManipState | null>(null);
   const [livePatch, setLivePatch] = useState<LiveManipPatch | null>(null);
+  const [liveHeaderYNorm, setLiveHeaderYNorm] = useState<number | null>(null);
   const [snapGuides, setSnapGuides] = useState<{ vertical: boolean; horizontal: boolean }>({
     vertical: false,
     horizontal: false,
@@ -217,16 +225,24 @@ export default function CenterPlayer({
 
   const livePatchRef = useRef<LiveManipPatch | null>(null);
   livePatchRef.current = livePatch;
+  const liveHeaderYNormRef = useRef<number | null>(null);
+  liveHeaderYNormRef.current = liveHeaderYNorm;
 
   const effectiveConfig = useMemo<ProjectConfig>(() => {
-    if (!livePatch) return config;
+    if (!livePatch && liveHeaderYNorm === null) return config;
     return {
       ...config,
-      lyrics: config.lyrics.map((seg) =>
-        seg.id === livePatch.segmentId ? applyLiveManipToSegment(seg, livePatch) : seg
-      ),
+      header:
+        liveHeaderYNorm !== null
+          ? { ...config.header, yNormalized: liveHeaderYNorm }
+          : config.header,
+      lyrics: livePatch
+        ? config.lyrics.map((seg) =>
+            seg.id === livePatch.segmentId ? applyLiveManipToSegment(seg, livePatch) : seg
+          )
+        : config.lyrics,
     };
-  }, [config, livePatch]);
+  }, [config, liveHeaderYNorm, livePatch]);
 
   const outputDims = getOutputDimensions(effectiveConfig.render);
   const outputRatio = outputDims.width / Math.max(1, outputDims.height);
@@ -368,6 +384,48 @@ export default function CenterPlayer({
     selectedItem,
   ]);
 
+  // Compute subtle Apple vertical drag frame for Editorial Header & Star block
+  const headerGizmo = useMemo(() => {
+    if (
+      isFullscreen ||
+      !effectiveConfig.header.enabled ||
+      canvasCssSize.width <= 4 ||
+      canvasCssSize.height <= 4 ||
+      (selectedItem.kind !== 'header' && manipState?.mode !== 'header-move-y')
+    ) {
+      return null;
+    }
+
+    const bounds = computeHeaderBlockBounds(
+      renderSize.width,
+      renderSize.height,
+      effectiveConfig
+    );
+    const sx = canvasCssSize.width / Math.max(1, renderSize.width);
+    const sy = canvasCssSize.height / Math.max(1, renderSize.height);
+    const effectiveYNorm = effectiveConfig.header.yNormalized ?? bounds.defaultTopNorm;
+
+    return {
+      isActiveAtTime: currentTime >= Math.max(0, effectiveConfig.activeBar.activateAt) + 0.17,
+      cssLeft: bounds.left * sx,
+      cssTop: bounds.top * sy,
+      cssWidth: Math.max(60, bounds.width * sx),
+      cssHeight: Math.max(30, bounds.height * sy),
+      origYNorm: effectiveYNorm,
+      defaultTopNorm: bounds.defaultTopNorm,
+    };
+  }, [
+    canvasCssSize.height,
+    canvasCssSize.width,
+    currentTime,
+    effectiveConfig,
+    isFullscreen,
+    manipState?.mode,
+    renderSize.height,
+    renderSize.width,
+    selectedItem.kind,
+  ]);
+
   // Direct On-Canvas Move / Scale / Rotate Pointer Lifecycle (Single Undo/Redo Commit on Pointer-Up)
   useEffect(() => {
     if (!manipState) return;
@@ -377,6 +435,22 @@ export default function CenterPlayer({
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 4 || rect.height <= 4) return;
+
+      if (manipState.mode === 'header-move-y') {
+        const dyNorm = (e.clientY - manipState.startClientY) / rect.height;
+        let nextY = clamp(manipState.origYNorm + dyNorm, 0.34, 0.74);
+        let snapDefault = false;
+        if (!e.altKey && (e.buttons & 2) === 0) {
+          const threshY = CENTER_SNAP_PX / rect.height;
+          if (Math.abs(nextY - manipState.defaultTopNorm) <= threshY) {
+            nextY = manipState.defaultTopNorm;
+            snapDefault = true;
+          }
+        }
+        setSnapGuides({ vertical: false, horizontal: snapDefault });
+        setLiveHeaderYNorm(Number(nextY.toFixed(4)));
+        return;
+      }
 
       if (manipState.mode === 'move') {
         const dxNorm = (e.clientX - manipState.startClientX) / rect.width;
@@ -462,9 +536,29 @@ export default function CenterPlayer({
 
     const onPointerEnd = () => {
       const committed = livePatchRef.current;
+      const committedHeaderY = liveHeaderYNormRef.current;
+      const finishedMode = manipState.mode;
+      const defaultHeaderTopNorm =
+        manipState.mode === 'header-move-y' ? manipState.defaultTopNorm : null;
+
       setManipState(null);
       setSnapGuides({ vertical: false, horizontal: false });
       setLivePatch(null);
+      setLiveHeaderYNorm(null);
+
+      if (finishedMode === 'header-move-y' && committedHeaderY !== null) {
+        const isSnappedToAuto =
+          defaultHeaderTopNorm !== null &&
+          Math.abs(committedHeaderY - defaultHeaderTopNorm) < 0.0015;
+        onUpdateConfig((prev) => ({
+          ...prev,
+          header: {
+            ...prev.header,
+            yNormalized: isSnappedToAuto ? null : Number(committedHeaderY.toFixed(3)),
+          },
+        }));
+        return;
+      }
 
       if (committed) {
         onUpdateConfig((prev) => ({
@@ -548,6 +642,36 @@ export default function CenterPlayer({
           origXNorm: layout.style.xNormalized,
           origYNorm: layout.style.yNormalized,
           boxCenterOffsetNormX: boxOffsetNormX,
+        });
+        return;
+      }
+    }
+
+    // Hit-test Editorial Header & Star block for direct vertical positioning on canvas
+    if (
+      config.header.enabled &&
+      (currentTime >= Math.max(0, config.activeBar.activateAt) + 0.17 ||
+        selectedItem.kind === 'header')
+    ) {
+      const hBounds = computeHeaderBlockBounds(
+        renderSize.width,
+        renderSize.height,
+        effectiveConfig
+      );
+      const pad = 10 * scale1080;
+      if (
+        clickCanvasX >= hBounds.left - pad &&
+        clickCanvasX <= hBounds.right + pad &&
+        clickCanvasY >= hBounds.top - pad &&
+        clickCanvasY <= hBounds.bottom + pad
+      ) {
+        e.preventDefault();
+        onSelectItem({ kind: 'header' });
+        setManipState({
+          mode: 'header-move-y',
+          startClientY: e.clientY,
+          origYNorm: config.header.yNormalized ?? hBounds.defaultTopNorm,
+          defaultTopNorm: hBounds.defaultTopNorm,
         });
         return;
       }
@@ -991,6 +1115,57 @@ export default function CenterPlayer({
                     className={`absolute w-2.5 h-2.5 rounded-full bg-white border-[1.5px] border-[#0A84FF] shadow hover:scale-125 transition-transform ${posCls}`}
                   />
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* Direct Vertical Drag Gizmo for Editorial Header & Rotating Star Block */}
+          {!isFullscreen && headerGizmo && (
+            <div className="pointer-events-none absolute inset-0 overflow-visible z-10">
+              {snapGuides.horizontal && (
+                <div
+                  aria-hidden="true"
+                  style={{ top: `${headerGizmo.defaultTopNorm * 100}%` }}
+                  className="absolute inset-x-4 h-[1px] bg-[#FFD60A]/85 shadow-[0_0_6px_rgba(255,214,10,0.65)]"
+                />
+              )}
+
+              <div
+                id="canvas-header-selection-gizmo"
+                style={{
+                  left: `${headerGizmo.cssLeft}px`,
+                  top: `${headerGizmo.cssTop}px`,
+                  width: `${headerGizmo.cssWidth}px`,
+                  height: `${headerGizmo.cssHeight}px`,
+                }}
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setManipState({
+                    mode: 'header-move-y',
+                    startClientY: e.clientY,
+                    origYNorm: headerGizmo.origYNorm,
+                    defaultTopNorm: headerGizmo.defaultTopNorm,
+                  });
+                }}
+                title="Kéo lên / xuống để chỉnh Vị trí Y của cụm Tiêu đề & Ngôi sao"
+                className={`pointer-events-auto absolute rounded-[6px] touch-none cursor-ns-resize transition-opacity ${
+                  headerGizmo.isActiveAtTime || manipState?.mode === 'header-move-y'
+                    ? 'border border-[#FFD60A]/90 shadow-[0_0_0_1px_rgba(0,0,0,0.35)]'
+                    : 'border border-dashed border-[#FFD60A]/45 opacity-75'
+                }`}
+              >
+                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-1 w-7 h-1.5 rounded-full bg-[#FFD60A] shadow" />
+                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -bottom-1 w-7 h-1.5 rounded-full bg-[#FFD60A] shadow" />
+
+                {manipState?.mode === 'header-move-y' && (
+                  <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-7 px-2 py-0.5 rounded-full bg-[#18181C]/95 border border-[#FFD60A]/40 text-[10px] font-mono tabular-nums text-[#FFD60A] whitespace-nowrap shadow-md">
+                    {snapGuides.horizontal
+                      ? `Tự động (${Math.round(headerGizmo.origYNorm * 100)}%)`
+                      : `Y: ${Math.round(headerGizmo.origYNorm * 100)}%`}
+                  </div>
+                )}
               </div>
             </div>
           )}

@@ -20,11 +20,13 @@ import {
   Layers,
   Lock,
   Mic2,
+  Moon,
   Music,
   Pipette,
   RotateCcw,
   Sparkles,
   Square,
+  Star,
   Sun,
   Trash2,
   Type,
@@ -35,6 +37,15 @@ import {
 } from 'lucide-react';
 import {
   BUILT_IN_FONTS,
+  DEFAULT_BLUR_RAMP_DURATION,
+  DEFAULT_END_FADE_OUT,
+  DEFAULT_HEADER_CREDIT_SIZE,
+  DEFAULT_HEADER_GLOW_INTENSITY,
+  DEFAULT_HEADER_LETTER_SPACING,
+  DEFAULT_HEADER_STAR_SIZE,
+  DEFAULT_HEADER_SUBTITLE_SIZE,
+  DEFAULT_HEADER_TITLE_SIZE,
+  DEFAULT_STAR_ROTATION_SPEED,
   EasingPreset,
   EntryDirection,
   LyricSegment,
@@ -55,6 +66,8 @@ import {
   joinLinesToUnifiedSpans,
   mirrorCropBetweenSources,
   resolveBlurRampDuration,
+  resolveEndFadeOut,
+  resolveHeaderConfig,
   splitUnifiedSpansToLines,
   syncLineTextAndWordsFromSpans,
 } from '../../../shared/schema';
@@ -248,6 +261,7 @@ export default function RightInspector({
   mediaStatus,
   selectedItem,
   selectedSegmentIds,
+  currentTime,
   programDuration,
   onOpenCropWorkspace,
   onDeleteSelected,
@@ -265,6 +279,8 @@ export default function RightInspector({
   const [appliedAllFlash, setAppliedAllFlash] = useState(false);
   const [hexDraft, setHexDraft] = useState<string>('#FFFFFF');
   const [supportsEyeDropper, setSupportsEyeDropper] = useState(false);
+  const [mediaDrawerOpen, setMediaDrawerOpen] = useState(false);
+  const [t0LockedFlash, setT0LockedFlash] = useState(false);
 
   // Compact accordion states for Tab 1 (each row collapsed to 1 clean line by default)
   const [openEffectRow, setOpenEffectRow] = useState<
@@ -357,7 +373,7 @@ export default function RightInspector({
     });
   };
 
-  const inspectKind: 'none' | 'bgm' | 'video01' | 'video02' | 'lyric' =
+  const inspectKind: 'none' | 'header' | 'bgm' | 'video01' | 'video02' | 'lyric' =
     selectedItem.kind === 'lyric'
       ? activeSegment
         ? 'lyric'
@@ -593,15 +609,53 @@ export default function RightInspector({
     setIsUploadingFont(true);
     try {
       const uploadedFamily = await onUploadCustomFont(file);
-      if (uploadedFamily && activeSegment) {
-        applySelectionAwareFormat(
-          { fontFamily: uploadedFamily },
-          { fontFamily: uploadedFamily }
-        );
+      if (uploadedFamily) {
+        if (inspectKind === 'lyric' && activeSegment) {
+          applySelectionAwareFormat(
+            { fontFamily: uploadedFamily },
+            { fontFamily: uploadedFamily }
+          );
+        } else {
+          onUpdateConfig((prev) => ({
+            ...prev,
+            header: {
+              ...prev.header,
+              fontFamily: uploadedFamily,
+            },
+          }));
+        }
       }
     } finally {
       setIsUploadingFont(false);
     }
+  };
+
+  const resolvedHeader = resolveHeaderConfig(config.header);
+  const cleanHeaderSub = resolvedHeader.subtitle
+    .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
+    .trim();
+  const isThreeLineHeader = cleanHeaderSub.length > 0;
+  const autoHeaderYNorm = isThreeLineHeader ? 0.442 : 0.452;
+  const resolvedFadeOut = resolveEndFadeOut(config.fadeOut);
+  const resolvedBlurRamp = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
+
+  const handleLockBeatDropAtPlayhead = () => {
+    const lockedT0 = Number(
+      clamp(currentTime, 0, Math.max(0.2, programDuration - 0.3)).toFixed(2)
+    );
+    onUpdateConfig((prev) => ({
+      ...prev,
+      activeBar: {
+        ...prev.activeBar,
+        activateAt: lockedT0,
+      },
+      atmosphere: {
+        ...prev.atmosphere,
+        lightSlashTime: Math.max(0, Number((lockedT0 - 0.25).toFixed(2))),
+      },
+    }));
+    setT0LockedFlash(true);
+    window.setTimeout(() => setT0LockedFlash(false), 1400);
   };
 
   return (
@@ -658,7 +712,9 @@ export default function RightInspector({
           {inspectKind === 'video01' && <Video className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />}
           {inspectKind === 'video02' && <Video className="w-3.5 h-3.5 text-[#30D158] shrink-0" />}
           {inspectKind === 'bgm' && <Music className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />}
-          {inspectKind === 'none' && <Film className="w-3.5 h-3.5 text-white/55 shrink-0" />}
+          {(inspectKind === 'none' || inspectKind === 'header') && (
+            <Star className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
+          )}
           <span className="text-[12.5px] font-semibold text-white truncate tracking-[-0.01em]">
             {inspectKind === 'lyric' &&
               (selectedSegmentIds.length > 1
@@ -667,11 +723,18 @@ export default function RightInspector({
             {inspectKind === 'video01' && 'Video 01 (Nền 145:108)'}
             {inspectKind === 'video02' && 'Video 02 (Hàng 2/5)'}
             {inspectKind === 'bgm' && 'Nhạc nền (BGM)'}
-            {inspectKind === 'none' && 'Tổng quan Dự án'}
+            {(inspectKind === 'none' || inspectKind === 'header') &&
+              'Tiêu đề & Mốc Lên Nhạc'}
           </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {(inspectKind === 'none' || inspectKind === 'header') && (
+            <span className="px-2 py-0.5 rounded-full bg-white/[0.055] text-[10px] font-mono tabular-nums text-white/60">
+              {outputDims.width}×{outputDims.height}
+            </span>
+          )}
+
           {inspectKind === 'lyric' && (
             <button
               type="button"
@@ -683,14 +746,14 @@ export default function RightInspector({
             </button>
           )}
 
-          {inspectKind !== 'none' && (
+          {inspectKind !== 'none' && inspectKind !== 'header' && (
             <button
               type="button"
               onClick={() => onSelectItem({ kind: 'none' })}
-              title="Về tổng quan (Esc)"
-              className="text-[11px] text-white/45 hover:text-white transition-colors"
+              title="Về bảng Tiêu đề & Mốc Lên Nhạc (Esc)"
+              className="text-[11px] text-[#0A84FF] hover:underline transition-colors"
             >
-              Đóng
+              ← Bảng chính
             </button>
           )}
         </div>
@@ -731,165 +794,789 @@ export default function RightInspector({
 
       {/* Inspector Body */}
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-        {/* ================= CONTEXT 0: NOTHING SELECTED -> MINIMAL COMPOSITION SUMMARY ================= */}
-        {inspectKind === 'none' && (
+        {/* ================= DEFAULT NON-LYRICS MASTER WORKSPACE: 3-CARD APPLE INSPECTOR ================= */}
+        {(inspectKind === 'none' || inspectKind === 'header') && (
           <>
-            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[12.5px] font-semibold text-white">Khung hình & Xuất</span>
-                <span className="px-2 py-[1px] rounded-full bg-[#0A84FF]/15 text-[#0A84FF] text-[10.5px] font-mono tabular-nums">
-                  {config.render.aspectRatioPreset === '780:576' ||
-                  config.render.aspectRatioPreset === '65:48'
-                    ? '145:108'
-                    : config.render.aspectRatioPreset}
+            {/* CARD 1: TIÊU ĐỀ BÀI NHẠC (2 HOẶC 3 DÒNG) & NGÔI SAO XOAY */}
+            <div
+              id="inspector-card-editorial-header"
+              className="rounded-xl bg-[#16161A] border border-white/[0.08] p-3 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Star className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
+                  <span className="text-[12.5px] font-semibold text-white truncate">
+                    Tiêu đề bài nhạc
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span
+                    className={`px-1.5 py-[1px] rounded text-[10px] font-mono tabular-nums ${
+                      resolvedHeader.enabled
+                        ? isThreeLineHeader
+                          ? 'bg-[#0A84FF]/15 text-[#0A84FF]'
+                          : 'bg-white/[0.06] text-white/60'
+                        : 'bg-white/[0.04] text-white/35'
+                    }`}
+                  >
+                    {resolvedHeader.enabled
+                      ? isThreeLineHeader
+                        ? '3 dòng · [ ... ]'
+                        : '2 dòng'
+                      : 'Đang tắt'}
+                  </span>
+                  <AppleSwitch
+                    checked={resolvedHeader.enabled}
+                    onChange={(next) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, enabled: next },
+                      }))
+                    }
+                    title="Bật/tắt cụm Tiêu đề 2–3 dòng & Ngôi sao xoay"
+                  />
+                </div>
+              </div>
+
+              <div
+                className={`space-y-2.5 ${
+                  resolvedHeader.enabled ? '' : 'opacity-45 pointer-events-none'
+                }`}
+              >
+                {/* 1. Tiêu đề chính */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-white/60">Tiêu đề chính</label>
+                    <span className="text-[9.5px] font-mono text-white/35">IN HOA · TRACKING</span>
+                  </div>
+                  <input
+                    id="header-song-title-input"
+                    type="text"
+                    value={resolvedHeader.songTitle}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, songTitle: e.target.value },
+                      }))
+                    }
+                    placeholder="VD: THÀNH ĐÔ"
+                    className="w-full h-8 px-2.5 text-xs font-medium apple-input"
+                  />
+                </div>
+
+                {/* 2. Phụ đề (Remix / Mashup / Cover) */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-white/60">
+                      Phụ đề <span className="text-white/35">(Remix / Mashup / Cover)</span>
+                    </label>
+                    <span className="text-[9.5px] font-mono text-white/35">
+                      {isThreeLineHeader ? '[ tự bọc ngoặc ]' : 'trống = 2 dòng'}
+                    </span>
+                  </div>
+                  <input
+                    id="header-subtitle-input"
+                    type="text"
+                    value={resolvedHeader.subtitle}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, subtitle: e.target.value },
+                      }))
+                    }
+                    placeholder="Để trống = 2 dòng · Nhập = [ duyviet remix ]"
+                    className="w-full h-8 px-2.5 text-xs apple-input"
+                  />
+                </div>
+
+                {/* 3. Credit / Kênh + Flanking Dashes */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] text-white/60">Credit / Kênh</label>
+                    <AppleSwitch
+                      label="-  CREDIT  -"
+                      color="blue"
+                      checked={resolvedHeader.flankingDashes}
+                      onChange={(next) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, flankingDashes: next },
+                        }))
+                      }
+                      title="Thêm gạch ngang hai bên dòng Credit (-  G U R B A N E  -)"
+                    />
+                  </div>
+                  <input
+                    id="header-credit-input"
+                    type="text"
+                    value={resolvedHeader.artistName}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: { ...prev.header, artistName: e.target.value },
+                      }))
+                    }
+                    placeholder="VD: GURBANE"
+                    className="w-full h-8 px-2.5 text-xs apple-input"
+                  />
+                </div>
+
+                {/* 4. Font Picker + Custom .ttf/.otf Upload */}
+                <div className="pt-1 border-t border-white/[0.06] space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="Phông chữ Tiêu đề"
+                      value={resolvedHeader.fontFamily}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, fontFamily: e.target.value },
+                        }))
+                      }
+                      className="flex-1 min-w-0 h-7.5 px-2 text-[11.5px] apple-input"
+                    >
+                      {allFontOptions.map((opt) => (
+                        <option key={opt.family} value={opt.family} className="bg-[#18181C]">
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={isUploadingFont}
+                      onClick={() => fontInputRef.current?.click()}
+                      title="Tải phông chữ .ttf / .otf riêng cho Tiêu đề"
+                      className="h-7.5 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-white/85 flex items-center gap-1 shrink-0 transition-colors"
+                    >
+                      <Upload className="w-3 h-3 text-[#0A84FF]" />
+                      <span>{isUploadingFont ? '...' : '+ .ttf'}</span>
+                    </button>
+                  </div>
+
+                  {/* 5. Compact 4-Column Font & Star Sizes */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[10.5px] text-white/50">
+                        Cỡ chữ (Tiêu đề · Phụ đề · Credit · ★)
+                      </span>
+                      {(resolvedHeader.titleSize !== DEFAULT_HEADER_TITLE_SIZE ||
+                        resolvedHeader.subtitleSize !== DEFAULT_HEADER_SUBTITLE_SIZE ||
+                        resolvedHeader.creditSize !== DEFAULT_HEADER_CREDIT_SIZE ||
+                        resolvedHeader.starSize !== DEFAULT_HEADER_STAR_SIZE) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              header: {
+                                ...prev.header,
+                                titleSize: DEFAULT_HEADER_TITLE_SIZE,
+                                subtitleSize: DEFAULT_HEADER_SUBTITLE_SIZE,
+                                creditSize: DEFAULT_HEADER_CREDIT_SIZE,
+                                starSize: DEFAULT_HEADER_STAR_SIZE,
+                              },
+                            }))
+                          }
+                          className="text-[10px] text-[#0A84FF] hover:underline"
+                        >
+                          Mặc định
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      <div>
+                        <span className="block text-[9.5px] text-white/40 mb-0.5 text-center">
+                          Chính
+                        </span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={14}
+                          max={72}
+                          value={resolvedHeader.titleSize}
+                          onChange={(e) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              header: {
+                                ...prev.header,
+                                titleSize: clamp(Number(e.target.value), 14, 72),
+                              },
+                            }))
+                          }
+                          className="w-full h-7 px-1 text-center text-[11px] font-mono tabular-nums apple-input"
+                        />
+                      </div>
+                      <div>
+                        <span className="block text-[9.5px] text-white/40 mb-0.5 text-center">
+                          Phụ đề
+                        </span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={8}
+                          max={40}
+                          value={resolvedHeader.subtitleSize}
+                          onChange={(e) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              header: {
+                                ...prev.header,
+                                subtitleSize: clamp(Number(e.target.value), 8, 40),
+                              },
+                            }))
+                          }
+                          className="w-full h-7 px-1 text-center text-[11px] font-mono tabular-nums apple-input"
+                        />
+                      </div>
+                      <div>
+                        <span className="block text-[9.5px] text-white/40 mb-0.5 text-center">
+                          Credit
+                        </span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={8}
+                          max={36}
+                          value={resolvedHeader.creditSize}
+                          onChange={(e) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              header: {
+                                ...prev.header,
+                                creditSize: clamp(Number(e.target.value), 8, 36),
+                              },
+                            }))
+                          }
+                          className="w-full h-7 px-1 text-center text-[11px] font-mono tabular-nums apple-input"
+                        />
+                      </div>
+                      <div>
+                        <span className="block text-[9.5px] text-white/40 mb-0.5 text-center">
+                          Sao ★
+                        </span>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={4}
+                          max={28}
+                          value={resolvedHeader.starSize}
+                          onChange={(e) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              header: {
+                                ...prev.header,
+                                starSize: clamp(Number(e.target.value), 4, 28),
+                              },
+                            }))
+                          }
+                          className="w-full h-7 px-1 text-center text-[11px] font-mono tabular-nums apple-input"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 6. Letter Spacing & Glow Intensity */}
+                  <AppleSlider
+                    label="Giãn chữ (Letter Spacing)"
+                    min={0}
+                    max={24}
+                    step={0.2}
+                    defaultValue={DEFAULT_HEADER_LETTER_SPACING}
+                    value={resolvedHeader.letterSpacing}
+                    formatValue={(v) => `${v.toFixed(1)}px`}
+                    onChange={(val) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: {
+                          ...prev.header,
+                          letterSpacing: Number(val.toFixed(1)),
+                        },
+                      }))
+                    }
+                  />
+
+                  <AppleSlider
+                    label="Độ sáng Glow"
+                    min={0}
+                    max={100}
+                    step={1}
+                    defaultValue={DEFAULT_HEADER_GLOW_INTENSITY}
+                    value={resolvedHeader.glowIntensity}
+                    formatValue={(v) => `${Math.round(v)}%`}
+                    onChange={(val) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        header: {
+                          ...prev.header,
+                          glowIntensity: Math.round(val),
+                        },
+                      }))
+                    }
+                  />
+
+                  {/* 7. Vertical Y Position (+ Direct Canvas Drag Hint) */}
+                  <div className="space-y-1">
+                    <AppleSlider
+                      label="Vị trí Y (kéo dọc trên Preview)"
+                      min={0.34}
+                      max={0.74}
+                      step={0.005}
+                      defaultValue={autoHeaderYNorm}
+                      value={resolvedHeader.yNormalized ?? autoHeaderYNorm}
+                      formatValue={(v) =>
+                        resolvedHeader.yNormalized === null
+                          ? `Tự động (${Math.round(v * 100)}%)`
+                          : `${Math.round(v * 100)}%`
+                      }
+                      onChange={(yVal) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: {
+                            ...prev.header,
+                            yNormalized: Number(yVal.toFixed(3)),
+                          },
+                        }))
+                      }
+                    />
+                    {resolvedHeader.yNormalized !== null && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              header: { ...prev.header, yNormalized: null },
+                            }))
+                          }
+                          className="text-[10.5px] text-[#0A84FF] hover:underline"
+                        >
+                          Đặt về vị trí tự động (Hàng 3–4)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 8. Star Visibility & -36°/s Rotation Speed */}
+                  <div className="pt-1 border-t border-white/[0.05] space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-white/55">Ngôi sao 5 cánh ★</span>
+                      <AppleSwitch
+                        label="Hiện ★"
+                        color="blue"
+                        checked={resolvedHeader.showStar}
+                        onChange={(next) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: { ...prev.header, showStar: next },
+                          }))
+                        }
+                      />
+                    </div>
+                    <AppleSlider
+                      label="Tốc độ xoay ★"
+                      disabled={!resolvedHeader.showStar}
+                      min={-120}
+                      max={120}
+                      step={2}
+                      defaultValue={DEFAULT_STAR_ROTATION_SPEED}
+                      value={resolvedHeader.starRotationSpeed}
+                      formatValue={(v) =>
+                        v < 0
+                          ? `↺ ${Math.abs(Math.round(v))}°/s`
+                          : v > 0
+                            ? `↻ ${Math.round(v)}°/s`
+                            : '0°/s'
+                      }
+                      onChange={(spd) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: {
+                            ...prev.header,
+                            starRotationSpeed: Math.round(spd),
+                          },
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* CARD 2: MỐC LÊN NHẠC (T0) & HIỆU ỨNG NỀN */}
+            <div
+              id="inspector-card-beat-drop-t0"
+              className="rounded-xl bg-[#16161A] border border-white/[0.08] p-3 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                  <span className="text-[12.5px] font-semibold text-white truncate">
+                    Mốc Lên Nhạc (T0) & Hiệu Ứng Nền
+                  </span>
+                </div>
+                <span className="px-1.5 py-[1px] rounded bg-[#30D158]/15 text-[#30D158] font-mono tabular-nums text-[10.5px] font-semibold shrink-0">
+                  T0 = {config.activeBar.activateAt.toFixed(2)}s
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono tabular-nums">
-                <div className="rounded-lg bg-white/[0.035] border border-white/[0.06] px-2 py-2 text-center">
-                  <div className="text-[10px] text-white/40 font-sans">Kích thước</div>
-                  <div className="text-white/90 font-medium mt-0.5">
-                    {outputDims.width}×{outputDims.height}
-                  </div>
-                </div>
-                <div className="rounded-lg bg-white/[0.035] border border-white/[0.06] px-2 py-2 text-center">
-                  <div className="text-[10px] text-white/40 font-sans">Tốc độ</div>
-                  <div className="text-white/90 font-medium mt-0.5">{config.render.fps} FPS</div>
-                </div>
-                <div className="rounded-lg bg-white/[0.035] border border-white/[0.06] px-2 py-2 text-center">
-                  <div className="text-[10px] text-white/40 font-sans">Thời lượng</div>
-                  <div className="text-white/90 font-medium mt-0.5">
-                    {programDuration.toFixed(1)}s
-                  </div>
+              {/* 1-Click Lock T0 at Playhead + Numeric T0(s) Input */}
+              <div className="space-y-1.5">
+                <button
+                  id="inspector-lock-t0-playhead-btn"
+                  type="button"
+                  onClick={handleLockBeatDropAtPlayhead}
+                  className={`w-full h-8.5 py-1.5 px-3 rounded-lg font-semibold text-[12px] flex items-center justify-center gap-1.5 shadow-apple-sm transition-all ${
+                    t0LockedFlash
+                      ? 'bg-[#30D158] text-black'
+                      : 'bg-[#0A84FF] hover:bg-[#2994FF] text-white'
+                  }`}
+                >
+                  {t0LockedFlash ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Đã khóa T0 = {config.activeBar.activateAt.toFixed(2)}s!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        Đặt mốc lên nhạc tại Playhead ({currentTime.toFixed(2)}s)
+                      </span>
+                    </>
+                  )}
+                </button>
+
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.035] border border-white/[0.06] px-2.5 py-1.5">
+                  <span className="text-[11px] text-white/60">Mốc T0 chính xác (giây)</span>
+                  <input
+                    id="inspector-t0-numeric-input"
+                    type="number"
+                    step={0.01}
+                    min={0}
+                    max={Math.max(0.2, Number((programDuration - 0.3).toFixed(2)))}
+                    value={config.activeBar.activateAt}
+                    onChange={(e) => {
+                      const nextT0 = Number(
+                        clamp(
+                          Number(e.target.value),
+                          0,
+                          Math.max(0.2, programDuration - 0.3)
+                        ).toFixed(2)
+                      );
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        activeBar: {
+                          ...prev.activeBar,
+                          activateAt: nextT0,
+                        },
+                        atmosphere: {
+                          ...prev.atmosphere,
+                          lightSlashTime: Math.max(0, Number((nextT0 - 0.25).toFixed(2))),
+                        },
+                      }));
+                    }}
+                    className="w-20 h-7 px-2 text-right text-xs font-mono tabular-nums apple-input"
+                  />
                 </div>
               </div>
 
+              {/* Blur, Dim & 0.30s Ramp Sliders */}
+              <div className="pt-1 border-t border-white/[0.06] space-y-2.5">
+                <AppleSlider
+                  label="Độ mờ nền (Blur)"
+                  min={4}
+                  max={64}
+                  step={1}
+                  defaultValue={26}
+                  value={config.activeBar.blurStrength}
+                  formatValue={(v) => `σ=${Math.round(v)}`}
+                  onChange={(val) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      activeBar: { ...prev.activeBar, blurStrength: Math.round(val) },
+                    }))
+                  }
+                />
+
+                <AppleSlider
+                  label="Độ tối nền (Dim)"
+                  min={0}
+                  max={0.75}
+                  step={0.02}
+                  defaultValue={0.28}
+                  value={config.activeBar.dimOpacity}
+                  formatValue={(v) => `${Math.round(v * 100)}%`}
+                  onChange={(val) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      activeBar: { ...prev.activeBar, dimOpacity: Number(val.toFixed(2)) },
+                    }))
+                  }
+                />
+
+                <AppleSlider
+                  label="Thời gian chuyển mờ"
+                  min={0}
+                  max={2.5}
+                  step={0.05}
+                  defaultValue={DEFAULT_BLUR_RAMP_DURATION}
+                  value={resolvedBlurRamp}
+                  formatValue={(v) => `${v.toFixed(2)}s`}
+                  onChange={(val) => {
+                    const nextRamp = Number(val.toFixed(2));
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      blurRampDuration: nextRamp,
+                      activeBar: {
+                        ...prev.activeBar,
+                        blurRampDuration: nextRamp,
+                        blurTransitionDuration: nextRamp,
+                      },
+                    }));
+                  }}
+                />
+              </div>
+
+              {/* Color Grade + Music Bar Shadow + Backlit Rim Glow Sub-Disclosures */}
+              <div className="pt-1 border-t border-white/[0.06]">
+                <VideoPolishControls
+                  config={config}
+                  onUpdateConfig={onUpdateConfig}
+                  showEditorialAndFade={false}
+                />
+              </div>
+            </div>
+
+            {/* CARD 3: KẾT THÚC (FADE OUT) */}
+            <div
+              id="inspector-card-fade-out"
+              className="rounded-xl bg-[#16161A] border border-white/[0.08] p-3 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Moon className="w-3.5 h-3.5 text-[#BF5AF2] shrink-0" />
+                  <span className="text-[12.5px] font-semibold text-white truncate">
+                    Kết thúc (Fade Out)
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+                    {resolvedFadeOut.enabled ? `${resolvedFadeOut.duration.toFixed(1)}s` : 'Tắt'}
+                  </span>
+                  <AppleSwitch
+                    checked={resolvedFadeOut.enabled}
+                    onChange={(next) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        fadeOut: {
+                          ...resolveEndFadeOut(prev.fadeOut),
+                          enabled: next,
+                        },
+                      }))
+                    }
+                    title="Bật/tắt tối dần hình ảnh và giảm dần âm thanh cuối video"
+                  />
+                </div>
+              </div>
+
+              <div
+                className={`space-y-2.5 ${
+                  resolvedFadeOut.enabled ? '' : 'opacity-45 pointer-events-none'
+                }`}
+              >
+                <AppleSlider
+                  label="Thời lượng Fade Out"
+                  min={0.5}
+                  max={5.0}
+                  step={0.1}
+                  defaultValue={DEFAULT_END_FADE_OUT.duration}
+                  value={resolvedFadeOut.duration}
+                  formatValue={(v) => `${v.toFixed(1)}s`}
+                  onChange={(dur) =>
+                    onUpdateConfig((prev) => ({
+                      ...prev,
+                      fadeOut: {
+                        ...resolveEndFadeOut(prev.fadeOut),
+                        duration: Number(dur.toFixed(1)),
+                      },
+                    }))
+                  }
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-lg bg-white/[0.035] border border-white/[0.06] px-2.5 py-1.5 flex items-center justify-between">
+                    <span className="text-[11.5px] text-white/80">Hình</span>
+                    <AppleSwitch
+                      color="blue"
+                      checked={resolvedFadeOut.fadeVideo}
+                      onChange={(next) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          fadeOut: {
+                            ...resolveEndFadeOut(prev.fadeOut),
+                            fadeVideo: next,
+                          },
+                        }))
+                      }
+                    />
+                  </div>
+                  <div className="rounded-lg bg-white/[0.035] border border-white/[0.06] px-2.5 py-1.5 flex items-center justify-between">
+                    <span className="text-[11.5px] text-white/80">Nhạc</span>
+                    <AppleSwitch
+                      color="blue"
+                      checked={resolvedFadeOut.fadeAudio}
+                      onChange={(next) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          fadeOut: {
+                            ...resolveEndFadeOut(prev.fadeOut),
+                            fadeAudio: next,
+                          },
+                        }))
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* COMPACT COLLAPSIBLE FOOTER: QUICK MEDIA & 145:108 CROP */}
+            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden">
               <button
                 type="button"
-                onClick={() => onOpenCropWorkspace('video01')}
-                className="w-full h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[12px] font-medium text-white/90 flex items-center justify-center gap-1.5 transition-colors"
+                onClick={() => setMediaDrawerOpen((v) => !v)}
+                className="w-full h-9 px-3 flex items-center justify-between text-left hover:bg-white/[0.03] transition-colors"
               >
-                <Crop className="w-3.5 h-3.5 text-[#0A84FF]" />
-                <span>Cài đặt khung 145:108 & Hàng 2/5</span>
-              </button>
-            </div>
-
-            {/* High-Contrast Deep-Black Color Grade & Row 2 Music Bar Outer Shadow */}
-            <VideoPolishControls config={config} onUpdateConfig={onUpdateConfig} />
-
-            {/* Quick Media Summary */}
-            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-2">
-              <div className="text-[12.5px] font-semibold text-white mb-1">Nguồn Media</div>
-
-              <div
-                onClick={() => onSelectItem({ kind: 'bgm' })}
-                className="rounded-lg bg-white/[0.035] hover:bg-white/[0.065] border border-white/[0.06] p-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <FileAudio className="w-4 h-4 text-[#0A84FF] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-white truncate">Nhạc nền</div>
-                    <div className="text-[10.5px] text-white/45 truncate">
-                      {mediaStatus.bgmLoaded ? config.bgm.fileName : 'Bản mẫu Synth'}
-                    </div>
-                  </div>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <ChevronRight
+                    className={`w-3.5 h-3.5 text-white/40 transition-transform duration-150 ${
+                      mediaDrawerOpen ? 'rotate-90 text-white/75' : ''
+                    }`}
+                  />
+                  <Film className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />
+                  <span className="text-[12px] font-medium text-white/85 truncate">
+                    Nguồn Media & Khung 145:108
+                  </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    bgmQuickInputRef.current?.click();
-                  }}
-                  className="h-6 px-2 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11px] text-white/85 shrink-0 transition-colors"
-                >
-                  Thay
-                </button>
-              </div>
-
-              <div
-                onClick={() => onSelectItem({ kind: 'video01' })}
-                className="rounded-lg bg-white/[0.035] hover:bg-white/[0.065] border border-white/[0.06] p-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Video className="w-4 h-4 text-[#0A84FF] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-white truncate">Video 01</div>
-                    <div className="text-[10.5px] text-white/45 truncate">
-                      {mediaStatus.video01Loaded ? config.video01.fileName : 'Mô phỏng Spotify'}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    v1QuickInputRef.current?.click();
-                  }}
-                  className="h-6 px-2 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11px] text-white/85 shrink-0 transition-colors"
-                >
-                  Thay
-                </button>
-              </div>
-
-              <div
-                onClick={() => onSelectItem({ kind: 'video02' })}
-                className="rounded-lg bg-white/[0.035] hover:bg-white/[0.065] border border-white/[0.06] p-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Video className="w-4 h-4 text-[#30D158] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-white truncate">
-                      Video 02 (Hàng 2/5)
-                    </div>
-                    <div className="text-[10.5px] text-white/45 truncate">
-                      {mediaStatus.video02Loaded ? config.video02.fileName : 'Dải nhạc đang phát'}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    v2QuickInputRef.current?.click();
-                  }}
-                  className="h-6 px-2 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[11px] text-white/85 shrink-0 transition-colors"
-                >
-                  Thay
-                </button>
-              </div>
-            </div>
-
-            {/* Quick Lyrics Jump */}
-            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="font-semibold text-white">Lời bài hát</span>
-                <span className="font-mono tabular-nums text-white/50">
-                  {config.lyrics.length} đoạn
+                <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+                  {programDuration.toFixed(1)}s
                 </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={onOpenTapSync}
-                  className="h-8 rounded-lg bg-[#0A84FF] hover:bg-[#2994FF] text-white text-[12px] font-medium flex items-center justify-center gap-1.5 shadow-apple-sm transition-colors"
-                >
-                  <Mic2 className="w-3.5 h-3.5" />
-                  <span>Tap-Sync</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={config.lyrics.length === 0}
-                  onClick={() => {
-                    if (config.lyrics[0]) {
-                      onSelectItem({ kind: 'lyric', segmentId: config.lyrics[0].id });
-                    }
-                  }}
-                  className="h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] disabled:opacity-35 border border-white/[0.08] text-[12px] font-medium text-white/90 flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Type className="w-3.5 h-3.5 text-[#0A84FF]" />
-                  <span>Chỉnh chữ</span>
-                </button>
-              </div>
+              </button>
+
+              {mediaDrawerOpen && (
+                <div className="px-3 pb-3 pt-2 border-t border-white/[0.06] bg-black/[0.14] space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenCropWorkspace('video01')}
+                    className="w-full h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11.5px] font-medium text-white/90 flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Crop className="w-3.5 h-3.5 text-[#0A84FF]" />
+                    <span>Căn khung 145:108 & Hàng 2/5</span>
+                  </button>
+
+                  <div
+                    onClick={() => onSelectItem({ kind: 'bgm' })}
+                    className="rounded-lg bg-white/[0.035] hover:bg-white/[0.065] border border-white/[0.06] p-2 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileAudio className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[11.5px] font-medium text-white truncate">Nhạc nền</div>
+                        <div className="text-[10px] text-white/45 truncate">
+                          {mediaStatus.bgmLoaded ? config.bgm.fileName : 'Bản mẫu Synth'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        bgmQuickInputRef.current?.click();
+                      }}
+                      className="h-6 px-2 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[10.5px] text-white/85 shrink-0 transition-colors"
+                    >
+                      Thay
+                    </button>
+                  </div>
+
+                  <div
+                    onClick={() => onSelectItem({ kind: 'video01' })}
+                    className="rounded-lg bg-white/[0.035] hover:bg-white/[0.065] border border-white/[0.06] p-2 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Video className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[11.5px] font-medium text-white truncate">Video 01</div>
+                        <div className="text-[10px] text-white/45 truncate">
+                          {mediaStatus.video01Loaded ? config.video01.fileName : 'Mô phỏng Spotify'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        v1QuickInputRef.current?.click();
+                      }}
+                      className="h-6 px-2 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[10.5px] text-white/85 shrink-0 transition-colors"
+                    >
+                      Thay
+                    </button>
+                  </div>
+
+                  <div
+                    onClick={() => onSelectItem({ kind: 'video02' })}
+                    className="rounded-lg bg-white/[0.035] hover:bg-white/[0.065] border border-white/[0.06] p-2 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Video className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-[11.5px] font-medium text-white truncate">
+                          Video 02 (Hàng 2/5)
+                        </div>
+                        <div className="text-[10px] text-white/45 truncate">
+                          {mediaStatus.video02Loaded ? config.video02.fileName : 'Dải nhạc đang phát'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        v2QuickInputRef.current?.click();
+                      }}
+                      className="h-6 px-2 rounded-md bg-white/[0.07] hover:bg-white/[0.13] text-[10.5px] text-white/85 shrink-0 transition-colors"
+                    >
+                      Thay
+                    </button>
+                  </div>
+
+                  {config.lyrics.length > 0 && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={onOpenTapSync}
+                        className="h-7.5 rounded-lg bg-[#0A84FF] hover:bg-[#2994FF] text-white text-[11.5px] font-medium flex items-center justify-center gap-1 transition-colors"
+                      >
+                        <Mic2 className="w-3 h-3" />
+                        <span>Tap-Sync</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (config.lyrics[0]) {
+                            onSelectItem({ kind: 'lyric', segmentId: config.lyrics[0].id });
+                          }
+                        }}
+                        className="h-7.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] font-medium text-white/90 flex items-center justify-center gap-1 transition-colors"
+                      >
+                        <Type className="w-3 h-3 text-[#0A84FF]" />
+                        <span>Chỉnh Lyrics</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </>
         )}

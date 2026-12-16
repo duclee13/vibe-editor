@@ -185,24 +185,24 @@ export default function BackgroundExportWidget({
                 />
               </div>
 
-              <div className="text-[11.5px] text-white/75 flex items-center gap-1.5">
+              <div className="text-[11.5px] text-white/75 flex items-start gap-1.5">
                 {job.phase === 'failed' ? (
-                  <AlertCircle className="w-3.5 h-3.5 text-[#FF453A] shrink-0" />
+                  <AlertCircle className="w-3.5 h-3.5 text-[#FF453A] shrink-0 mt-0.5" />
                 ) : job.phase === 'completed' ? (
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0 mt-0.5" />
                 ) : job.phase === 'awaiting-assets' ? (
-                  <AlertCircle className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
+                  <AlertCircle className="w-3.5 h-3.5 text-[#FFD60A] shrink-0 mt-0.5" />
                 ) : (
-                  <Loader2 className="w-3 h-3 text-[#0A84FF] animate-spin shrink-0" />
+                  <Loader2 className="w-3 h-3 text-[#0A84FF] animate-spin shrink-0 mt-0.5" />
                 )}
                 <span
-                  className={
+                  className={`break-words leading-snug ${
                     job.phase === 'failed'
                       ? 'text-[#FF453A]'
                       : job.phase === 'awaiting-assets'
                         ? 'text-[#FFD60A]'
                         : ''
-                  }
+                  }`}
                 >
                   {job.error || job.stepDetail}
                 </span>
@@ -235,15 +235,15 @@ export default function BackgroundExportWidget({
                         return (
                           <div
                             key={item.requiredFileName}
-                            className="px-2 py-1 rounded-md bg-black/45 border border-white/[0.08] flex items-center justify-between gap-2 text-[10.5px]"
+                            className="px-2 py-1.5 rounded-md bg-black/45 border border-white/[0.08] space-y-0.5 text-[10.5px]"
                           >
-                            <span className="font-mono tabular-nums font-semibold text-[#FFD60A]">
+                            <div className="font-mono tabular-nums font-semibold text-[#FFD60A]">
                               {item.requiredFileName}
                               {item.sizeMb ? ` · ${item.sizeMb.toFixed(1)} MB` : ''}
-                            </span>
-                            <span className="text-white/60 truncate">
+                            </div>
+                            <div className="text-white/70 break-words leading-snug">
                               {item.detail || reasonText}
-                            </span>
+                            </div>
                           </div>
                         );
                       })}

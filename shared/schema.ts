@@ -236,6 +236,75 @@ export const BLUR_RAMP_DELAY_OFFSET = 0.12;
 export const DEFAULT_BLUR_RAMP_DURATION = 0.3;
 export const DEFAULT_STAR_ROTATION_SPEED = -36;
 
+export const DEFAULT_HEADER_FONT_FAMILY = 'Montserrat';
+export const DEFAULT_HEADER_TITLE_SIZE = 29;
+export const DEFAULT_HEADER_SUBTITLE_SIZE = 13;
+export const DEFAULT_HEADER_CREDIT_SIZE = 12.5;
+export const DEFAULT_HEADER_STAR_SIZE = 10.2;
+export const DEFAULT_HEADER_LETTER_SPACING = 7.4;
+export const DEFAULT_HEADER_GLOW_INTENSITY = 46;
+
+export interface ResolvedHeaderConfig {
+  enabled: boolean;
+  songTitle: string;
+  subtitle: string;
+  artistName: string;
+  flankingDashes: boolean;
+  showStar: boolean;
+  starRotationSpeed: number;
+  yNormalized: number | null;
+  fontFamily: string;
+  titleSize: number;
+  subtitleSize: number;
+  creditSize: number;
+  starSize: number;
+  letterSpacing: number;
+  glowIntensity: number;
+}
+
+export function resolveHeaderConfig(
+  raw?: Partial<ProjectConfig['header']> | null
+): ResolvedHeaderConfig {
+  const clampNum = (v: unknown, fallback: number, min: number, max: number): number => {
+    const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  const rawY = raw?.yNormalized;
+  const yNormalized =
+    typeof rawY === 'number' && Number.isFinite(rawY)
+      ? Number(Math.min(0.76, Math.max(0.32, rawY)).toFixed(4))
+      : null;
+  const rawFont = typeof raw?.fontFamily === 'string' ? raw.fontFamily.trim() : '';
+
+  return {
+    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : true,
+    songTitle: typeof raw?.songTitle === 'string' ? raw.songTitle : 'THÀNH ĐÔ',
+    subtitle: typeof raw?.subtitle === 'string' ? raw.subtitle : '',
+    artistName: typeof raw?.artistName === 'string' ? raw.artistName : 'GURBANE',
+    flankingDashes: typeof raw?.flankingDashes === 'boolean' ? raw.flankingDashes : true,
+    showStar: typeof raw?.showStar === 'boolean' ? raw.showStar : true,
+    starRotationSpeed: Number(
+      clampNum(raw?.starRotationSpeed, DEFAULT_STAR_ROTATION_SPEED, -360, 360).toFixed(2)
+    ),
+    yNormalized,
+    fontFamily: rawFont || DEFAULT_HEADER_FONT_FAMILY,
+    titleSize: Number(clampNum(raw?.titleSize, DEFAULT_HEADER_TITLE_SIZE, 14, 72).toFixed(2)),
+    subtitleSize: Number(
+      clampNum(raw?.subtitleSize, DEFAULT_HEADER_SUBTITLE_SIZE, 8, 40).toFixed(2)
+    ),
+    creditSize: Number(
+      clampNum(raw?.creditSize, DEFAULT_HEADER_CREDIT_SIZE, 8, 36).toFixed(2)
+    ),
+    starSize: Number(clampNum(raw?.starSize, DEFAULT_HEADER_STAR_SIZE, 4, 28).toFixed(2)),
+    letterSpacing: Number(
+      clampNum(raw?.letterSpacing, DEFAULT_HEADER_LETTER_SPACING, 0, 24).toFixed(2)
+    ),
+    glowIntensity: Number(
+      clampNum(raw?.glowIntensity, DEFAULT_HEADER_GLOW_INTENSITY, 0, 100).toFixed(1)
+    ),
+  };
+}
+
 export interface EndFadeOutConfig {
   enabled: boolean;
   /** Default 1.8s, adjustable 0.5s..5.0s */
@@ -516,6 +585,20 @@ export interface ProjectConfig {
     /** Smooth star rotation speed in deg/sec (default -36°/s counter-clockwise = 10s / revolution) */
     starRotationSpeed: number;
     yNormalized: number | null;
+    /** Optional custom or built-in font family for Editorial Header (default 'Montserrat') */
+    fontFamily?: string;
+    /** Title font size in 1080p-normalized px (default 29, range 14..72) */
+    titleSize?: number;
+    /** Subtitle `[ remix ]` font size in 1080p-normalized px (default 13, range 8..40) */
+    subtitleSize?: number;
+    /** Credit `- GURBANE -` font size in 1080p-normalized px (default 12.5, range 8..36) */
+    creditSize?: number;
+    /** 5-point star outer radius in 1080p-normalized px (default 10.2, range 4..28) */
+    starSize?: number;
+    /** Title base letter-spacing in 1080p-normalized px (default 7.4, range 0..24) */
+    letterSpacing?: number;
+    /** Soft white Auto-Glow intensity 0..100 (default 46) */
+    glowIntensity?: number;
   };
   atmosphere: {
     lightSlashEnabled: boolean;
@@ -1374,18 +1457,12 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   });
 
   const maxLane = lyrics.reduce((m, s) => Math.max(m, s.laneIndex), 0);
-  const lyricLaneCount = Math.max(raw.lyricLaneCount ?? 1, maxLane + 1, 1);
+  const lyricLaneCount =
+    lyrics.length === 0
+      ? Math.max(0, Math.floor(raw.lyricLaneCount ?? 0))
+      : Math.max(raw.lyricLaneCount ?? 1, maxLane + 1, 1);
   const blurRampDuration = resolveBlurRampDuration(raw.activeBar, raw.blurRampDuration);
-  const rawStarSpeed = raw.header?.starRotationSpeed;
-  const normalizedStarSpeed =
-    typeof rawStarSpeed === 'number' && Number.isFinite(rawStarSpeed)
-      ? Math.max(-360, Math.min(360, rawStarSpeed))
-      : DEFAULT_STAR_ROTATION_SPEED;
-  const rawHeaderY = raw.header?.yNormalized;
-  const normalizedHeaderY =
-    typeof rawHeaderY === 'number' && Number.isFinite(rawHeaderY)
-      ? Math.min(0.74, Math.max(0.36, rawHeaderY))
-      : null;
+  const resolvedHeader = resolveHeaderConfig(raw.header);
 
   return {
     ...raw,
@@ -1408,17 +1485,7 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
       blurTransitionDuration: blurRampDuration,
       blurRampDuration,
     },
-    header: {
-      enabled: Boolean(raw.header?.enabled ?? true),
-      songTitle: String(raw.header?.songTitle ?? 'CHÚNG TA CỦA HIỆN TẠI'),
-      subtitle: typeof raw.header?.subtitle === 'string' ? raw.header.subtitle : '',
-      artistName: String(raw.header?.artistName ?? 'SƠN TÙNG M-TP'),
-      flankingDashes:
-        typeof raw.header?.flankingDashes === 'boolean' ? raw.header.flankingDashes : true,
-      showStar: Boolean(raw.header?.showStar ?? true),
-      starRotationSpeed: normalizedStarSpeed,
-      yNormalized: normalizedHeaderY,
-    },
+    header: resolvedHeader,
     atmosphere: {
       lightSlashEnabled: Boolean(raw.atmosphere?.lightSlashEnabled ?? true),
       lightSlashTime: Number(raw.atmosphere?.lightSlashTime ?? 2.95),
@@ -1435,7 +1502,66 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   };
 }
 
-export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - Vibe Cut'): ProjectConfig {
+/**
+ * Creates a single clean starter lyric segment on demand when the user explicitly clicks `+ Thêm Lyrics`.
+ */
+export function createStarterLyricSegment(
+  startTime: number,
+  laneIndex = 0,
+  maxEndLimit?: number
+): LyricSegment {
+  const safeStart = Number(Math.max(0, startTime).toFixed(2));
+  const rawEnd = safeStart + 3.6;
+  const safeEnd = Number(
+    (maxEndLimit && maxEndLimit > safeStart + 0.5
+      ? Math.min(rawEnd, maxEndLimit)
+      : rawEnd
+    ).toFixed(2)
+  );
+  const id = `seg-${Date.now().toString(36)}`;
+  const style = createDefaultLyricStyle();
+  return {
+    id,
+    startTime: safeStart,
+    endTime: Math.max(Number((safeStart + 0.8).toFixed(2)), safeEnd),
+    laneIndex: Math.max(0, Math.floor(laneIndex)),
+    yNormalized: style.yNormalized,
+    colorMode: 'white-all',
+    accentColor: '#D93838',
+    colorTransitionProgress: 0.65,
+    colorTransitionDuration: 0.45,
+    glowIntensity: style.glowIntensity / 100,
+    glowMode: 'auto',
+    fontScale: 1,
+    style,
+    lines: [
+      createDefaultLyricLine(
+        `${id}-l1`,
+        'Nhập lời bài hát tại đây',
+        safeStart,
+        Math.max(0.8, Number((safeEnd - safeStart - 0.3).toFixed(2)))
+      ),
+    ],
+  };
+}
+
+/**
+ * Detects untouched legacy 3-segment demo lyrics (`Mùa thu mang giấc mơ quay về...`)
+ * from older localStorage snapshots so existing sessions clean up to zero fake lyrics automatically.
+ */
+export function isLegacyUntouchedDemoLyrics(lyrics?: LyricSegment[] | null): boolean {
+  if (!Array.isArray(lyrics) || lyrics.length !== 3) return false;
+  return (
+    lyrics[0]?.id === 'seg-1' &&
+    lyrics[1]?.id === 'seg-2' &&
+    lyrics[2]?.id === 'seg-3' &&
+    lyrics[0]?.lines?.[0]?.text === 'Mùa thu mang giấc mơ quay về' &&
+    lyrics[1]?.lines?.[0]?.text === 'Lá bay theo gió xôn xao' &&
+    lyrics[2]?.lines?.[0]?.text === 'Điều anh luôn giữ kín trong tim'
+  );
+}
+
+export function createDefaultProjectConfig(projectName = 'Thành Đô - Vibe Cut'): ProjectConfig {
   const defaultRatio = PRIMARY_ASPECT_RATIO;
   const defaultCrop = computeCenteredCropForRatio(1080, 1920, defaultRatio);
 
@@ -1443,7 +1569,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
     version: '1.0.0',
     projectName,
     templateId: 'spotify-rain',
-    lyricLaneCount: 1,
+    lyricLaneCount: 0,
     customFonts: [],
     bgm: {
       fileName: 'bgm.mp3',
@@ -1489,16 +1615,16 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
       alignmentConfirmed: true,
     },
     blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
-    header: {
+    header: resolveHeaderConfig({
       enabled: true,
-      songTitle: 'CHÚNG TA CỦA HIỆN TẠI',
+      songTitle: 'THÀNH ĐÔ',
       subtitle: '',
-      artistName: 'SƠN TÙNG M-TP',
+      artistName: 'GURBANE',
       flankingDashes: true,
       showStar: true,
       starRotationSpeed: DEFAULT_STAR_ROTATION_SPEED,
       yNormalized: null,
-    },
+    }),
     atmosphere: {
       lightSlashEnabled: true,
       lightSlashTime: 2.95,
@@ -1510,89 +1636,7 @@ export function createDefaultProjectConfig(projectName = 'Cơn Mưa Ngang Qua - 
     colorGrade: { ...DEFAULT_COLOR_GRADE },
     musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
     musicBarGlow: { ...DEFAULT_MUSIC_BAR_GLOW },
-    lyrics: [
-      {
-        id: 'seg-1',
-        startTime: 3.8,
-        endTime: 8.2,
-        laneIndex: 0,
-        colorMode: 'white-accent',
-        accentColor: '#D93838',
-        colorTransitionProgress: 0.65,
-        colorTransitionDuration: 0.45,
-        glowIntensity: 0.3,
-        glowMode: 'auto',
-        fontScale: 1,
-        lines: [
-          createDefaultLyricLine(
-            'seg-1-line-1',
-            'Mùa thu mang giấc mơ quay về',
-            3.8,
-            1.7
-          ),
-          createDefaultLyricLine(
-            'seg-1-line-2',
-            'Vẫn nguyên vẹn như hôm nào',
-            5.7,
-            1.7
-          ),
-        ],
-      },
-      {
-        id: 'seg-2',
-        startTime: 8.4,
-        endTime: 13.0,
-        laneIndex: 0,
-        colorMode: 'white-to-accent',
-        accentColor: '#D93838',
-        colorTransitionProgress: 0.6,
-        colorTransitionDuration: 0.5,
-        glowIntensity: 0.3,
-        glowMode: 'auto',
-        fontScale: 1,
-        lines: [
-          createDefaultLyricLine(
-            'seg-2-line-1',
-            'Lá bay theo gió xôn xao',
-            8.4,
-            1.8
-          ),
-          createDefaultLyricLine(
-            'seg-2-line-2',
-            'Chốn xưa anh chờ',
-            10.4,
-            1.6
-          ),
-        ],
-      },
-      {
-        id: 'seg-3',
-        startTime: 13.2,
-        endTime: 16.6,
-        laneIndex: 0,
-        colorMode: 'accent-all',
-        accentColor: '#E04646',
-        colorTransitionProgress: 0.5,
-        colorTransitionDuration: 0.4,
-        glowIntensity: 0.3,
-        glowMode: 'auto',
-        fontScale: 1,
-        lines: [
-          createDefaultLyricLine(
-            'seg-3-line-1',
-            'Điều anh luôn giữ kín trong tim',
-            13.2,
-            1.5
-          ),
-          createDefaultLyricLine(
-            'seg-3-line-2',
-            'Thương em đến muôn đời',
-            14.8,
-            1.3
-          ),
-        ],
-      },
-    ],
+    lyrics: [],
     render: {
       resolution: '4k',
       fps: 60,
