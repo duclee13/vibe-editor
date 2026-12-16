@@ -1,12 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCanvas } from '@napi-rs/canvas';
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import {
   BLUR_RAMP_DELAY_OFFSET,
+  BUILT_IN_FONTS,
   DEFAULT_BLUR_RAMP_DURATION,
   DEFAULT_COLOR_GRADE,
   DEFAULT_END_FADE_OUT,
+  DEFAULT_HEADER_CREDIT_FONT,
+  DEFAULT_HEADER_SUBTITLE_FONT,
+  DEFAULT_HEADER_TITLE_FONT,
   DEFAULT_MUSIC_BAR_GLOW,
   DEFAULT_MUSIC_BAR_SHADOW,
   DEFAULT_STAR_ROTATION_SPEED,
@@ -31,6 +35,7 @@ import {
   buildFfmpegColorGradeClause,
   runHybridRenderPipeline,
 } from './ffmpeg-pipeline';
+import { registerRendererFontFamilies } from './overlay-renderer';
 
 /**
  * Synthetic End-to-End 4K 60fps Smoke Test:
@@ -69,8 +74,92 @@ async function runSmokeTest(): Promise<void> {
     );
   }
 
-  // Verify default clean non-lyrics state (lyrics: [], lyricLaneCount: 0), High-Contrast Color Grade & Row 2 Music Bar Shadow/Glow
+  // Register all bundled fonts (Montserrat 3 weights + UTM Neutra + Arno Pro) with Skia upfront
+  const registeredFamilies = await registerRendererFontFamilies(fontsDir);
+  if (!GlobalFonts.has('UTM Neutra') || !GlobalFonts.has('Arno Pro')) {
+    throw new Error(
+      `Bundled editorial fonts failed to register in Skia! UTM Neutra=${GlobalFonts.has('UTM Neutra')}, Arno Pro=${GlobalFonts.has('Arno Pro')}`
+    );
+  }
+  if (
+    !registeredFamilies.familyMap['UTM Neutra'] ||
+    !registeredFamilies.familyMap['Arno Pro']
+  ) {
+    throw new Error(
+      `Missing familyMap entries for bundled fonts: ${JSON.stringify(registeredFamilies.familyMap)}`
+    );
+  }
+  if (
+    BUILT_IN_FONTS[0]?.family !== 'UTM Neutra' ||
+    BUILT_IN_FONTS[1]?.family !== 'Arno Pro'
+  ) {
+    throw new Error(
+      `Expected UTM Neutra and Arno Pro at the top of BUILT_IN_FONTS, got: ${JSON.stringify(BUILT_IN_FONTS.slice(0, 3))}`
+    );
+  }
+
+  // Verify Vietnamese diacritic rendering (À, Ô, Đ, Ư, Ế) in Skia for UTM Neutra & Arno Pro (zero fallback)
+  {
+    const fCanvas = createCanvas(900, 180);
+    const fCtx = fCanvas.getContext('2d');
+    const sampleVi = 'THÀNH ĐÔ ƯỚC MƠ ĐÊM KHUYA ẤN TƯỢNG Ế';
+    const sampleSubVi = '[ duyviet x hân hân — ước hẹn đêm ]';
+
+    fCtx.font = '400 44px "UTM Neutra"';
+    const utmWidth = fCtx.measureText(sampleVi).width;
+    fCtx.clearRect(0, 0, 900, 180);
+    fCtx.fillStyle = '#FFFFFF';
+    fCtx.fillText(sampleVi, 20, 90);
+    const utmData = fCtx.getImageData(0, 0, 900, 180).data;
+    let utmLit = 0;
+    for (let i = 3; i < utmData.length; i += 4) if (utmData[i] > 32) utmLit++;
+
+    fCtx.font = '400 44px "Arno Pro"';
+    const arnoWidth = fCtx.measureText(sampleSubVi).width;
+    const arnoUpperWidth = fCtx.measureText(sampleVi).width;
+    fCtx.clearRect(0, 0, 900, 180);
+    fCtx.fillStyle = '#FFFFFF';
+    fCtx.fillText(sampleSubVi, 20, 90);
+    const arnoData = fCtx.getImageData(0, 0, 900, 180).data;
+    let arnoLit = 0;
+    for (let i = 3; i < arnoData.length; i += 4) if (arnoData[i] > 32) arnoLit++;
+
+    fCtx.font = '800 44px "MontserratExtraBold"';
+    const montUpperWidth = fCtx.measureText(sampleVi).width;
+
+    if (utmLit < 800 || arnoLit < 500) {
+      throw new Error(
+        `Vietnamese diacritics failed to rasterize in Skia: utmLit=${utmLit}, arnoLit=${arnoLit}`
+      );
+    }
+    if (
+      Math.abs(utmWidth - montUpperWidth) < 1 ||
+      Math.abs(arnoUpperWidth - montUpperWidth) < 1 ||
+      Math.abs(utmWidth - arnoUpperWidth) < 1
+    ) {
+      throw new Error(
+        `Font shaping collision / fallback detected! utmW=${utmWidth}, arnoW=${arnoUpperWidth}, montW=${montUpperWidth}`
+      );
+    }
+    console.log(
+      `[smoke-test] Skia Vietnamese font check PASSED: UTM Neutra (w=${utmWidth.toFixed(1)}px, lit=${utmLit}px) & Arno Pro (w=${arnoWidth.toFixed(1)}px, lit=${arnoLit}px) distinct from Montserrat (w=${montUpperWidth.toFixed(1)}px).`
+    );
+  }
+
+  // Verify default clean non-lyrics state (lyrics: [], lyricLaneCount: 0), Default Font Pairing & Polish defaults
   const defaultProjCheck = createDefaultProjectConfig();
+  if (
+    defaultProjCheck.header.titleFontFamily !== DEFAULT_HEADER_TITLE_FONT ||
+    defaultProjCheck.header.subtitleFontFamily !== DEFAULT_HEADER_SUBTITLE_FONT ||
+    defaultProjCheck.header.creditFontFamily !== DEFAULT_HEADER_CREDIT_FONT ||
+    DEFAULT_HEADER_TITLE_FONT !== 'UTM Neutra' ||
+    DEFAULT_HEADER_SUBTITLE_FONT !== 'Arno Pro' ||
+    DEFAULT_HEADER_CREDIT_FONT !== 'UTM Neutra'
+  ) {
+    throw new Error(
+      `Unexpected default header font pairing: ${JSON.stringify(defaultProjCheck.header)}`
+    );
+  }
   if (
     defaultProjCheck.lyrics.length !== 0 ||
     (defaultProjCheck.lyricLaneCount ?? 0) !== 0
@@ -296,7 +385,10 @@ async function runSmokeTest(): Promise<void> {
       showStar: true,
       starRotationSpeed: -36,
       yNormalized: null,
-      fontFamily: 'Montserrat',
+      fontFamily: 'UTM Neutra',
+      titleFontFamily: 'UTM Neutra',
+      subtitleFontFamily: 'Arno Pro',
+      creditFontFamily: 'UTM Neutra',
       titleSize: 29,
       subtitleSize: 13,
       creditSize: 12.5,

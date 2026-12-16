@@ -8,7 +8,11 @@ import {
   OverlayFontFamilies,
   renderOverlayFrame,
 } from '../../shared/overlay-engine';
-import { ensureMontserratFonts, REQUIRED_FONTS } from './fetch-fonts';
+import {
+  BUNDLED_EDITORIAL_FONTS,
+  ensureMontserratFonts,
+  REQUIRED_FONTS,
+} from './fetch-fonts';
 
 export interface ResolvedRendererFontFamilies extends Required<Omit<OverlayFontFamilies, 'familyMap'>> {
   primary: string;
@@ -43,12 +47,19 @@ function buildResolvedFontFamilies(): ResolvedRendererFontFamilies {
   const hasSemiBold = GlobalFonts.has('MontserratSemiBold');
   const hasBold = GlobalFonts.has('MontserratBold');
   const hasExtraBold = GlobalFonts.has('MontserratExtraBold');
+  const familyMap: Record<string, string> = {};
+  if (GlobalFonts.has('UTM Neutra')) {
+    familyMap['UTM Neutra'] = '"UTM Neutra", "Montserrat", sans-serif';
+  }
+  if (GlobalFonts.has('Arno Pro')) {
+    familyMap['Arno Pro'] = '"Arno Pro", serif';
+  }
   return {
     primary: '"Montserrat", sans-serif',
     semiBold: hasSemiBold ? '"MontserratSemiBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
     bold: hasBold ? '"MontserratBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
     extraBold: hasExtraBold ? '"MontserratExtraBold", "Montserrat", sans-serif' : '"Montserrat", sans-serif',
-    familyMap: {},
+    familyMap,
   };
 }
 
@@ -95,10 +106,25 @@ export async function registerRendererFontFamilies(
     }
   }
 
-  if (registeredCount > 0) {
+  let editorialRegistered = 0;
+  for (const item of BUNDLED_EDITORIAL_FONTS) {
+    const candidate = path.join(resolvedDir, item.fileName);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).size >= 10_000) {
+      const ok = GlobalFonts.registerFromPath(candidate, item.family);
+      if (ok || GlobalFonts.has(item.family)) {
+        editorialRegistered++;
+      }
+    } else {
+      console.warn(
+        `[overlay-renderer] Warning: Missing bundled editorial font ${item.fileName} in ${resolvedDir}`
+      );
+    }
+  }
+
+  if (registeredCount > 0 || editorialRegistered > 0) {
     cachedFontFamilies = buildResolvedFontFamilies();
     console.log(
-      `[overlay-renderer] Registered ${registeredCount} Montserrat font weights with Skia from ${resolvedDir}.`
+      `[overlay-renderer] Registered ${registeredCount} Montserrat weights + ${editorialRegistered} editorial fonts (UTM Neutra, Arno Pro) with Skia from ${resolvedDir}.`
     );
     return cachedFontFamilies;
   }

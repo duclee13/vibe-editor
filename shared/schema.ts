@@ -65,6 +65,8 @@ export interface CustomFontAsset {
 }
 
 export const BUILT_IN_FONTS: Array<{ family: string; label: string }> = [
+  { family: 'UTM Neutra', label: 'UTM Neutra (CapCut Title)' },
+  { family: 'Arno Pro', label: 'Arno Pro (Editorial Serif)' },
   { family: 'Montserrat', label: 'Montserrat (Studio Bold)' },
   { family: 'Inter', label: 'Inter (Clean UI)' },
   { family: 'JetBrains Mono', label: 'JetBrains Mono' },
@@ -236,7 +238,10 @@ export const BLUR_RAMP_DELAY_OFFSET = 0.12;
 export const DEFAULT_BLUR_RAMP_DURATION = 0.3;
 export const DEFAULT_STAR_ROTATION_SPEED = -36;
 
-export const DEFAULT_HEADER_FONT_FAMILY = 'Montserrat';
+export const DEFAULT_HEADER_TITLE_FONT = 'UTM Neutra';
+export const DEFAULT_HEADER_SUBTITLE_FONT = 'Arno Pro';
+export const DEFAULT_HEADER_CREDIT_FONT = 'UTM Neutra';
+export const DEFAULT_HEADER_FONT_FAMILY = DEFAULT_HEADER_TITLE_FONT;
 export const DEFAULT_HEADER_TITLE_SIZE = 29;
 export const DEFAULT_HEADER_SUBTITLE_SIZE = 13;
 export const DEFAULT_HEADER_CREDIT_SIZE = 12.5;
@@ -254,6 +259,9 @@ export interface ResolvedHeaderConfig {
   starRotationSpeed: number;
   yNormalized: number | null;
   fontFamily: string;
+  titleFontFamily: string;
+  subtitleFontFamily: string;
+  creditFontFamily: string;
   titleSize: number;
   subtitleSize: number;
   creditSize: number;
@@ -274,7 +282,21 @@ export function resolveHeaderConfig(
     typeof rawY === 'number' && Number.isFinite(rawY)
       ? Number(Math.min(0.76, Math.max(0.32, rawY)).toFixed(4))
       : null;
-  const rawFont = typeof raw?.fontFamily === 'string' ? raw.fontFamily.trim() : '';
+
+  const legacyFont = typeof raw?.fontFamily === 'string' ? raw.fontFamily.trim() : '';
+  const nonDefaultLegacyFont =
+    legacyFont && legacyFont.toLowerCase() !== 'montserrat' ? legacyFont : '';
+
+  const rawTitleFont =
+    typeof raw?.titleFontFamily === 'string' ? raw.titleFontFamily.trim() : '';
+  const rawSubtitleFont =
+    typeof raw?.subtitleFontFamily === 'string' ? raw.subtitleFontFamily.trim() : '';
+  const rawCreditFont =
+    typeof raw?.creditFontFamily === 'string' ? raw.creditFontFamily.trim() : '';
+
+  const titleFontFamily = rawTitleFont || nonDefaultLegacyFont || DEFAULT_HEADER_TITLE_FONT;
+  const subtitleFontFamily = rawSubtitleFont || DEFAULT_HEADER_SUBTITLE_FONT;
+  const creditFontFamily = rawCreditFont || nonDefaultLegacyFont || DEFAULT_HEADER_CREDIT_FONT;
 
   return {
     enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : true,
@@ -287,7 +309,10 @@ export function resolveHeaderConfig(
       clampNum(raw?.starRotationSpeed, DEFAULT_STAR_ROTATION_SPEED, -360, 360).toFixed(2)
     ),
     yNormalized,
-    fontFamily: rawFont || DEFAULT_HEADER_FONT_FAMILY,
+    fontFamily: titleFontFamily,
+    titleFontFamily,
+    subtitleFontFamily,
+    creditFontFamily,
     titleSize: Number(clampNum(raw?.titleSize, DEFAULT_HEADER_TITLE_SIZE, 14, 72).toFixed(2)),
     subtitleSize: Number(
       clampNum(raw?.subtitleSize, DEFAULT_HEADER_SUBTITLE_SIZE, 8, 40).toFixed(2)
@@ -585,8 +610,14 @@ export interface ProjectConfig {
     /** Smooth star rotation speed in deg/sec (default -36°/s counter-clockwise = 10s / revolution) */
     starRotationSpeed: number;
     yNormalized: number | null;
-    /** Optional custom or built-in font family for Editorial Header (default 'Montserrat') */
+    /** Legacy shared font alias (mirrored with titleFontFamily) */
     fontFamily?: string;
+    /** Font family for Title line (default 'UTM Neutra') */
+    titleFontFamily?: string;
+    /** Font family for Subtitle `[ remix ]` line (default 'Arno Pro') */
+    subtitleFontFamily?: string;
+    /** Font family for Credit `- GURBANE -` line (default 'UTM Neutra') */
+    creditFontFamily?: string;
     /** Title font size in 1080p-normalized px (default 29, range 14..72) */
     titleSize?: number;
     /** Subtitle `[ remix ]` font size in 1080p-normalized px (default 13, range 8..40) */

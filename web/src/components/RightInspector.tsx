@@ -616,13 +616,15 @@ export default function RightInspector({
             { fontFamily: uploadedFamily }
           );
         } else {
-          onUpdateConfig((prev) => ({
-            ...prev,
-            header: {
-              ...prev.header,
-              fontFamily: uploadedFamily,
-            },
-          }));
+            onUpdateConfig((prev) => ({
+              ...prev,
+              header: {
+                ...prev.header,
+                fontFamily: uploadedFamily,
+                titleFontFamily: uploadedFamily,
+                creditFontFamily: uploadedFamily,
+              },
+            }));
         }
       }
     } finally {
@@ -843,11 +845,32 @@ export default function RightInspector({
                   resolvedHeader.enabled ? '' : 'opacity-45 pointer-events-none'
                 }`}
               >
-                {/* 1. Tiêu đề chính */}
+                {/* 1. Tiêu đề chính + Per-Line Font Picker (Default: UTM Neutra) */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] text-white/60">Tiêu đề chính</label>
-                    <span className="text-[9.5px] font-mono text-white/35">IN HOA · TRACKING</span>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[11px] text-white/60 shrink-0">Tiêu đề chính</label>
+                    <select
+                      id="header-title-font-select"
+                      aria-label="Phông chữ Tiêu đề chính"
+                      value={resolvedHeader.titleFontFamily}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: {
+                            ...prev.header,
+                            fontFamily: e.target.value,
+                            titleFontFamily: e.target.value,
+                          },
+                        }))
+                      }
+                      className="max-w-[138px] h-6 px-1.5 text-[10.5px] apple-input"
+                    >
+                      {allFontOptions.map((opt) => (
+                        <option key={opt.family} value={opt.family} className="bg-[#18181C]">
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <input
                     id="header-song-title-input"
@@ -864,15 +887,33 @@ export default function RightInspector({
                   />
                 </div>
 
-                {/* 2. Phụ đề (Remix / Mashup / Cover) */}
+                {/* 2. Phụ đề (Remix / Mashup / Cover) + Per-Line Font Picker (Default: Arno Pro) */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] text-white/60">
-                      Phụ đề <span className="text-white/35">(Remix / Mashup / Cover)</span>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[11px] text-white/60 truncate">
+                      Phụ đề <span className="text-white/35">(Remix / Cover)</span>
                     </label>
-                    <span className="text-[9.5px] font-mono text-white/35">
-                      {isThreeLineHeader ? '[ tự bọc ngoặc ]' : 'trống = 2 dòng'}
-                    </span>
+                    <select
+                      id="header-subtitle-font-select"
+                      aria-label="Phông chữ Phụ đề"
+                      value={resolvedHeader.subtitleFontFamily}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: {
+                            ...prev.header,
+                            subtitleFontFamily: e.target.value,
+                          },
+                        }))
+                      }
+                      className="max-w-[138px] h-6 px-1.5 text-[10.5px] apple-input shrink-0"
+                    >
+                      {allFontOptions.map((opt) => (
+                        <option key={opt.family} value={opt.family} className="bg-[#18181C]">
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <input
                     id="header-subtitle-input"
@@ -889,51 +930,24 @@ export default function RightInspector({
                   />
                 </div>
 
-                {/* 3. Credit / Kênh + Flanking Dashes */}
+                {/* 3. Credit / Kênh + Per-Line Font Picker (Default: UTM Neutra) + Flanking Dashes */}
                 <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-[11px] text-white/60">Credit / Kênh</label>
-                    <AppleSwitch
-                      label="-  CREDIT  -"
-                      color="blue"
-                      checked={resolvedHeader.flankingDashes}
-                      onChange={(next) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          header: { ...prev.header, flankingDashes: next },
-                        }))
-                      }
-                      title="Thêm gạch ngang hai bên dòng Credit (-  G U R B A N E  -)"
-                    />
-                  </div>
-                  <input
-                    id="header-credit-input"
-                    type="text"
-                    value={resolvedHeader.artistName}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        header: { ...prev.header, artistName: e.target.value },
-                      }))
-                    }
-                    placeholder="VD: GURBANE"
-                    className="w-full h-8 px-2.5 text-xs apple-input"
-                  />
-                </div>
-
-                {/* 4. Font Picker + Custom .ttf/.otf Upload */}
-                <div className="pt-1 border-t border-white/[0.06] space-y-2">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="text-[11px] text-white/60 shrink-0">Credit / Kênh</label>
                     <select
-                      aria-label="Phông chữ Tiêu đề"
-                      value={resolvedHeader.fontFamily}
+                      id="header-credit-font-select"
+                      aria-label="Phông chữ Credit"
+                      value={resolvedHeader.creditFontFamily}
                       onChange={(e) =>
                         onUpdateConfig((prev) => ({
                           ...prev,
-                          header: { ...prev.header, fontFamily: e.target.value },
+                          header: {
+                            ...prev.header,
+                            creditFontFamily: e.target.value,
+                          },
                         }))
                       }
-                      className="flex-1 min-w-0 h-7.5 px-2 text-[11.5px] apple-input"
+                      className="max-w-[138px] h-6 px-1.5 text-[10.5px] apple-input"
                     >
                       {allFontOptions.map((opt) => (
                         <option key={opt.family} value={opt.family} className="bg-[#18181C]">
@@ -941,16 +955,74 @@ export default function RightInspector({
                         </option>
                       ))}
                     </select>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="header-credit-input"
+                      type="text"
+                      value={resolvedHeader.artistName}
+                      onChange={(e) =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          header: { ...prev.header, artistName: e.target.value },
+                        }))
+                      }
+                      placeholder="VD: GURBANE"
+                      className="flex-1 min-w-0 h-8 px-2.5 text-xs apple-input"
+                    />
+                    <div className="shrink-0 rounded-lg bg-white/[0.035] border border-white/[0.06] h-8 px-2 flex items-center">
+                      <AppleSwitch
+                        label="- -"
+                        color="blue"
+                        checked={resolvedHeader.flankingDashes}
+                        onChange={(next) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: { ...prev.header, flankingDashes: next },
+                          }))
+                        }
+                        title="Thêm gạch ngang hai bên dòng Credit (-  G U R B A N E  -)"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Custom .ttf/.otf Font Uploader + Quick Reset to CapCut Font Pairing */}
+                <div className="pt-1 border-t border-white/[0.06] space-y-2">
+                  <div className="flex items-center justify-between gap-1.5">
                     <button
                       type="button"
                       disabled={isUploadingFont}
                       onClick={() => fontInputRef.current?.click()}
-                      title="Tải phông chữ .ttf / .otf riêng cho Tiêu đề"
-                      className="h-7.5 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-white/85 flex items-center gap-1 shrink-0 transition-colors"
+                      title="Tải thêm phông chữ .ttf / .otf từ máy tính"
+                      className="h-7 px-2.5 rounded-lg bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-white/85 flex items-center gap-1 transition-colors"
                     >
                       <Upload className="w-3 h-3 text-[#0A84FF]" />
-                      <span>{isUploadingFont ? '...' : '+ .ttf'}</span>
+                      <span>{isUploadingFont ? 'Đang tải...' : '+ Tải font (.ttf/.otf)'}</span>
                     </button>
+
+                    {(resolvedHeader.titleFontFamily !== 'UTM Neutra' ||
+                      resolvedHeader.subtitleFontFamily !== 'Arno Pro' ||
+                      resolvedHeader.creditFontFamily !== 'UTM Neutra') && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: {
+                              ...prev.header,
+                              fontFamily: 'UTM Neutra',
+                              titleFontFamily: 'UTM Neutra',
+                              subtitleFontFamily: 'Arno Pro',
+                              creditFontFamily: 'UTM Neutra',
+                            },
+                          }))
+                        }
+                        className="text-[10.5px] text-[#0A84FF] hover:underline"
+                      >
+                        Chuẩn UTM Neutra + Arno Pro
+                      </button>
+                    )}
                   </div>
 
                   {/* 5. Compact 4-Column Font & Star Sizes */}

@@ -69,6 +69,9 @@ import {
   saveExportQueueToStorage,
   saveProjectsToStorage,
 } from '@/lib/project-storage';
+import {
+  preloadBundledStudioFonts,
+} from '@/lib/canvas-preview';
 import TopBar from './TopBar';
 import LeftPanel from './LeftPanel';
 import CenterPlayer, { FullscreenController } from './CenterPlayer';
@@ -406,6 +409,11 @@ export default function VibeEditorStudio() {
     const savedJobs = loadExportQueueFromStorage();
     setExportJobs(savedJobs);
     setStorageHydrated(true);
+
+    // Preload bundled UTM Neutra & Arno Pro fonts and force Canvas redraw once ready
+    void preloadBundledStudioFonts().then(() => {
+      setMediaFrameTick((n) => n + 1);
+    });
 
     const mql = window.matchMedia('(max-width: 767px)');
     setIsMobileViewport(mql.matches);

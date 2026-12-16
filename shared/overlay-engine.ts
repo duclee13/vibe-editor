@@ -589,10 +589,34 @@ function resolveCanvasFontStack(
   if (familyMap && familyMap[clean]) {
     return familyMap[clean];
   }
-  if (clean.toLowerCase() === 'montserrat') {
+  const lower = clean.toLowerCase();
+  if (lower === 'montserrat') {
     return bold ? fonts.extraBold : fonts.semiBold;
   }
+  if (lower === 'arno pro') {
+    return `"Arno Pro", Georgia, serif`;
+  }
   return `"${clean}", ${bold ? fonts.extraBold : fonts.semiBold}`;
+}
+
+function buildHeaderLineFontCss(
+  requestedFamily: string,
+  fontPx: number,
+  defaultWeight: '800' | '600',
+  fonts: Required<Omit<OverlayFontFamilies, 'familyMap'>>,
+  familyMap?: Record<string, string>
+): string {
+  const cleanLower = (requestedFamily || '').trim().replace(/^['"]|['"]$/g, '').toLowerCase();
+  const isSingleWeightEditorial =
+    cleanLower === 'utm neutra' || cleanLower === 'arno pro';
+  const weight = isSingleWeightEditorial ? '400' : defaultWeight;
+  const stack = resolveCanvasFontStack(
+    requestedFamily,
+    defaultWeight === '800',
+    fonts,
+    familyMap
+  );
+  return `${weight} ${Math.max(8, Math.round(fontPx))}px ${stack}`;
 }
 
 export interface HeaderBlockBounds {
@@ -770,10 +794,24 @@ function drawHeaderAndStar(
   const subtitleSize = Math.max(8, Math.round(headerCfg.subtitleSize * scale1080));
   const creditSize = Math.max(8, Math.round(headerCfg.creditSize * scale1080));
 
-  const titleFontStack = resolveCanvasFontStack(headerCfg.fontFamily, true, fonts, familyMap);
-  const subCreditFontStack = resolveCanvasFontStack(
-    headerCfg.fontFamily,
-    false,
+  const titleFontCss = buildHeaderLineFontCss(
+    headerCfg.titleFontFamily,
+    titleSize,
+    '800',
+    fonts,
+    familyMap
+  );
+  const subtitleFontCss = buildHeaderLineFontCss(
+    headerCfg.subtitleFontFamily,
+    subtitleSize,
+    '600',
+    fonts,
+    familyMap
+  );
+  const creditFontCss = buildHeaderLineFontCss(
+    headerCfg.creditFontFamily,
+    creditSize,
+    '600',
     fonts,
     familyMap
   );
@@ -808,7 +846,7 @@ function drawHeaderAndStar(
         ctx.scale(titleScale, titleScale);
         ctx.translate(-centerX, -titleMidY);
       }
-      ctx.font = `800 ${titleSize}px ${titleFontStack}`;
+      ctx.font = titleFontCss;
 
       // Wide-to-normal letter-spacing collapse: total horizontal span starts ~3.2x wider
       // from center toward the edges (without stretching glyph shapes) and pulls inward to 1.0x
@@ -851,7 +889,7 @@ function drawHeaderAndStar(
       ctx.save();
       ctx.globalAlpha = subAlpha;
       ctx.textBaseline = 'top';
-      ctx.font = `600 ${subtitleSize}px ${subCreditFontStack}`;
+      ctx.font = subtitleFontCss;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
       ctx.shadowColor = 'rgba(0, 0, 0, 0.76)';
       ctx.shadowBlur = 8 * scale1080;
@@ -912,7 +950,7 @@ function drawHeaderAndStar(
       ctx.save();
       ctx.globalAlpha = creditAlpha;
       ctx.textBaseline = 'top';
-      ctx.font = `600 ${creditSize}px ${subCreditFontStack}`;
+      ctx.font = creditFontCss;
 
       if (blurRadiusPx <= 0.35) {
         // Fully focused razor-sharp Credit line
@@ -1153,7 +1191,10 @@ function buildGlyphFontCss(
   fontStack: string
 ): string {
   const stylePart = italic ? 'italic ' : '';
-  const weightPart = bold ? '800' : '500';
+  const lowerStack = fontStack.toLowerCase();
+  const isSingleWeightBundled =
+    lowerStack.startsWith('"utm neutra"') || lowerStack.startsWith('"arno pro"');
+  const weightPart = isSingleWeightBundled ? '400' : bold ? '800' : '400';
   return `${stylePart}${weightPart} ${Math.max(8, Math.round(fontPx))}px ${fontStack}`;
 }
 

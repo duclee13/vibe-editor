@@ -71,6 +71,8 @@ function getCanvasJetBrainsFamily(): string {
 export function buildBrowserCanvasFontMap(config: ProjectConfig): Record<string, string> {
   const mont = getCanvasMontserratFamily();
   const map: Record<string, string> = {
+    'UTM Neutra': `"UTM Neutra", ${mont}`,
+    'Arno Pro': '"Arno Pro", Georgia, serif',
     Montserrat: mont,
     Inter: getCanvasInterFamily(),
     'JetBrains Mono': getCanvasJetBrainsFamily(),
@@ -86,6 +88,25 @@ export function buildBrowserCanvasFontMap(config: ProjectConfig): Record<string,
     }
   }
   return map;
+}
+
+/**
+ * Preloads bundled CapCut/Studio fonts (`UTM Neutra` & `Arno Pro`) via the CSS Font Loading API
+ * so the first Browser Canvas2D paint renders with the exact bundled glyphs instead of falling back.
+ */
+export async function preloadBundledStudioFonts(): Promise<void> {
+  if (typeof document === 'undefined' || !document.fonts?.load) return;
+  try {
+    await Promise.allSettled([
+      document.fonts.load('400 32px "UTM Neutra"', 'THÀNH ĐÔ ƯỚC MƠ ĐÊM'),
+      document.fonts.load('400 20px "Arno Pro"', 'duyviet remix ước hẹn'),
+    ]);
+    if (document.fonts.ready) {
+      await document.fonts.ready;
+    }
+  } catch {
+    // non-fatal if browser blocks font readiness promise
+  }
 }
 
 const DEMO_SPOTIFY_TRACKS = [

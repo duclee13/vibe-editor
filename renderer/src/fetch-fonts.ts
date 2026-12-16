@@ -11,6 +11,11 @@ export const REQUIRED_FONTS = [
   'Montserrat-SemiBold.ttf',
 ] as const;
 
+export const BUNDLED_EDITORIAL_FONTS = [
+  { fileName: 'UTM-Neutra.ttf', family: 'UTM Neutra' },
+  { fileName: 'ArnoPro-Regular.otf', family: 'Arno Pro' },
+] as const;
+
 function downloadFile(url: string, destPath: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const request = (targetUrl: string, redirectsLeft: number) => {
