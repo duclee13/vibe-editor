@@ -7,9 +7,11 @@ interface TriggerRequestBody {
   action?: 'create-release' | 'dispatch' | 'one-click';
   jobTag?: string;
   project?: ProjectConfig;
+  projectUrl?: string;
   video01Url?: string;
   video02Url?: string;
   bgmUrl?: string;
+  fontUrlsJson?: string;
   video02Separate?: boolean;
   resolution?: 'project' | '4k' | '1440p' | '1080p';
   fps?: 'project' | '60' | '120' | '30';
@@ -52,14 +54,9 @@ async function createJobReleaseWithProjectJson(
         target_commitish: env.ref,
         name: `Vibe 4K Render Job (${jobTag}) — ${project.projectName || 'Untitled'}`,
         body: [
-          `### Vibe Editor 4K Render Job \`${jobTag}\``,
+          `### Vibe Editor Automatic 4K Render Job \`${jobTag}\``,
           `- **Dự án:** ${project.projectName}`,
           `- **Độ phân giải:** ${project.render.resolution.toUpperCase()} @ ${project.render.fps}fps (${project.render.aspectRatioPreset})`,
-          '',
-          '**Hướng dẫn gửi file gốc nặng (tối đa 2GB/file):**',
-          '1. Bấm **Edit release** ở góc phải trang GitHub Release này.',
-          `2. Kéo-thả 3 file gốc vào ô *Attach binaries*: \`${project.video01.fileName || 'video01.mp4'}\`, \`${project.video02.fileName || 'video02.mp4'}\`, \`${project.bgm.fileName || 'bgm.mp3'}\`.`,
-          '3. Bấm **Update release**, sau đó quay lại Vibe Editor bấm **Kích hoạt Render 4K**.',
         ].join('\n'),
         draft: false,
         prerelease: true,
@@ -117,6 +114,7 @@ async function verifyReleaseAssetsBeforeDispatch(
   env: ReturnType<typeof getGitHubEnv>,
   params: {
     jobTag: string;
+    projectUrl?: string;
     video01Url?: string;
     video02Url?: string;
     bgmUrl?: string;
@@ -153,9 +151,9 @@ async function verifyReleaseAssetsBeforeDispatch(
   const assets = (relData.assets ?? []).filter((a) => a && a.name && a.size > 0);
   const renderedOutLower = `vibe-${params.jobTag.toLowerCase()}.mp4`;
 
-  const hasProjectJson = assets.some(
-    (a) => a.name.toLowerCase() === 'project.json' && a.size > 10
-  );
+  const hasProjectJson =
+    isHttpUrl(params.projectUrl) ||
+    assets.some((a) => a.name.toLowerCase() === 'project.json' && a.size > 10);
 
   const videoAssets = assets.filter(
     (a) =>
@@ -218,9 +216,11 @@ async function dispatchRenderWorkflow(
   env: ReturnType<typeof getGitHubEnv>,
   params: {
     jobTag: string;
+    projectUrl?: string;
     video01Url?: string;
     video02Url?: string;
     bgmUrl?: string;
+    fontUrlsJson?: string;
     resolution?: string;
     fps?: string;
   }
@@ -234,9 +234,11 @@ async function dispatchRenderWorkflow(
         ref: env.ref,
         inputs: {
           job_tag: params.jobTag,
+          project_url: params.projectUrl?.trim() || '',
           video01_url: params.video01Url?.trim() || '',
           video02_url: params.video02Url?.trim() || '',
           bgm_url: params.bgmUrl?.trim() || '',
+          font_urls_json: params.fontUrlsJson?.trim() || '',
           resolution: params.resolution || 'project',
           fps: params.fps || 'project',
         },
@@ -300,6 +302,7 @@ export async function POST(req: NextRequest) {
 
       const check = await verifyReleaseAssetsBeforeDispatch(env, {
         jobTag: body.jobTag,
+        projectUrl: body.projectUrl,
         video01Url: body.video01Url,
         video02Url: body.video02Url,
         bgmUrl: body.bgmUrl,
@@ -331,10 +334,12 @@ export async function POST(req: NextRequest) {
 
       await dispatchRenderWorkflow(env, {
         jobTag: body.jobTag,
+        projectUrl: body.projectUrl,
         video01Url: body.video01Url,
         video02Url:
           body.video02Url || (!body.video02Separate ? body.video01Url : undefined),
         bgmUrl: body.bgmUrl,
+        fontUrlsJson: body.fontUrlsJson,
         resolution: body.resolution,
         fps: body.fps,
       });
@@ -374,9 +379,11 @@ export async function POST(req: NextRequest) {
 
       await dispatchRenderWorkflow(env, {
         jobTag,
+        projectUrl: body.projectUrl,
         video01Url: body.video01Url,
         video02Url: body.video02Url || body.video01Url,
         bgmUrl: body.bgmUrl,
+        fontUrlsJson: body.fontUrlsJson,
         resolution: body.resolution,
         fps: body.fps,
       });

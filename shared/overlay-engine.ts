@@ -650,7 +650,7 @@ export function computeHeaderBlockBounds(
 
   const rawTitle = (headerCfg.songTitle || '').trim();
   const rawSubtitle = (headerCfg.subtitle || '')
-    .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
+    .replace(/^[\[\]『』「」\s]+|[\[\]『』「」\s]+$/g, '')
     .trim();
   const hasSubtitle = rawSubtitle.length > 0;
   const rawCredit = (headerCfg.artistName || '')
@@ -738,6 +738,57 @@ export function computeHeaderBlockBounds(
   };
 }
 
+/**
+ * Draws crisp procedural vector corner brackets `『` (U+300E top-left hollow double-L)
+ * and `』` (U+300F bottom-right hollow double-L) so Browser Canvas and 4K Skia Linux
+ * render 100% identical razor-sharp brackets with zero CJK missing-glyph tofu boxes (`□□`).
+ */
+function strokeEditorialCornerBrackets(
+  ctx: OverlayCanvasContext,
+  centerX: number,
+  subtitleY: number,
+  subtitleSize: number,
+  textTotalWidth: number
+): void {
+  const armW = Math.max(4.4, subtitleSize * 0.52);
+  const armH = Math.max(4.8, subtitleSize * 0.58);
+  const thick = Math.max(2.1, subtitleSize * 0.2);
+  const strokeW = Math.max(0.85, Math.min(thick * 0.4, subtitleSize * 0.068));
+  const gapX = Math.max(3.5, subtitleSize * 0.46);
+  const halfTextW = textTotalWidth * 0.5;
+
+  const x0 = centerX - halfTextW - gapX - armW;
+  const y0 = subtitleY + subtitleSize * 0.02;
+
+  const x1 = centerX + halfTextW + gapX + armW;
+  const y1 = subtitleY + subtitleSize * 1.06;
+
+  ctx.lineWidth = strokeW;
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'square';
+
+  ctx.beginPath();
+  // Left top-corner hollow bracket 『 (6-vertex closed L polygon)
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x0 + armW, y0);
+  ctx.lineTo(x0 + armW, y0 + thick);
+  ctx.lineTo(x0 + thick, y0 + thick);
+  ctx.lineTo(x0 + thick, y0 + armH);
+  ctx.lineTo(x0, y0 + armH);
+  ctx.closePath();
+
+  // Right bottom-corner hollow bracket 』 (6-vertex closed L polygon)
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x1 - armW, y1);
+  ctx.lineTo(x1 - armW, y1 - thick);
+  ctx.lineTo(x1 - thick, y1 - thick);
+  ctx.lineTo(x1 - thick, y1 - armH);
+  ctx.lineTo(x1, y1 - armH);
+  ctx.closePath();
+
+  ctx.stroke();
+}
+
 function tryApplyCanvasBlurFilter(ctx: OverlayCanvasContext, blurPx: number): boolean {
   if (!('filter' in ctx)) return false;
   try {
@@ -782,7 +833,7 @@ function drawHeaderAndStar(
 
   const rawTitle = (headerCfg.songTitle || '').trim();
   const rawSubtitle = (headerCfg.subtitle || '')
-    .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
+    .replace(/^[\[\]『』「」\s]+|[\[\]『』「」\s]+$/g, '')
     .trim();
   const hasSubtitle = rawSubtitle.length > 0;
   const rawCredit = (headerCfg.artistName || '')
@@ -875,7 +926,7 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 2: SUBTITLE `[ remix ]` (T0 + 0.50s, dur 0.25s — 3-Line Mode Only) =================
+  // ================= OBJECT 2: SUBTITLE `『 remix 』` (T0 + 0.50s, dur 0.25s — 3-Line Mode Only) =================
   const subStart = t0 + 0.5;
   if (hasSubtitle && timeSec >= subStart) {
     const pSub = clamp((timeSec - subStart) / 0.25, 0, 1);
@@ -883,19 +934,48 @@ function drawHeaderAndStar(
     const subAlpha = clamp(eSub * overlayOutroFactor, 0, 1);
 
     if (subAlpha > 0.002) {
-      const formattedSub = `[ ${rawSubtitle.toLocaleLowerCase('vi-VN')} ]`;
+      const cleanSub = rawSubtitle.toLocaleLowerCase('vi-VN');
       const subTracking = Math.max(0.5, headerCfg.letterSpacing * 0.297) * scale1080;
 
       ctx.save();
       ctx.globalAlpha = subAlpha;
       ctx.textBaseline = 'top';
       ctx.font = subtitleFontCss;
+
+      const measuredSub = measureTrackedText(ctx, cleanSub, subTracking);
+
+      // Pass A: Crisp drop shadow for subtitle text + procedural vector 『 』 corner brackets
       ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
       ctx.shadowColor = 'rgba(0, 0, 0, 0.76)';
       ctx.shadowBlur = 8 * scale1080;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 2 * scale1080;
-      drawTrackedTextCentered(ctx, formattedSub, centerX, subtitleY, subTracking);
+      drawTrackedTextCentered(ctx, cleanSub, centerX, subtitleY, subTracking);
+      strokeEditorialCornerBrackets(
+        ctx,
+        centerX,
+        subtitleY,
+        subtitleSize,
+        measuredSub.totalWidth
+      );
+
+      // Pass B: Subtle matched soft glow + clean 82% white core
+      const subGlowAlpha = glowAlphaPeak * 0.42 * eSub;
+      if (subGlowAlpha > 0.005) {
+        ctx.shadowColor = `rgba(255, 250, 244, ${subGlowAlpha.toFixed(3)})`;
+        ctx.shadowBlur = 7 * scale1080;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 0;
+        drawTrackedTextCentered(ctx, cleanSub, centerX, subtitleY, subTracking);
+        strokeEditorialCornerBrackets(
+          ctx,
+          centerX,
+          subtitleY,
+          subtitleSize,
+          measuredSub.totalWidth
+        );
+      }
       ctx.restore();
     }
   }

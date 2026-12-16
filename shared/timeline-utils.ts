@@ -421,6 +421,7 @@ export function collectTimelineSnapTargets(
     excludeSegmentIds?: string | Set<string>;
     includePlayheadTime?: number | null;
     excludeV2Activate?: boolean;
+    excludeV2End?: boolean;
     excludeV1End?: boolean;
     excludeBgmEnd?: boolean;
   }
@@ -429,6 +430,12 @@ export function collectTimelineSnapTargets(
 
   if (!options?.excludeV2Activate) {
     targets.add(Number(config.activeBar.activateAt.toFixed(4)));
+  }
+  if (!options?.excludeV2End) {
+    const v2End =
+      Math.max(0, config.activeBar.activateAt || 0) +
+      getEffectiveVideoDuration(config.video02);
+    targets.add(Number(v2End.toFixed(4)));
   }
   if (!options?.excludeV1End) {
     targets.add(Number(getEffectiveVideoDuration(config.video01).toFixed(4)));

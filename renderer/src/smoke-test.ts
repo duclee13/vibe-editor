@@ -245,6 +245,17 @@ async function runSmokeTest(): Promise<void> {
     throw new Error(`2-line filename parse failed: ${JSON.stringify(parsedOrig)}`);
   }
 
+  const parsedCorner = parseEditorialHeaderFromFilename(
+    'Thành Đô 『duyviet x hanhan remix』.mp3'
+  );
+  if (
+    parsedCorner.songTitle !== 'THÀNH ĐÔ' ||
+    parsedCorner.subtitle !== 'duyviet x hanhan remix' ||
+    !parsedCorner.isModifiedTrack
+  ) {
+    throw new Error(`Corner-bracket filename parse failed: ${JSON.stringify(parsedCorner)}`);
+  }
+
   execFileSync(
     'ffmpeg',
     [
@@ -256,7 +267,7 @@ async function runSmokeTest(): Promise<void> {
       'lavfi',
       '-i',
       [
-        'color=c=#121212:s=1080x1920:r=60:d=3.6',
+        'color=c=#121212:s=1080x1920:r=60:d=4.4',
         'drawbox=x=60:y=600:w=960:h=130:color=#1e2028:t=fill',
         'drawbox=x=60:y=755:w=960:h=130:color=#232632:t=fill',
         'drawbox=x=60:y=910:w=960:h=130:color=#1e2028:t=fill',
@@ -285,7 +296,7 @@ async function runSmokeTest(): Promise<void> {
       'lavfi',
       '-i',
       [
-        'color=c=#121212:s=1080x1920:r=60:d=2.0',
+        'color=c=#121212:s=1080x1920:r=60:d=2.2',
         'drawbox=x=60:y=600:w=960:h=130:color=#1e2028:t=fill',
         'drawbox=x=60:y=755:w=960:h=130:color=#173625:t=fill',
         'drawbox=x=84:y=775:w=90:h=90:color=#1DB954:t=fill',
@@ -346,9 +357,9 @@ async function runSmokeTest(): Promise<void> {
       fileName: 'video01.mp4',
       sourceWidth: 1080,
       sourceHeight: 1920,
-      duration: 3.6,
-      trimStart: 0,
-      trimEnd: 3.6,
+      duration: 4.4,
+      trimStart: 0.4,
+      trimEnd: 4.0,
       speed: 1,
       crop,
     },
@@ -356,9 +367,9 @@ async function runSmokeTest(): Promise<void> {
       fileName: 'video02.mp4',
       sourceWidth: 1080,
       sourceHeight: 1920,
-      duration: 2.0,
-      trimStart: 0.2,
-      trimEnd: 1.8,
+      duration: 2.2,
+      trimStart: 0.25,
+      trimEnd: 1.85,
       speed: 1,
       crop,
     },
@@ -821,6 +832,37 @@ async function runSmokeTest(): Promise<void> {
       },
       t0 + 0.8
     );
+
+    // Verify procedural vector corner brackets 『 ... 』 render symmetrically left & right of Arno Pro subtitle text
+    {
+      const mCanvas = createCanvas(320, 64);
+      const mCtx = mCanvas.getContext('2d');
+      const scaleProbe = hw / 1080;
+      const subPx = Math.round((creditOnlyCfg.header.subtitleSize ?? 13) * scaleProbe);
+      mCtx.font = `400 ${subPx}px "Arno Pro"`;
+      const plainSubWidth = mCtx.measureText('duyviet x hanhan remix').width;
+      const centerX = hw / 2;
+      const expectedLeftMax = centerX - plainSubWidth / 2 - 2;
+      const expectedRightMin = centerX + plainSubWidth / 2 + 2;
+      if (
+        !(
+          subOnlySettled.litCount > 30 &&
+          subOnlySettled.minX < expectedLeftMax &&
+          subOnlySettled.maxX > expectedRightMin
+        )
+      ) {
+        throw new Error(
+          `Procedural vector 『...』 corner brackets check failed: minX=${subOnlySettled.minX} (expected < ${expectedLeftMax.toFixed(
+            1
+          )}), maxX=${subOnlySettled.maxX} (expected > ${expectedRightMin.toFixed(1)})`
+        );
+      }
+      console.log(
+        `[smoke-test] Procedural vector 『 ... 』 subtitle brackets check PASSED (span=${
+          subOnlySettled.maxX - subOnlySettled.minX
+        }px vs text=${plainSubWidth.toFixed(1)}px).`
+      );
+    }
     const creditBlurEarly = inspectFrame(creditOnlyCfg, t0 + 0.86, 4);
     const creditSharpSettled = inspectFrame(creditOnlyCfg, t0 + 1.1, 4);
     if (

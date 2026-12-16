@@ -61,7 +61,7 @@ export default function VideoPolishControls({
   const fadeOut = resolveEndFadeOut(config.fadeOut);
 
   const subtitleTrimmed = (config.header.subtitle ?? '')
-    .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
+    .replace(/^[\[\]『』「」\s]+|[\[\]『』「」\s]+$/g, '')
     .trim();
   const isThreeLineHeader = subtitleTrimmed.length > 0;
   const flankingDashes = config.header.flankingDashes !== false;
@@ -93,7 +93,7 @@ export default function VideoPolishControls({
               <span className="text-[10.5px] font-mono tabular-nums text-white/45">
                 {config.header.enabled
                   ? isThreeLineHeader
-                    ? '3 dòng · [remix]'
+                    ? '3 dòng · 『remix』'
                     : '2 dòng'
                   : 'Tắt'}
               </span>

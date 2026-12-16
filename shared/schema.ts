@@ -383,7 +383,7 @@ export function resolveBlurRampDuration(
 }
 
 const VERSION_KEYWORD_RE =
-  /(?:^|[\s([\-–—|+_/])(remix|rmx|mashup|lofi|lo-fi|cover|ver|version|edit|slowed|speed\s*up|sped\s*up|rework|bootleg|nightcore|flip)(?=$|[\s)\]\-–—|+_/.,!])/i;
+  /(?:^|[\s([『「\-–—|+_/])(remix|rmx|mashup|lofi|lo-fi|cover|ver|version|edit|slowed|speed\s*up|sped\s*up|rework|bootleg|nightcore|flip)(?=$|[\s)\]』」\-–—|+_/.,!])/i;
 
 const OFFICIAL_NOISE_RE =
   /^\s*(?:official\s*(?:music\s*)?(?:video|audio|mv|lyric[s]?\s*video)|mv\s*official|lyric[s]?\s*video|audio|hd|4k|hq|visualizer)\s*$/i;
@@ -413,19 +413,22 @@ export function parseEditorialHeaderFromFilename(fileName: string): {
 
   const versionChunks: string[] = [];
 
-  // 1. Inspect (...) and [...] groups first
-  let workTitle = base.replace(/\(([^()]+)\)|\[([^\[\]]+)\]/g, (full, p1, p2) => {
-    const inner = String(p1 ?? p2 ?? '').trim();
-    if (!inner) return ' ';
-    if (VERSION_KEYWORD_RE.test(inner)) {
-      versionChunks.push(inner);
-      return ' ';
+  // 1. Inspect (...), [...], 『...』, and 「...」 groups first
+  let workTitle = base.replace(
+    /\(([^()]+)\)|\[([^\[\]]+)\]|『([^『』]+)』|「([^「」]+)」/g,
+    (full, p1, p2, p3, p4) => {
+      const inner = String(p1 ?? p2 ?? p3 ?? p4 ?? '').trim();
+      if (!inner) return ' ';
+      if (VERSION_KEYWORD_RE.test(inner)) {
+        versionChunks.push(inner);
+        return ' ';
+      }
+      if (OFFICIAL_NOISE_RE.test(inner)) {
+        return ' ';
+      }
+      return full;
     }
-    if (OFFICIAL_NOISE_RE.test(inner)) {
-      return ' ';
-    }
-    return full;
-  });
+  );
 
   workTitle = workTitle.replace(/\s+/g, ' ').trim();
 
@@ -459,13 +462,13 @@ export function parseEditorialHeaderFromFilename(fileName: string): {
   }
 
   const cleanSubtitle = versionChunks
-    .map((s) => s.replace(/^[\[\]()\-–—\s]+|[\[\]()\-–—\s]+$/g, '').trim())
+    .map((s) => s.replace(/^[\[\]『』「」()\-–—\s]+|[\[\]『』「」()\-–—\s]+$/g, '').trim())
     .filter(Boolean)
     .join(' · ')
     .toLocaleLowerCase('vi-VN');
 
   const cleanTitle = workTitle
-    .replace(/^[\[\]()\-–—\s]+|[\[\]()\-–—\s]+$/g, '')
+    .replace(/^[\[\]『』「」()\-–—\s]+|[\[\]『』「」()\-–—\s]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLocaleUpperCase('vi-VN');

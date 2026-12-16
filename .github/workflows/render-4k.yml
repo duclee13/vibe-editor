@@ -8,6 +8,11 @@ on:
         description: "GitHub Release tag containing project.json (e.g. job-1733820000)"
         required: true
         type: string
+      project_url:
+        description: "Optional direct Vercel Blob URL for project.json"
+        required: false
+        default: ""
+        type: string
       video01_url:
         description: "Optional direct URL for Video 01 (leave blank if uploaded to Release)"
         required: false
@@ -20,6 +25,11 @@ on:
         type: string
       bgm_url:
         description: "Optional direct URL for BGM audio (leave blank if uploaded to Release)"
+        required: false
+        default: ""
+        type: string
+      font_urls_json:
+        description: "Optional JSON array of custom font {fileName, url} objects"
         required: false
         default: ""
         type: string
@@ -100,14 +110,16 @@ jobs:
       - name: Download project.json & media inputs
         env:
           JOB_TAG: ${{ inputs.job_tag }}
+          PROJECT_URL: ${{ inputs.project_url }}
           V1_URL: ${{ inputs.video01_url }}
           V2_URL: ${{ inputs.video02_url }}
           BGM_URL: ${{ inputs.bgm_url }}
+          FONT_URLS_JSON: ${{ inputs.font_urls_json }}
         run: |
           set -euo pipefail
-          mkdir -p workspace output
-          echo "Downloading assets from GitHub Release: ${JOB_TAG}"
-          gh release download "${JOB_TAG}" --dir ./workspace --clobber
+          mkdir -p workspace output renderer/fonts
+          echo "Downloading assets from GitHub Release (if any): ${JOB_TAG}"
+          gh release download "${JOB_TAG}" --dir ./workspace --clobber || true
 
           download_direct_url() {
             local url="$1"
@@ -124,11 +136,23 @@ jobs:
             fi
           }
 
+          download_direct_url "${PROJECT_URL}" "./workspace/project.json" "project.json"
           download_direct_url "${V1_URL}" "./workspace/video01.mp4" "Video 01"
           download_direct_url "${V2_URL}" "./workspace/video02.mp4" "Video 02"
           download_direct_url "${BGM_URL}" "./workspace/bgm.mp3" "BGM"
 
-          # Copy any project-uploaded custom TTF/OTF fonts into renderer/fonts as well
+          if [ -n "${FONT_URLS_JSON}" ] && [ "${FONT_URLS_JSON}" != "[]" ]; then
+            echo "Downloading custom project fonts from Vercel Blob..."
+            echo "${FONT_URLS_JSON}" | jq -c '.[]' | while IFS= read -r item; do
+              FNAME=$(echo "${item}" | jq -r '.fileName // empty' | tr -cd 'a-zA-Z0-9._-')
+              FURL=$(echo "${item}" | jq -r '.url // empty')
+              if [ -n "${FNAME}" ] && [ -n "${FURL}" ]; then
+                download_direct_url "${FURL}" "./renderer/fonts/${FNAME}" "Custom Font ${FNAME}"
+              fi
+            done
+          fi
+
+          # Copy any Release-attached custom TTF/OTF fonts into renderer/fonts as well
           find ./workspace -maxdepth 1 -type f \( -iname "*.ttf" -o -iname "*.otf" \) -exec cp -f {} ./renderer/fonts/ \; || true
 
           ls -lh ./workspace ./renderer/fonts

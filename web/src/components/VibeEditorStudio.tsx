@@ -72,6 +72,11 @@ import {
 import {
   preloadBundledStudioFonts,
 } from '@/lib/canvas-preview';
+import {
+  playExportCompletedChime,
+  primeExportCompletionAlerts,
+  triggerExportCompletedNotification,
+} from '@/lib/export-notifications';
 import TopBar from './TopBar';
 import LeftPanel from './LeftPanel';
 import CenterPlayer, { FullscreenController } from './CenterPlayer';
@@ -84,7 +89,6 @@ import ProjectManagerDrawer from './ProjectManagerDrawer';
 import BackgroundExportWidget from './BackgroundExportWidget';
 import StartupMediaPicker, { StartupMediaSelection } from './StartupMediaPicker';
 
-const MAX_SERVERLESS_UPLOAD_BYTES = 4 * 1024 * 1024;
 const UNDO_COALESCE_WINDOW_MS = 450;
 const MAX_UNDO_HISTORY = 60;
 
@@ -212,6 +216,7 @@ export default function VibeEditorStudio() {
     useState<CropWorkspaceTarget | null>(null);
 
   const [exportJobs, setExportJobs] = useState<BackgroundExportJob[]>([]);
+  const notifiedCompletedIdsRef = useRef<Set<string>>(new Set());
 
   const [bgmUrl, setBgmUrl] = useState<string | null>(null);
   const [video01Url, setVideo01Url] = useState<string | null>(null);
@@ -345,6 +350,11 @@ export default function VibeEditorStudio() {
         video02FileRef.current = dbMedia.video02;
         const nextV2Url = URL.createObjectURL(dbMedia.video02);
         setSlotObjectUrl('video02', nextV2Url);
+      } else if (dbMedia.video01) {
+        // When Video 02 reuses Video 01, restore its live preview ObjectURL automatically on reload/switch
+        video02FileRef.current = dbMedia.video01;
+        const sharedV2Url = URL.createObjectURL(dbMedia.video01);
+        setSlotObjectUrl('video02', sharedV2Url);
       }
 
       if (dbFonts.length > 0) {
@@ -368,7 +378,7 @@ export default function VibeEditorStudio() {
       setMediaStatus({
         bgmLoaded: hasBgm,
         video01Loaded: hasV1,
-        video02Loaded: hasV2,
+        video02Loaded: hasV2 || hasV1,
         isSyntheticDemo: false,
       });
 
@@ -406,7 +416,24 @@ export default function VibeEditorStudio() {
       void restoreProjectMediaFromDb(activeRec.id, { isInitialHydration: true });
     }
 
-    const savedJobs = loadExportQueueFromStorage();
+    const rawSavedJobs = loadExportQueueFromStorage();
+    const savedJobs: BackgroundExportJob[] = rawSavedJobs.map((j) => {
+      const legacyPhase = (j as unknown as { phase: string }).phase;
+      if (legacyPhase === 'awaiting-assets') {
+        return {
+          ...j,
+          phase: 'failed',
+          stepDetail: 'Phiên tải cũ chưa hoàn tất — bấm Thử lại để tự động xuất.',
+          error: 'Phiên tải cũ chưa hoàn tất — bấm Thử lại để tự động xuất.',
+        };
+      }
+      return j;
+    });
+    for (const job of savedJobs) {
+      if (job.phase === 'completed') {
+        notifiedCompletedIdsRef.current.add(job.id);
+      }
+    }
     setExportJobs(savedJobs);
     setStorageHydrated(true);
 
@@ -452,6 +479,13 @@ export default function VibeEditorStudio() {
   useEffect(() => {
     if (!storageHydrated) return;
     saveExportQueueToStorage(exportJobs);
+    for (const job of exportJobs) {
+      if (job.phase === 'completed' && !notifiedCompletedIdsRef.current.has(job.id)) {
+        notifiedCompletedIdsRef.current.add(job.id);
+        playExportCompletedChime();
+        triggerExportCompletedNotification(job);
+      }
+    }
   }, [exportJobs, storageHydrated]);
 
   // Keep selectedSegmentIds pruned if segments are removed/undone
@@ -671,6 +705,9 @@ export default function VibeEditorStudio() {
         revealRightInspectorForText();
       } else {
         setSelectedSegmentIds([]);
+        if (item.kind === 'video01' || item.kind === 'video02') {
+          revealRightInspectorForText({ deferMobileSwitch: true });
+        }
       }
     },
     [revealRightInspectorForText]
@@ -798,6 +835,13 @@ export default function VibeEditorStudio() {
       mediaStatus.video02Loaded,
     ]
   );
+
+  // Re-sync paused HTMLVideoElement frames immediately whenever Video 01/02 trim bounds or T0 change
+  useEffect(() => {
+    if (!isPlaying) {
+      syncVideoElementsToTime(currentTimeRef.current, false);
+    }
+  }, [isPlaying, syncVideoElementsToTime]);
 
   const seekTo = useCallback(
     (time: number) => {
@@ -1285,7 +1329,7 @@ export default function VibeEditorStudio() {
           lyrics: sanitized.lyrics,
         };
       });
-    } else if (selectedItem.kind === 'video02' || selectedItem.kind === 'header') {
+    } else if (selectedItem.kind === 'header') {
       updateConfig((prev) => ({
         ...prev,
         activeBar: { ...prev.activeBar, activateAt: t },
@@ -1294,12 +1338,25 @@ export default function VibeEditorStudio() {
           lightSlashTime: Math.max(0, Number((t - 0.25).toFixed(2))),
         },
       }));
+    } else if (selectedItem.kind === 'video02') {
+      updateConfig((prev) => {
+        const elapsed = Math.max(0, t - prev.activeBar.activateAt);
+        const nextStart = clamp(
+          prev.video02.trimStart + elapsed * prev.video02.speed,
+          0,
+          Math.max(0, prev.video02.trimEnd - 0.25)
+        );
+        return {
+          ...prev,
+          video02: { ...prev.video02, trimStart: Number(nextStart.toFixed(2)) },
+        };
+      });
     } else if (selectedItem.kind === 'video01') {
       updateConfig((prev) => {
         const nextStart = clamp(
           prev.video01.trimStart + t * prev.video01.speed,
           0,
-          prev.video01.trimEnd - 0.3
+          Math.max(0, prev.video01.trimEnd - 0.25)
         );
         return {
           ...prev,
@@ -1340,11 +1397,24 @@ export default function VibeEditorStudio() {
           lyrics: sanitized.lyrics,
         };
       });
+    } else if (selectedItem.kind === 'video02') {
+      updateConfig((prev) => {
+        const elapsed = Math.max(0.25, t - prev.activeBar.activateAt);
+        const nextEnd = clamp(
+          prev.video02.trimStart + elapsed * prev.video02.speed,
+          prev.video02.trimStart + 0.25,
+          prev.video02.duration
+        );
+        return {
+          ...prev,
+          video02: { ...prev.video02, trimEnd: Number(nextEnd.toFixed(2)) },
+        };
+      });
     } else if (selectedItem.kind === 'video01') {
       updateConfig((prev) => {
         const nextEnd = clamp(
-          prev.video01.trimStart + Math.max(0.3, t) * prev.video01.speed,
-          prev.video01.trimStart + 0.3,
+          prev.video01.trimStart + Math.max(0.25, t) * prev.video01.speed,
+          prev.video01.trimStart + 0.25,
           prev.video01.duration
         );
         return {
@@ -1638,9 +1708,13 @@ export default function VibeEditorStudio() {
                 fileName: effectiveV2File.name,
                 sourceWidth: v2Width,
                 sourceHeight: v2Height,
-                duration: selection.video02Duration,
+                duration: selection.video02File
+                  ? selection.video02Duration
+                  : selection.video01Duration,
                 trimStart: 0,
-                trimEnd: selection.video02Duration,
+                trimEnd: selection.video02File
+                  ? selection.video02Duration
+                  : selection.video01Duration,
                 crop: v2Crop,
               }
             : {
@@ -1989,11 +2063,17 @@ export default function VibeEditorStudio() {
     return () => clearInterval(timer);
   }, [exportJobs, pollSingleExportJob]);
 
-  const handleStartBackgroundExport = useCallback(
-    (payload: StartBackgroundExportPayload) => {
-      const localJobId = `exp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-      const projectSnapshot = JSON.parse(JSON.stringify(config)) as ProjectConfig;
+  const runAutomaticExportPipeline = useCallback(
+    async (params: {
+      localJobId: string;
+      targetProjectId: string;
+      projectSnapshot: ProjectConfig;
+      manualUrls?: StartBackgroundExportPayload['manualUrls'];
+    }) => {
+      const { localJobId, targetProjectId, projectSnapshot, manualUrls } = params;
       const fontAssets = projectSnapshot.customFonts ?? [];
+      const shortId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const proposedJobTag = `job-${shortId}`;
 
       const areSameMediaFiles = (a: File | null, b: File | null): boolean => {
         if (!a || !b) return false;
@@ -2001,23 +2081,401 @@ export default function VibeEditorStudio() {
         return a.size === b.size && a.name === b.name && a.lastModified === b.lastModified;
       };
 
-      const normalizeExportUploadFile = (
-        rawFile: File,
-        canonicalName: 'video01.mp4' | 'video02.mp4' | 'bgm.mp3',
-        slot: 'video01' | 'video02' | 'bgm'
-      ): File => {
-        const rawType = (rawFile.type || '').trim().toLowerCase();
-        const fallbackType = slot === 'bgm' ? 'audio/mpeg' : 'video/mp4';
-        const validPrefix = slot === 'bgm' ? /^(audio|video)\// : /^video\//;
-        const safeType = validPrefix.test(rawType) ? rawType : fallbackType;
-        return new File([rawFile], canonicalName, {
-          type: safeType,
-          lastModified: rawFile.lastModified || Date.now(),
-        });
-      };
-
       const isHttpUrl = (u?: string): u is string =>
         Boolean(u && /^https?:\/\/\S+/i.test(u.trim()));
+
+      const resolveSafeUploadMime = (
+        rawFile: File,
+        slot: 'video01' | 'video02' | 'bgm'
+      ): string => {
+        const rawType = (rawFile.type || '').trim().toLowerCase();
+        if (slot === 'bgm') {
+          if (/^(audio|video)\//.test(rawType)) return rawType;
+          const lower = rawFile.name.toLowerCase();
+          if (lower.endsWith('.wav')) return 'audio/wav';
+          if (lower.endsWith('.m4a') || lower.endsWith('.mp4')) return 'audio/mp4';
+          return 'audio/mpeg';
+        }
+        if (/^video\//.test(rawType)) return rawType;
+        const lower = rawFile.name.toLowerCase();
+        if (lower.endsWith('.mov')) return 'video/quicktime';
+        if (lower.endsWith('.webm')) return 'video/webm';
+        return 'video/mp4';
+      };
+
+      const failJob = (errorMessage: string) => {
+        setExportJobs((prev) =>
+          prev.map((j) =>
+            j.id === localJobId
+              ? {
+                  ...j,
+                  phase: 'failed',
+                  stepDetail: errorMessage,
+                  error: errorMessage,
+                }
+              : j
+          )
+        );
+      };
+
+      try {
+        let v1File = targetProjectId === activeProjectId ? video01FileRef.current : null;
+        let v2File = targetProjectId === activeProjectId ? video02FileRef.current : null;
+        let bgmFile = targetProjectId === activeProjectId ? bgmFileRef.current : null;
+
+        if (!v1File || !bgmFile || targetProjectId !== activeProjectId) {
+          try {
+            const dbMedia = await loadProjectMedia(targetProjectId);
+            if (!v1File && dbMedia.video01) v1File = dbMedia.video01;
+            if (!v2File && dbMedia.video02) v2File = dbMedia.video02;
+            if (!bgmFile && dbMedia.bgm) bgmFile = dbMedia.bgm;
+          } catch {
+            // handled by strict validation below
+          }
+        }
+
+        const fontFileMap = new Map<string, File>();
+        if (targetProjectId === activeProjectId) {
+          customFontFilesRef.current.forEach((f, k) => fontFileMap.set(k, f));
+        }
+        if (fontAssets.length > 0 && fontFileMap.size < fontAssets.length) {
+          try {
+            const dbFonts = await loadProjectCustomFonts(targetProjectId);
+            for (const item of dbFonts) {
+              if (!fontFileMap.has(item.asset.fileName)) {
+                fontFileMap.set(item.asset.fileName, item.file);
+              }
+            }
+          } catch {
+            // non-fatal font lookup
+          }
+        }
+
+        const manualV1 = isHttpUrl(manualUrls?.video01Url)
+          ? manualUrls!.video01Url!.trim()
+          : undefined;
+        const manualV2 = isHttpUrl(manualUrls?.video02Url)
+          ? manualUrls!.video02Url!.trim()
+          : undefined;
+        const manualBgm = isHttpUrl(manualUrls?.bgmUrl)
+          ? manualUrls!.bgmUrl!.trim()
+          : undefined;
+
+        if (!manualV1 && (!v1File || v1File.size === 0)) {
+          failJob(
+            'Chưa có tệp Video 01 trên timeline. Vui lòng tải Video 01 vào dự án rồi bấm Thử lại.'
+          );
+          return;
+        }
+        if (!manualBgm && (!bgmFile || bgmFile.size === 0)) {
+          failJob(
+            'Chưa có Nhạc nền BGM trên timeline. Vui lòng chọn tệp nhạc nền rồi bấm Thử lại.'
+          );
+          return;
+        }
+
+        const video02Separate = manualV2
+          ? manualV2 !== manualV1
+          : Boolean(v2File && (!v1File || !areSameMediaFiles(v1File, v2File)));
+
+        // Canonical normalized filenames in project.json (never alters raw video bytes!)
+        projectSnapshot.video01.fileName = 'video01.mp4';
+        projectSnapshot.video02.fileName = video02Separate ? 'video02.mp4' : 'video01.mp4';
+        projectSnapshot.bgm.fileName = 'bgm.mp3';
+
+        const needsBlobUpload =
+          !manualV1 ||
+          !manualBgm ||
+          (video02Separate && !manualV2) ||
+          fontAssets.length > 0;
+
+        if (needsBlobUpload) {
+          const probeRes = await fetch('/api/blob/upload', { cache: 'no-store' });
+          const probeJson = await safeParseApiJson<{
+            ok?: boolean;
+            configured?: boolean;
+            error?: string;
+          }>(probeRes);
+          if (!probeJson.configured) {
+            failJob(
+              probeJson.error ||
+                'Chưa kết nối BLOB_READ_WRITE_TOKEN trên Vercel. Vui lòng kiểm tra cấu hình Vercel Blob rồi bấm Thử lại.'
+            );
+            return;
+          }
+        }
+
+        const uploadBlobDirect = async (
+          blobPath: string,
+          fileOrBlob: File | Blob,
+          contentType: string,
+          label: string,
+          progressBase: number,
+          progressSpan: number
+        ): Promise<string> => {
+          const sizeMb = (fileOrBlob.size / (1024 * 1024)).toFixed(1);
+          const updateUploadUi = (pct: number) => {
+            const overall = Math.min(
+              100,
+              Math.max(0, Math.round(progressBase + (pct / 100) * progressSpan))
+            );
+            setExportJobs((prev) =>
+              prev.map((j) =>
+                j.id === localJobId
+                  ? {
+                      ...j,
+                      video02Separate,
+                      phase: 'uploading-media',
+                      uploadPercent: overall,
+                      stepDetail: `Đang tải tự động ${label} (${sizeMb} MB) — ${Math.round(pct)}%...`,
+                    }
+                  : j
+              )
+            );
+          };
+
+          updateUploadUi(0);
+
+          try {
+            const blobRes = await uploadToVercelBlob(blobPath, fileOrBlob, {
+              access: 'public',
+              contentType,
+              handleUploadUrl: '/api/blob/upload',
+              multipart: true,
+              onUploadProgress: ({ percentage }) => updateUploadUi(percentage),
+            });
+            if (!isHttpUrl(blobRes?.url)) {
+              throw new Error(`Vercel Blob không trả về URL hợp lệ cho ${label}.`);
+            }
+            return blobRes.url.trim();
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            // Automatic fallback if the connected Vercel Blob store is configured as private
+            if (/private/i.test(msg)) {
+              const privBlob = await uploadToVercelBlob(blobPath, fileOrBlob, {
+                access: 'private',
+                contentType,
+                handleUploadUrl: '/api/blob/upload',
+                multipart: true,
+                onUploadProgress: ({ percentage }) => updateUploadUi(percentage),
+              });
+              const presignRes = await fetch('/api/blob/upload', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  action: 'presign-get',
+                  pathname: privBlob.pathname,
+                }),
+              });
+              const presignJson = await safeParseApiJson<{
+                ok?: boolean;
+                downloadUrl?: string;
+                error?: string;
+              }>(presignRes);
+              if (presignJson.ok && isHttpUrl(presignJson.downloadUrl)) {
+                return presignJson.downloadUrl.trim();
+              }
+              throw new Error(
+                presignJson.error || `Không tạo được URL tải cho ${label} trên Private Blob.`
+              );
+            }
+            throw err;
+          }
+        };
+
+        // 1. Upload Video 01 (untouched raw .mp4/.mov/.webm bytes)
+        let video01Url = manualV1;
+        if (!video01Url && v1File) {
+          const v1Mime = resolveSafeUploadMime(v1File, 'video01');
+          const normalizedV1 = new File([v1File], 'video01.mp4', {
+            type: v1Mime,
+            lastModified: v1File.lastModified || Date.now(),
+          });
+          video01Url = await uploadBlobDirect(
+            `vibe-jobs/${proposedJobTag}/video01.mp4`,
+            normalizedV1,
+            v1Mime,
+            'Video 01',
+            0,
+            video02Separate ? 42 : 68
+          );
+        }
+
+        // 2. Upload Video 02 if distinct (untouched raw bytes); otherwise reuse video01Url
+        let video02Url = manualV2;
+        if (video02Separate) {
+          if (!video02Url && v2File) {
+            const v2Mime = resolveSafeUploadMime(v2File, 'video02');
+            const normalizedV2 = new File([v2File], 'video02.mp4', {
+              type: v2Mime,
+              lastModified: v2File.lastModified || Date.now(),
+            });
+            video02Url = await uploadBlobDirect(
+              `vibe-jobs/${proposedJobTag}/video02.mp4`,
+              normalizedV2,
+              v2Mime,
+              'Video 02',
+              42,
+              30
+            );
+          }
+        } else {
+          video02Url = video01Url;
+        }
+
+        // 3. Upload BGM audio
+        let bgmExportUrl = manualBgm;
+        if (!bgmExportUrl && bgmFile) {
+          const bgmMime = resolveSafeUploadMime(bgmFile, 'bgm');
+          const normalizedBgm = new File([bgmFile], 'bgm.mp3', {
+            type: bgmMime,
+            lastModified: bgmFile.lastModified || Date.now(),
+          });
+          bgmExportUrl = await uploadBlobDirect(
+            `vibe-jobs/${proposedJobTag}/bgm.mp3`,
+            normalizedBgm,
+            bgmMime,
+            'Nhạc nền BGM',
+            video02Separate ? 72 : 68,
+            20
+          );
+        }
+
+        // 4. Upload custom .ttf / .otf fonts (if any)
+        const uploadedFontUrls: Array<{ fileName: string; url: string }> = [];
+        if (fontAssets.length > 0) {
+          for (let i = 0; i < fontAssets.length; i++) {
+            const fontAsset = fontAssets[i];
+            const fontFile = fontFileMap.get(fontAsset.fileName);
+            if (!fontFile) continue;
+            const fontMime =
+              fontAsset.format === 'otf' ? 'font/otf' : 'font/ttf';
+            const fontUrl = await uploadBlobDirect(
+              `vibe-jobs/${proposedJobTag}/fonts/${fontAsset.fileName}`,
+              fontFile,
+              fontMime,
+              `Font ${fontAsset.displayName}`,
+              88,
+              6
+            );
+            uploadedFontUrls.push({
+              fileName: fontAsset.fileName,
+              url: fontUrl,
+            });
+          }
+        }
+
+        // 5. Upload project.json directly to Vercel Blob as well
+        const projectJsonBlob = new Blob([JSON.stringify(projectSnapshot, null, 2)], {
+          type: 'application/json',
+        });
+        const projectUrl = await uploadBlobDirect(
+          `vibe-jobs/${proposedJobTag}/project.json`,
+          projectJsonBlob,
+          'application/json',
+          'Cấu hình project.json',
+          94,
+          6
+        );
+
+        if (
+          !isHttpUrl(video01Url) ||
+          !isHttpUrl(bgmExportUrl) ||
+          (video02Separate && !isHttpUrl(video02Url))
+        ) {
+          failJob('Chưa xác thực đủ URL tệp nguồn sau khi tải lên. Vui lòng bấm Thử lại.');
+          return;
+        }
+
+        // 6. Trigger 1-Click GitHub Prerelease + render-4k.yml workflow_dispatch
+        setExportJobs((prev) =>
+          prev.map((j) =>
+            j.id === localJobId
+              ? {
+                  ...j,
+                  video02Separate,
+                  uploadPercent: 100,
+                  resolvedMediaUrls: {
+                    projectUrl,
+                    video01Url,
+                    video02Url: video02Url || video01Url,
+                    bgmUrl: bgmExportUrl,
+                  },
+                  phase: 'dispatching',
+                  stepDetail: 'Đã tải đủ tệp lên Cloud — đang kích hoạt Render 4K...',
+                }
+              : j
+          )
+        );
+
+        const triggerRes = await fetch('/api/github/trigger', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'one-click',
+            jobTag: proposedJobTag,
+            project: projectSnapshot,
+            projectUrl,
+            video01Url,
+            video02Url: video02Url || video01Url,
+            bgmUrl: bgmExportUrl,
+            fontUrlsJson:
+              uploadedFontUrls.length > 0 ? JSON.stringify(uploadedFontUrls) : '',
+            video02Separate,
+            resolution: projectSnapshot.render.resolution,
+            fps: String(projectSnapshot.render.fps),
+          }),
+        });
+
+        const triggerJson = await safeParseApiJson<{
+          ok: boolean;
+          error?: string;
+          jobTag?: string;
+          releaseId?: number;
+          releaseHtmlUrl?: string;
+        }>(triggerRes);
+
+        if (!triggerJson.ok || !triggerJson.jobTag) {
+          failJob(triggerJson.error || 'Không thể kích hoạt tiến trình Render 4K trên GitHub.');
+          return;
+        }
+
+        const confirmedJobTag = triggerJson.jobTag;
+        setExportJobs((prev) =>
+          prev.map((j) =>
+            j.id === localJobId
+              ? {
+                  ...j,
+                  jobTag: confirmedJobTag,
+                  releaseId: triggerJson.releaseId,
+                  releaseHtmlUrl: triggerJson.releaseHtmlUrl,
+                  video02Separate,
+                  phase: 'queued',
+                  stepDetail: 'Đang xếp hàng xử lý video 4K...',
+                  error: undefined,
+                }
+              : j
+          )
+        );
+        void pollSingleExportJob(localJobId, confirmedJobTag);
+      } catch (err) {
+        const rawMsg =
+          err instanceof Error ? err.message : 'Lỗi kết nối mạng khi tải tệp nguồn.';
+        const cleanMsg = /retrieve the client token/i.test(rawMsg)
+          ? 'Không lấy được token tải tệp từ /api/blob/upload. Hãy kiểm tra BLOB_READ_WRITE_TOKEN trên Vercel rồi bấm Thử lại.'
+          : rawMsg;
+        failJob(cleanMsg);
+      }
+    },
+    [activeProjectId, pollSingleExportJob]
+  );
+
+  const handleStartBackgroundExport = useCallback(
+    (payload: StartBackgroundExportPayload) => {
+      primeExportCompletionAlerts();
+
+      const localJobId = `exp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const projectSnapshot = JSON.parse(JSON.stringify(config)) as ProjectConfig;
 
       const newJob: BackgroundExportJob = {
         id: localJobId,
@@ -2027,708 +2485,67 @@ export default function VibeEditorStudio() {
         resolution: projectSnapshot.render.resolution,
         fps: projectSnapshot.render.fps,
         phase: 'creating-release',
-        stepDetail: 'Đang chuẩn bị & kiểm tra tệp nguồn...',
+        stepDetail: 'Đang chuẩn bị tệp nguồn từ timeline...',
+        uploadPercent: 0,
         createdAt: Date.now(),
+        manualUrls: payload.manualUrls,
       };
 
       setExportJobs((prev) => [newJob, ...prev]);
 
-      void (async () => {
-        try {
-          let v1File = video01FileRef.current;
-          let v2File = video02FileRef.current;
-          let bgmFile = bgmFileRef.current;
-
-          // Recover media blobs & custom fonts from IndexedDB if refs have not finished hydrating yet
-          if (!v1File || !bgmFile) {
-            try {
-              const dbMedia = await loadProjectMedia(activeProjectId);
-              if (!v1File && dbMedia.video01) v1File = dbMedia.video01;
-              if (!v2File && dbMedia.video02) v2File = dbMedia.video02;
-              if (!bgmFile && dbMedia.bgm) bgmFile = dbMedia.bgm;
-            } catch {
-              // ignore IndexedDB error and let strict pending check catch missing slots
-            }
-          }
-          if (fontAssets.length > 0 && customFontFilesRef.current.size < fontAssets.length) {
-            try {
-              const dbFonts = await loadProjectCustomFonts(activeProjectId);
-              for (const item of dbFonts) {
-                if (!customFontFilesRef.current.has(item.asset.fileName)) {
-                  customFontFilesRef.current.set(item.asset.fileName, item.file);
-                }
-              }
-            } catch {
-              // non-fatal font recovery
-            }
-          }
-
-          const urls = {
-            video01Url: isHttpUrl(payload.manualUrls?.video01Url)
-              ? payload.manualUrls!.video01Url!.trim()
-              : undefined,
-            video02Url: isHttpUrl(payload.manualUrls?.video02Url)
-              ? payload.manualUrls!.video02Url!.trim()
-              : undefined,
-            bgmUrl: isHttpUrl(payload.manualUrls?.bgmUrl)
-              ? payload.manualUrls!.bgmUrl!.trim()
-              : undefined,
-          };
-
-          const video02Separate = urls.video02Url
-            ? urls.video02Url !== urls.video01Url
-            : Boolean(v2File && (!v1File || !areSameMediaFiles(v1File, v2File)));
-
-          // Normalize canonical filenames in project.json (zero spaces like "video 1.mp4")
-          projectSnapshot.video01.fileName = 'video01.mp4';
-          projectSnapshot.video02.fileName = video02Separate ? 'video02.mp4' : 'video01.mp4';
-          projectSnapshot.bgm.fileName = 'bgm.mp3';
-
-          const hasAllRequiredManualUrls = Boolean(
-            urls.video01Url &&
-              urls.bgmUrl &&
-              (!video02Separate || urls.video02Url)
-          );
-
-          // Step 1: Create job Release & upload project.json
-          const relRes = await fetch('/api/github/trigger', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: hasAllRequiredManualUrls && fontAssets.length === 0 ? 'one-click' : 'create-release',
-              project: projectSnapshot,
-              video01Url: urls.video01Url,
-              video02Url: urls.video02Url || (hasAllRequiredManualUrls ? urls.video01Url : undefined),
-              bgmUrl: urls.bgmUrl,
-              video02Separate,
-              resolution: projectSnapshot.render.resolution,
-              fps: String(projectSnapshot.render.fps),
-            }),
-          });
-
-          const relJson = await safeParseApiJson<{
-            ok: boolean;
-            error?: string;
-            jobTag?: string;
-            releaseId?: number;
-            releaseHtmlUrl?: string;
-            editReleaseUrl?: string;
-          }>(relRes);
-
-          if (!relJson.ok || !relJson.jobTag || !relJson.releaseId) {
-            setExportJobs((prev) =>
-              prev.map((j) =>
-                j.id === localJobId
-                  ? {
-                      ...j,
-                      phase: 'failed',
-                      stepDetail: 'Không thể khởi tạo GitHub Release & project.json.',
-                      error: relJson.error || 'Lỗi khởi tạo Release.',
-                    }
-                  : j
-              )
-            );
-            return;
-          }
-
-          const jobTag = relJson.jobTag;
-          const releaseId = relJson.releaseId;
-
-          // Upload any project custom fonts (.ttf / .otf) to the Release so 4K Skia loads them identically
-          if (fontAssets.length > 0) {
-            for (const fontAsset of fontAssets) {
-              const fontFile = customFontFilesRef.current.get(fontAsset.fileName);
-              if (fontFile && fontFile.size <= MAX_SERVERLESS_UPLOAD_BYTES) {
-                try {
-                  await fetch(
-                    `/api/github/upload-asset?releaseId=${encodeURIComponent(
-                      String(releaseId)
-                    )}&fileName=${encodeURIComponent(fontAsset.fileName)}`,
-                    {
-                      method: 'POST',
-                      headers: {
-                        'Content-Type': fontFile.type || 'application/octet-stream',
-                      },
-                      body: fontFile,
-                    }
-                  );
-                } catch {
-                  // non-fatal fallback if font upload fails
-                }
-              }
-            }
-          }
-
-          if (hasAllRequiredManualUrls && fontAssets.length === 0) {
-            setExportJobs((prev) =>
-              prev.map((j) =>
-                j.id === localJobId
-                  ? {
-                      ...j,
-                      jobTag,
-                      releaseId,
-                      video02Separate,
-                      releaseHtmlUrl: relJson.releaseHtmlUrl,
-                      editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
-                      resolvedMediaUrls: {
-                        video01Url: urls.video01Url,
-                        video02Url: urls.video02Url || urls.video01Url,
-                        bgmUrl: urls.bgmUrl,
-                      },
-                      phase: 'queued',
-                      stepDetail: 'Đã xếp hàng xử lý video...',
-                    }
-                  : j
-              )
-            );
-            void pollSingleExportJob(localJobId, jobTag);
-            return;
-          }
-
-          // Step 2: Upload & strictly verify every required media slot before workflow_dispatch
-          const uploads: Array<{
-            slot: 'video01' | 'video02' | 'bgm';
-            label: string;
-            fileName: 'video01.mp4' | 'video02.mp4' | 'bgm.mp3';
-            file: File | null;
-            url?: string;
-          }> = [
-            {
-              slot: 'video01',
-              label: 'Video 01',
-              fileName: 'video01.mp4',
-              file: v1File,
-              url: urls.video01Url,
-            },
-            ...(video02Separate
-              ? [
-                  {
-                    slot: 'video02' as const,
-                    label: 'Video 02',
-                    fileName: 'video02.mp4' as const,
-                    file: v2File,
-                    url: urls.video02Url,
-                  },
-                ]
-              : []),
-            {
-              slot: 'bgm',
-              label: 'BGM',
-              fileName: 'bgm.mp3',
-              file: bgmFile,
-              url: urls.bgmUrl,
-            },
-          ];
-
-          const resolvedUrls: { video01Url?: string; video02Url?: string; bgmUrl?: string } = {
-            video01Url: urls.video01Url,
-            video02Url: urls.video02Url,
-            bgmUrl: urls.bgmUrl,
-          };
-          const uploadedToRelease = new Set<'video01' | 'video02' | 'bgm'>();
-
-          const hasLargeLocalFile = uploads.some(
-            (u) => !u.url && u.file && u.file.size > MAX_SERVERLESS_UPLOAD_BYTES
-          );
-
-          let blobUploadAvailable = false;
-          if (hasLargeLocalFile) {
-            try {
-              const probeRes = await fetch('/api/blob/upload', { cache: 'no-store' });
-              const probeJson = (await probeRes.json()) as { configured?: boolean };
-              blobUploadAvailable = Boolean(probeJson.configured);
-            } catch {
-              blobUploadAvailable = false;
-            }
-          }
-
-          const pendingAssets: NonNullable<BackgroundExportJob['pendingAssetFiles']> = [];
-
-          const tryVercelBlobUpload = async (
-            slot: 'video01' | 'video02' | 'bgm',
-            label: string,
-            canonicalName: 'video01.mp4' | 'video02.mp4' | 'bgm.mp3',
-            normalizedFile: File,
-            fileSizeMb: number
-          ): Promise<string | null> => {
-            setExportJobs((prev) =>
-              prev.map((j) =>
-                j.id === localJobId
-                  ? {
-                      ...j,
-                      jobTag,
-                      releaseId,
-                      video02Separate,
-                      releaseHtmlUrl: relJson.releaseHtmlUrl,
-                      editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
-                      phase: 'uploading-media',
-                      stepDetail: `Đang tải thẳng ${label} (${fileSizeMb} MB) lên Cloud...`,
-                    }
-                  : j
-              )
-            );
-            const blobRes = await uploadToVercelBlob(
-              `vibe-jobs/${jobTag}/${canonicalName}`,
-              normalizedFile,
-              {
-                access: 'public',
-                handleUploadUrl: '/api/blob/upload',
-                multipart: true,
-              }
-            );
-            return isHttpUrl(blobRes?.url) ? blobRes.url.trim() : null;
-          };
-
-          for (const item of uploads) {
-            if (isHttpUrl(item.url)) continue;
-
-            if (!item.file || item.file.size === 0) {
-              pendingAssets.push({
-                slot: item.slot,
-                label: item.label,
-                requiredFileName: item.fileName,
-                reason: 'missing',
-                detail: `Chưa có tệp ${item.label} trong dự án (cần chọn tệp hoặc đính kèm ${item.fileName}).`,
-              });
-              continue;
-            }
-
-            const normalizedFile = normalizeExportUploadFile(
-              item.file,
-              item.fileName,
-              item.slot
-            );
-            const fileSizeMb = Number((normalizedFile.size / (1024 * 1024)).toFixed(1));
-
-            if (normalizedFile.size > MAX_SERVERLESS_UPLOAD_BYTES) {
-              if (!blobUploadAvailable) {
-                pendingAssets.push({
-                  slot: item.slot,
-                  label: item.label,
-                  requiredFileName: item.fileName,
-                  sizeMb: fileSizeMb,
-                  reason: 'too-large',
-                  detail: `${item.label} (${fileSizeMb} MB > 4 MB) — cần đính kèm lên GitHub Release.`,
-                });
-                continue;
-              }
-
-              try {
-                const cloudUrl = await tryVercelBlobUpload(
-                  item.slot,
-                  item.label,
-                  item.fileName,
-                  normalizedFile,
-                  fileSizeMb
-                );
-                if (cloudUrl) {
-                  if (item.slot === 'video01') resolvedUrls.video01Url = cloudUrl;
-                  if (item.slot === 'video02') resolvedUrls.video02Url = cloudUrl;
-                  if (item.slot === 'bgm') resolvedUrls.bgmUrl = cloudUrl;
-                  continue;
-                }
-                pendingAssets.push({
-                  slot: item.slot,
-                  label: item.label,
-                  requiredFileName: item.fileName,
-                  sizeMb: fileSizeMb,
-                  reason: 'upload-failed',
-                  detail: `Tải ${item.fileName} lên Vercel Blob không trả về URL hợp lệ.`,
-                });
-                continue;
-              } catch (blobErr) {
-                pendingAssets.push({
-                  slot: item.slot,
-                  label: item.label,
-                  requiredFileName: item.fileName,
-                  sizeMb: fileSizeMb,
-                  reason: 'upload-failed',
-                  detail:
-                    blobErr instanceof Error
-                      ? `Vercel Blob lỗi: ${blobErr.message}`
-                      : `Tải ${item.fileName} lên Vercel Blob thất bại.`,
-                });
-                continue;
-              }
-            }
-
-            setExportJobs((prev) =>
-              prev.map((j) =>
-                j.id === localJobId
-                  ? {
-                      ...j,
-                      jobTag,
-                      releaseId,
-                      video02Separate,
-                      releaseHtmlUrl: relJson.releaseHtmlUrl,
-                      editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
-                      phase: 'uploading-media',
-                      stepDetail: `Đang tự động tải ${item.label} (${fileSizeMb} MB)...`,
-                    }
-                  : j
-              )
-            );
-
-            const upRes = await fetch(
-              `/api/github/upload-asset?releaseId=${encodeURIComponent(
-                String(releaseId)
-              )}&fileName=${encodeURIComponent(item.fileName)}`,
-              {
-                method: 'POST',
-                headers: {
-                  'Content-Type': normalizedFile.type || 'application/octet-stream',
-                },
-                body: normalizedFile,
-              }
-            );
-
-            if (upRes.status === 413) {
-              // If near 4MB boundary hit serverless limit, try Vercel Blob before falling back to manual attach
-              if (blobUploadAvailable) {
-                try {
-                  const cloudUrl = await tryVercelBlobUpload(
-                    item.slot,
-                    item.label,
-                    item.fileName,
-                    normalizedFile,
-                    fileSizeMb
-                  );
-                  if (cloudUrl) {
-                    if (item.slot === 'video01') resolvedUrls.video01Url = cloudUrl;
-                    if (item.slot === 'video02') resolvedUrls.video02Url = cloudUrl;
-                    if (item.slot === 'bgm') resolvedUrls.bgmUrl = cloudUrl;
-                    continue;
-                  }
-                } catch {
-                  // fall through to pendingAssets
-                }
-              }
-              pendingAssets.push({
-                slot: item.slot,
-                label: item.label,
-                requiredFileName: item.fileName,
-                sizeMb: fileSizeMb,
-                reason: 'too-large',
-                detail: `${item.label} (${fileSizeMb} MB) vượt giới hạn 4 MB serverless.`,
-              });
-              continue;
-            }
-
-            const upJson = await safeParseApiJson<{
-              ok: boolean;
-              size?: number;
-              error?: string;
-            }>(upRes);
-            if (!upJson.ok || (typeof upJson.size === 'number' && upJson.size <= 0)) {
-              pendingAssets.push({
-                slot: item.slot,
-                label: item.label,
-                requiredFileName: item.fileName,
-                sizeMb: fileSizeMb,
-                reason: 'upload-failed',
-                detail: upJson.error || `Tải ${item.fileName} lên GitHub Release thất bại.`,
-              });
-              continue;
-            }
-
-            uploadedToRelease.add(item.slot);
-          }
-
-          // When Video 02 is shared with Video 01 and Video 01 uploaded to Vercel Blob, mirror URL cleanly
-          if (!video02Separate && isHttpUrl(resolvedUrls.video01Url) && !resolvedUrls.video02Url) {
-            resolvedUrls.video02Url = resolvedUrls.video01Url;
-          }
-
-          // Strict Pre-Dispatch Verification Gate: NEVER trigger GitHub Actions if ANY required asset is unverified!
-          const v1Verified = isHttpUrl(resolvedUrls.video01Url) || uploadedToRelease.has('video01');
-          const v2Verified =
-            !video02Separate ||
-            isHttpUrl(resolvedUrls.video02Url) ||
-            uploadedToRelease.has('video02');
-          const bgmVerified = isHttpUrl(resolvedUrls.bgmUrl) || uploadedToRelease.has('bgm');
-
-          if (!v1Verified && !pendingAssets.some((p) => p.slot === 'video01')) {
-            pendingAssets.push({
-              slot: 'video01',
-              label: 'Video 01',
-              requiredFileName: 'video01.mp4',
-              reason: 'missing',
-              detail: 'Chưa xác thực được video01.mp4.',
-            });
-          }
-          if (!v2Verified && !pendingAssets.some((p) => p.slot === 'video02')) {
-            pendingAssets.push({
-              slot: 'video02',
-              label: 'Video 02',
-              requiredFileName: 'video02.mp4',
-              reason: 'missing',
-              detail: 'Chưa xác thực được video02.mp4.',
-            });
-          }
-          if (!bgmVerified && !pendingAssets.some((p) => p.slot === 'bgm')) {
-            pendingAssets.push({
-              slot: 'bgm',
-              label: 'BGM',
-              requiredFileName: 'bgm.mp3',
-              reason: 'missing',
-              detail: 'Chưa xác thực được bgm.mp3.',
-            });
-          }
-
-          if (pendingAssets.length > 0 || !v1Verified || !v2Verified || !bgmVerified) {
-            const missingNames = pendingAssets.map((p) => p.requiredFileName).join(', ');
-            const firstFailureDetail = pendingAssets.find(
-              (p) => p.reason === 'upload-failed' && p.detail
-            )?.detail;
-            setExportJobs((prev) =>
-              prev.map((j) =>
-                j.id === localJobId
-                  ? {
-                      ...j,
-                      jobTag,
-                      releaseId,
-                      video02Separate,
-                      releaseHtmlUrl: relJson.releaseHtmlUrl,
-                      editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
-                      pendingAssetFiles: pendingAssets,
-                      resolvedMediaUrls: resolvedUrls,
-                      phase: 'awaiting-assets',
-                      stepDetail: firstFailureDetail
-                        ? `${firstFailureDetail} — Đính kèm ${missingNames} lên GitHub Release rồi bấm Chạy Render.`
-                        : `Tạm dừng chờ đính kèm ${missingNames} lên GitHub Release rồi bấm Chạy Render.`,
-                    }
-                  : j
-              )
-            );
-            return;
-          }
-
-          // Step 3: All assets strictly verified -> dispatch render-4k.yml workflow!
-          setExportJobs((prev) =>
-            prev.map((j) =>
-              j.id === localJobId
-                ? {
-                    ...j,
-                    jobTag,
-                    releaseId,
-                    video02Separate,
-                    releaseHtmlUrl: relJson.releaseHtmlUrl,
-                    editReleaseUrl: relJson.editReleaseUrl || relJson.releaseHtmlUrl,
-                    resolvedMediaUrls: resolvedUrls,
-                    phase: 'dispatching',
-                    stepDetail: 'Đã đủ tệp nguồn — đang kích hoạt Render 4K...',
-                  }
-                : j
-            )
-          );
-
-          const dispRes = await fetch('/api/github/trigger', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'dispatch',
-              jobTag,
-              video01Url: resolvedUrls.video01Url,
-              video02Url: resolvedUrls.video02Url,
-              bgmUrl: resolvedUrls.bgmUrl,
-              video02Separate,
-              resolution: projectSnapshot.render.resolution,
-              fps: String(projectSnapshot.render.fps),
-            }),
-          });
-          const dispJson = await safeParseApiJson<{
-            ok: boolean;
-            error?: string;
-            awaitingAssets?: boolean;
-            missingFiles?: Array<{
-              slot: 'video01' | 'video02' | 'bgm';
-              label: string;
-              requiredFileName: string;
-            }>;
-          }>(dispRes);
-          if (!dispJson.ok) {
-            if (dispJson.awaitingAssets) {
-              setExportJobs((prev) =>
-                prev.map((j) =>
-                  j.id === localJobId
-                    ? {
-                        ...j,
-                        phase: 'awaiting-assets',
-                        pendingAssetFiles:
-                          dispJson.missingFiles?.map((m) => ({
-                            ...m,
-                            reason: 'missing' as const,
-                          })) ?? j.pendingAssetFiles,
-                        stepDetail:
-                          dispJson.error ||
-                          'Chưa tìm thấy đủ tệp trên GitHub Release. Hãy đính kèm và bấm Update release.',
-                        error: undefined,
-                      }
-                    : j
-                )
-              );
-              return;
-            }
-            setExportJobs((prev) =>
-              prev.map((j) =>
-                j.id === localJobId
-                  ? {
-                      ...j,
-                      phase: 'failed',
-                      stepDetail: 'Không thể khởi chạy tiến trình xuất.',
-                      error: dispJson.error || 'Lỗi khởi chạy.',
-                    }
-                  : j
-              )
-            );
-            return;
-          }
-
-          setExportJobs((prev) =>
-            prev.map((j) =>
-              j.id === localJobId
-                ? {
-                    ...j,
-                    phase: 'queued',
-                    stepDetail: 'Đang xếp hàng xử lý video...',
-                  }
-                : j
-            )
-          );
-          void pollSingleExportJob(localJobId, jobTag);
-        } catch (err) {
-          setExportJobs((prev) =>
-            prev.map((j) =>
-              j.id === localJobId
-                ? {
-                    ...j,
-                    phase: 'failed',
-                    stepDetail: 'Lỗi kết nối.',
-                    error: err instanceof Error ? err.message : 'Lỗi kết nối mạng.',
-                  }
-                : j
-            )
-          );
-        }
-      })();
+      void runAutomaticExportPipeline({
+        localJobId,
+        targetProjectId: activeProjectId,
+        projectSnapshot,
+        manualUrls: payload.manualUrls,
+      });
     },
-    [activeProjectId, config, pollSingleExportJob]
+    [activeProjectId, config, runAutomaticExportPipeline]
   );
 
-  const handleDispatchAwaitingJob = useCallback(
-    async (jobId: string) => {
+  const handleRetryExportJob = useCallback(
+    (jobId: string) => {
+      primeExportCompletionAlerts();
+
       const target = exportJobs.find((j) => j.id === jobId);
-      if (!target || !target.jobTag) return;
+      if (!target) return;
+
+      notifiedCompletedIdsRef.current.delete(jobId);
+
+      const sourceConfig =
+        target.projectId === activeProjectId
+          ? config
+          : projects.find((p) => p.id === target.projectId)?.config ?? config;
+
+      const projectSnapshot = JSON.parse(JSON.stringify(sourceConfig)) as ProjectConfig;
+      projectSnapshot.render = {
+        ...projectSnapshot.render,
+        resolution: target.resolution,
+        fps: target.fps,
+      };
 
       setExportJobs((prev) =>
         prev.map((j) =>
           j.id === jobId
             ? {
                 ...j,
-                phase: 'dispatching',
-                stepDetail: 'Đang kiểm tra tệp trên GitHub Release...',
+                phase: 'creating-release',
+                stepDetail: 'Đang thử lại tải tự động tệp nguồn lên Cloud...',
+                uploadPercent: 0,
                 error: undefined,
               }
             : j
         )
       );
 
-      try {
-        const res = await fetch('/api/github/trigger', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'dispatch',
-            jobTag: target.jobTag,
-            video01Url: target.resolvedMediaUrls?.video01Url,
-            video02Url: target.resolvedMediaUrls?.video02Url,
-            bgmUrl: target.resolvedMediaUrls?.bgmUrl,
-            video02Separate: Boolean(target.video02Separate),
-            resolution: target.resolution,
-            fps: String(target.fps),
-          }),
-        });
-        const json = await safeParseApiJson<{
-          ok: boolean;
-          error?: string;
-          awaitingAssets?: boolean;
-          missingFiles?: Array<{
-            slot: 'video01' | 'video02' | 'bgm';
-            label: string;
-            requiredFileName: string;
-          }>;
-        }>(res);
-        if (!json.ok) {
-          if (json.awaitingAssets) {
-            setExportJobs((prev) =>
-              prev.map((j) =>
-                j.id === jobId
-                  ? {
-                      ...j,
-                      phase: 'awaiting-assets',
-                      pendingAssetFiles:
-                        json.missingFiles && json.missingFiles.length > 0
-                          ? json.missingFiles.map((m) => ({
-                              ...m,
-                              reason: 'missing' as const,
-                              detail: `Chưa thấy ${m.requiredFileName} trên Release (nhớ bấm Update release sau khi đính kèm).`,
-                            }))
-                          : j.pendingAssetFiles,
-                      stepDetail:
-                        json.error ||
-                        'Chưa thấy đủ tệp trên GitHub Release. Vui lòng đính kèm và bấm Update release.',
-                      error: undefined,
-                    }
-                  : j
-              )
-            );
-            return;
-          }
-
-          setExportJobs((prev) =>
-            prev.map((j) =>
-              j.id === jobId
-                ? {
-                    ...j,
-                    phase: 'failed',
-                    stepDetail: 'Không thể khởi chạy.',
-                    error: json.error || 'Lỗi kích hoạt.',
-                  }
-                : j
-            )
-          );
-          return;
-        }
-
-        setExportJobs((prev) =>
-          prev.map((j) =>
-            j.id === jobId
-              ? {
-                  ...j,
-                  pendingAssetFiles: [],
-                  phase: 'queued',
-                  stepDetail: 'Đã xác thực đủ tệp — đang xếp hàng xử lý video...',
-                }
-              : j
-          )
-        );
-        void pollSingleExportJob(jobId, target.jobTag);
-      } catch (err) {
-        setExportJobs((prev) =>
-          prev.map((j) =>
-            j.id === jobId
-              ? {
-                  ...j,
-                  phase: 'failed',
-                  stepDetail: 'Lỗi kết nối.',
-                  error: err instanceof Error ? err.message : 'Lỗi mạng.',
-                }
-              : j
-          )
-        );
-      }
+      void runAutomaticExportPipeline({
+        localJobId: jobId,
+        targetProjectId: target.projectId || activeProjectId,
+        projectSnapshot,
+        manualUrls: target.manualUrls,
+      });
     },
-    [exportJobs, pollSingleExportJob]
+    [activeProjectId, config, exportJobs, projects, runAutomaticExportPipeline]
   );
 
   // ================= MEDIA UPLOADS (BGM ACCEPTS .MP4/.MOV/.WEBM -> AUTO-EXTRACTS .MP3) =================
@@ -2792,9 +2609,17 @@ export default function VibeEditorStudio() {
 
   const handleUploadVideo01 = (file: File) => {
     pausePlayback();
+    const prevV1 = video01FileRef.current;
+    const wasSharingV1 =
+      !video02FileRef.current || video02FileRef.current === prevV1;
     video01FileRef.current = file;
     const nextUrl = URL.createObjectURL(file);
     setSlotObjectUrl('video01', nextUrl);
+
+    if (wasSharingV1) {
+      video02FileRef.current = file;
+      setSlotObjectUrl('video02', URL.createObjectURL(file));
+    }
 
     void saveProjectMedia(activeProjectId, 'video01', file, file.name).then(() =>
       refreshSavedMediaIndex()
@@ -2811,8 +2636,8 @@ export default function VibeEditorStudio() {
       updateConfig((prev) => {
         const ratio = getAspectRatioValue(prev.render);
         const centered = computeCenteredCropForRatio(vw, vh, ratio);
-        const v2Sw = prev.video02.sourceWidth || vw;
-        const v2Sh = prev.video02.sourceHeight || vh;
+        const v2Sw = wasSharingV1 ? vw : prev.video02.sourceWidth || vw;
+        const v2Sh = wasSharingV1 ? vh : prev.video02.sourceHeight || vh;
         const mirroredV2 = mirrorCropBetweenSources(centered, vw, vh, v2Sw, v2Sh);
         return {
           ...prev,
@@ -2826,10 +2651,21 @@ export default function VibeEditorStudio() {
             trimEnd: dur,
             crop: centered,
           },
-          video02: {
-            ...prev.video02,
-            crop: mirroredV2,
-          },
+          video02: wasSharingV1
+            ? {
+                ...prev.video02,
+                fileName: file.name,
+                sourceWidth: vw,
+                sourceHeight: vh,
+                duration: dur,
+                trimStart: 0,
+                trimEnd: dur,
+                crop: mirroredV2,
+              }
+            : {
+                ...prev.video02,
+                crop: mirroredV2,
+              },
           activeBar: {
             ...prev.activeBar,
             yNormalized: MUSIC_BAR_ROW_TOP_NORM,
@@ -2837,7 +2673,12 @@ export default function VibeEditorStudio() {
           },
         };
       });
-      setMediaStatus((s) => ({ ...s, video01Loaded: true, isSyntheticDemo: false }));
+      setMediaStatus((s) => ({
+        ...s,
+        video01Loaded: true,
+        video02Loaded: s.video02Loaded || wasSharingV1,
+        isSyntheticDemo: false,
+      }));
       handleSelectItem({ kind: 'video01' });
     };
   };
@@ -3126,6 +2967,7 @@ export default function VibeEditorStudio() {
         onMainTabChange={handleMainTabChange}
         onOpenProjectDrawer={() => setIsProjectDrawerOpen(true)}
         onOpenExportModal={() => {
+          primeExportCompletionAlerts();
           pausePlayback();
           setIsExportOpen(true);
         }}
@@ -3256,7 +3098,7 @@ export default function VibeEditorStudio() {
       {/* 4. Non-Blocking Persistent Background Corner Export Queue */}
       <BackgroundExportWidget
         jobs={exportJobs}
-        onDispatchAwaitingJob={(jobId) => void handleDispatchAwaitingJob(jobId)}
+        onRetryJob={(jobId) => handleRetryExportJob(jobId)}
         onRefreshJob={(jobId) => {
           const j = exportJobs.find((item) => item.id === jobId);
           if (j?.jobTag) void pollSingleExportJob(j.id, j.jobTag);

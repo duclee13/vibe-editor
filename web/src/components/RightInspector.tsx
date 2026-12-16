@@ -24,6 +24,7 @@ import {
   Music,
   Pipette,
   RotateCcw,
+  Scissors,
   Sparkles,
   Square,
   Star,
@@ -309,6 +310,7 @@ export default function RightInspector({
 
   const effectiveBgmDur = getEffectiveBgmDuration(config.bgm);
   const effectiveV1Dur = getEffectiveVideoDuration(config.video01);
+  const effectiveV2Dur = getEffectiveVideoDuration(config.video02);
   const outputDims = getOutputDimensions(config.render);
 
   const activeSegment: LyricSegment | null = useMemo(() => {
@@ -634,7 +636,7 @@ export default function RightInspector({
 
   const resolvedHeader = resolveHeaderConfig(config.header);
   const cleanHeaderSub = resolvedHeader.subtitle
-    .replace(/^[\[\]\s]+|[\[\]\s]+$/g, '')
+    .replace(/^[\[\]『』「」\s]+|[\[\]『』「」\s]+$/g, '')
     .trim();
   const isThreeLineHeader = cleanHeaderSub.length > 0;
   const autoHeaderYNorm = isThreeLineHeader ? 0.442 : 0.452;
@@ -823,7 +825,7 @@ export default function RightInspector({
                   >
                     {resolvedHeader.enabled
                       ? isThreeLineHeader
-                        ? '3 dòng · [ ... ]'
+                        ? '3 dòng · 『 ... 』'
                         : '2 dòng'
                       : 'Đang tắt'}
                   </span>
@@ -925,7 +927,7 @@ export default function RightInspector({
                         header: { ...prev.header, subtitle: e.target.value },
                       }))
                     }
-                    placeholder="Để trống = 2 dòng · Nhập = [ duyviet remix ]"
+                    placeholder="Để trống = 2 dòng · Nhập = 『 duyviet remix 』"
                     className="w-full h-8 px-2.5 text-xs apple-input"
                   />
                 </div>
@@ -1785,14 +1787,171 @@ export default function RightInspector({
           </div>
         )}
 
-        {/* ================= CONTEXT 2: VIDEO 01 INSPECTOR ================= */}
+        {/* ================= CONTEXT 2: VIDEO 01 INSPECTOR (TRIM + CROP + POLISH) ================= */}
         {inspectKind === 'video01' && (
           <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-white/55">Thời lượng phát</span>
-              <span className="font-mono tabular-nums text-white font-medium">
-                {effectiveV1Dur.toFixed(2)}s
-              </span>
+            <div className="rounded-xl bg-black/[0.22] border border-white/[0.06] p-3 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center gap-1.5">
+                  <Scissors className="w-3.5 h-3.5 text-[#0A84FF]" />
+                  <span className="font-semibold text-white">Cắt đoạn Video 01</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {(config.video01.trimStart > 0.01 ||
+                    config.video01.trimEnd < config.video01.duration - 0.01) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          video01: {
+                            ...prev.video01,
+                            trimStart: 0,
+                            trimEnd: prev.video01.duration,
+                          },
+                        }))
+                      }
+                      className="text-[10.5px] text-[#0A84FF] hover:underline"
+                    >
+                      Khôi phục gốc
+                    </button>
+                  )}
+                  <span className="px-2 py-0.5 rounded-full bg-[#0A84FF]/15 text-[#5AC8FA] font-mono tabular-nums text-[11px] font-semibold">
+                    {effectiveV1Dur.toFixed(2)}s
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-white/50">
+                <span>Độ dài hiệu dụng</span>
+                <span className="font-mono tabular-nums">
+                  {effectiveV1Dur.toFixed(2)}s / gốc {config.video01.duration.toFixed(2)}s
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10.5px] text-white/55 mb-1">Cắt đầu (s)</label>
+                  <input
+                    id="v1-trim-start-input"
+                    type="number"
+                    step={0.05}
+                    min={0}
+                    max={Math.max(0, Number((config.video01.trimEnd - 0.25).toFixed(2)))}
+                    value={config.video01.trimStart}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        video01: {
+                          ...prev.video01,
+                          trimStart: Number(
+                            clamp(
+                              Number(e.target.value),
+                              0,
+                              Math.max(0, prev.video01.trimEnd - 0.25)
+                            ).toFixed(2)
+                          ),
+                        },
+                      }))
+                    }
+                    className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-white/55 mb-1">Cắt cuối (s)</label>
+                  <input
+                    id="v1-trim-end-input"
+                    type="number"
+                    step={0.05}
+                    min={Number((config.video01.trimStart + 0.25).toFixed(2))}
+                    max={config.video01.duration}
+                    value={config.video01.trimEnd}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        video01: {
+                          ...prev.video01,
+                          trimEnd: Number(
+                            clamp(
+                              Number(e.target.value),
+                              prev.video01.trimStart + 0.25,
+                              prev.video01.duration
+                            ).toFixed(2)
+                          ),
+                        },
+                      }))
+                    }
+                    className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-white/55 mb-1">Tốc độ</label>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.25}
+                    max={4}
+                    value={config.video01.speed}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        video01: {
+                          ...prev.video01,
+                          speed: clamp(Number(e.target.value), 0.25, 4),
+                        },
+                      }))
+                    }
+                    className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <button
+                  id="v1-set-start-playhead-btn"
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((prev) => {
+                      const srcTime =
+                        prev.video01.trimStart + currentTime * prev.video01.speed;
+                      const nextStart = Number(
+                        clamp(srcTime, 0, Math.max(0, prev.video01.trimEnd - 0.25)).toFixed(2)
+                      );
+                      return {
+                        ...prev,
+                        video01: { ...prev.video01, trimStart: nextStart },
+                      };
+                    })
+                  }
+                  className="h-7.5 py-1 px-2 rounded-lg bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-white/85 hover:text-white transition-colors"
+                >
+                  Đặt đầu tại Playhead (Q)
+                </button>
+                <button
+                  id="v1-set-end-playhead-btn"
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((prev) => {
+                      const srcTime =
+                        prev.video01.trimStart + Math.max(0.25, currentTime) * prev.video01.speed;
+                      const nextEnd = Number(
+                        clamp(
+                          srcTime,
+                          prev.video01.trimStart + 0.25,
+                          prev.video01.duration
+                        ).toFixed(2)
+                      );
+                      return {
+                        ...prev,
+                        video01: { ...prev.video01, trimEnd: nextEnd },
+                      };
+                    })
+                  }
+                  className="h-7.5 py-1 px-2 rounded-lg bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-white/85 hover:text-white transition-colors"
+                >
+                  Đặt cuối tại Playhead (W)
+                </button>
+              </div>
             </div>
 
             <button
@@ -1806,77 +1965,6 @@ export default function RightInspector({
               </span>
             </button>
 
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="block text-[11px] text-white/50 mb-1">Trim đầu</label>
-                <input
-                  type="number"
-                  step={0.1}
-                  min={0}
-                  max={Math.max(0, config.video01.trimEnd - 0.2)}
-                  value={config.video01.trimStart}
-                  onChange={(e) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      video01: {
-                        ...prev.video01,
-                        trimStart: clamp(
-                          Number(e.target.value),
-                          0,
-                          Math.max(0, prev.video01.trimEnd - 0.2)
-                        ),
-                      },
-                    }))
-                  }
-                  className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-white/50 mb-1">Trim cuối</label>
-                <input
-                  type="number"
-                  step={0.1}
-                  min={config.video01.trimStart + 0.2}
-                  max={config.video01.duration}
-                  value={config.video01.trimEnd}
-                  onChange={(e) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      video01: {
-                        ...prev.video01,
-                        trimEnd: clamp(
-                          Number(e.target.value),
-                          prev.video01.trimStart + 0.2,
-                          prev.video01.duration
-                        ),
-                      },
-                    }))
-                  }
-                  className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] text-white/50 mb-1">Tốc độ</label>
-                <input
-                  type="number"
-                  step={0.05}
-                  min={0.25}
-                  max={4}
-                  value={config.video01.speed}
-                  onChange={(e) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      video01: {
-                        ...prev.video01,
-                        speed: clamp(Number(e.target.value), 0.25, 4),
-                      },
-                    }))
-                  }
-                  className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
-                />
-              </div>
-            </div>
-
             <div className="pt-2 border-t border-white/[0.06]">
               <VideoPolishControls
                 config={config}
@@ -1887,9 +1975,176 @@ export default function RightInspector({
           </div>
         )}
 
-        {/* ================= CONTEXT 3: VIDEO 02 & RED SAFETY LOCK INSPECTOR ================= */}
+        {/* ================= CONTEXT 3: VIDEO 02 TRIM & RED SAFETY LOCK INSPECTOR ================= */}
         {inspectKind === 'video02' && (
           <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3.5">
+            {/* VIDEO 02 TRIM CARD */}
+            <div className="rounded-xl bg-black/[0.22] border border-white/[0.06] p-3 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center gap-1.5">
+                  <Scissors className="w-3.5 h-3.5 text-[#30D158]" />
+                  <span className="font-semibold text-white">Cắt đoạn Video 02</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {(config.video02.trimStart > 0.01 ||
+                    config.video02.trimEnd < config.video02.duration - 0.01) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateConfig((prev) => ({
+                          ...prev,
+                          video02: {
+                            ...prev.video02,
+                            trimStart: 0,
+                            trimEnd: prev.video02.duration,
+                          },
+                        }))
+                      }
+                      className="text-[10.5px] text-[#30D158] hover:underline"
+                    >
+                      Khôi phục gốc
+                    </button>
+                  )}
+                  <span className="px-2 py-0.5 rounded-full bg-[#30D158]/15 text-[#30D158] font-mono tabular-nums text-[11px] font-semibold">
+                    {effectiveV2Dur.toFixed(2)}s
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-white/50">
+                <span>Độ dài hiệu dụng</span>
+                <span className="font-mono tabular-nums">
+                  {effectiveV2Dur.toFixed(2)}s / gốc {config.video02.duration.toFixed(2)}s
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10.5px] text-white/55 mb-1">Cắt đầu (s)</label>
+                  <input
+                    id="v2-trim-start-input"
+                    type="number"
+                    step={0.05}
+                    min={0}
+                    max={Math.max(0, Number((config.video02.trimEnd - 0.25).toFixed(2)))}
+                    value={config.video02.trimStart}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        video02: {
+                          ...prev.video02,
+                          trimStart: Number(
+                            clamp(
+                              Number(e.target.value),
+                              0,
+                              Math.max(0, prev.video02.trimEnd - 0.25)
+                            ).toFixed(2)
+                          ),
+                        },
+                      }))
+                    }
+                    className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-white/55 mb-1">Cắt cuối (s)</label>
+                  <input
+                    id="v2-trim-end-input"
+                    type="number"
+                    step={0.05}
+                    min={Number((config.video02.trimStart + 0.25).toFixed(2))}
+                    max={config.video02.duration}
+                    value={config.video02.trimEnd}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        video02: {
+                          ...prev.video02,
+                          trimEnd: Number(
+                            clamp(
+                              Number(e.target.value),
+                              prev.video02.trimStart + 0.25,
+                              prev.video02.duration
+                            ).toFixed(2)
+                          ),
+                        },
+                      }))
+                    }
+                    className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10.5px] text-white/55 mb-1">Tốc độ</label>
+                  <input
+                    type="number"
+                    step={0.05}
+                    min={0.25}
+                    max={4}
+                    value={config.video02.speed}
+                    onChange={(e) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        video02: {
+                          ...prev.video02,
+                          speed: clamp(Number(e.target.value), 0.25, 4),
+                        },
+                      }))
+                    }
+                    className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <button
+                  id="v2-set-start-playhead-btn"
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((prev) => {
+                      const elapsed = Math.max(0, currentTime - prev.activeBar.activateAt);
+                      const srcTime =
+                        prev.video02.trimStart + elapsed * prev.video02.speed;
+                      const nextStart = Number(
+                        clamp(srcTime, 0, Math.max(0, prev.video02.trimEnd - 0.25)).toFixed(2)
+                      );
+                      return {
+                        ...prev,
+                        video02: { ...prev.video02, trimStart: nextStart },
+                      };
+                    })
+                  }
+                  className="h-7.5 py-1 px-2 rounded-lg bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-white/85 hover:text-white transition-colors"
+                >
+                  Đặt đầu tại Playhead (Q)
+                </button>
+                <button
+                  id="v2-set-end-playhead-btn"
+                  type="button"
+                  onClick={() =>
+                    onUpdateConfig((prev) => {
+                      const elapsed = Math.max(0.25, currentTime - prev.activeBar.activateAt);
+                      const srcTime =
+                        prev.video02.trimStart + elapsed * prev.video02.speed;
+                      const nextEnd = Number(
+                        clamp(
+                          srcTime,
+                          prev.video02.trimStart + 0.25,
+                          prev.video02.duration
+                        ).toFixed(2)
+                      );
+                      return {
+                        ...prev,
+                        video02: { ...prev.video02, trimEnd: nextEnd },
+                      };
+                    })
+                  }
+                  className="h-7.5 py-1 px-2 rounded-lg bg-white/[0.055] hover:bg-white/[0.11] border border-white/[0.08] text-[11px] font-medium text-white/85 hover:text-white transition-colors"
+                >
+                  Đặt cuối tại Playhead (W)
+                </button>
+              </div>
+            </div>
+
             <AppleSlider
               label="Mốc kích hoạt Hàng 2/5 & Mờ nền"
               accentColor="green"

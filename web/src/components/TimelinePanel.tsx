@@ -131,9 +131,17 @@ type ArmedClipKind =
       origLane: number;
       currentLane: number;
     }
-  | { kind: 'header-activate' | 'v2-activate'; origActivateAt: number }
+  | { kind: 'header-activate'; origActivateAt: number }
   | {
-      kind: 'v1-end';
+      kind: 'v2-start' | 'v2-end';
+      origActivateAt: number;
+      origTrimEnd: number;
+      origTrimStart: number;
+      origSpeed: number;
+      origDuration: number;
+    }
+  | {
+      kind: 'v1-start' | 'v1-end';
       origTrimEnd: number;
       origTrimStart: number;
       origSpeed: number;
@@ -510,9 +518,9 @@ export default function TimelinePanel({
         onToggleSelectSegment(target.segmentId, false, { deferMobileSwitch: true });
       } else if (target.kind === 'header-activate') {
         onSelectItem({ kind: 'header' });
-      } else if (target.kind === 'v2-activate') {
+      } else if (target.kind === 'v2-start' || target.kind === 'v2-end') {
         onSelectItem({ kind: 'video02' });
-      } else if (target.kind === 'v1-end') {
+      } else if (target.kind === 'v1-start' || target.kind === 'v1-end') {
         onSelectItem({ kind: 'video01' });
       } else if (target.kind === 'bgm-end') {
         onSelectItem({ kind: 'bgm' });
@@ -957,7 +965,7 @@ export default function TimelinePanel({
         return;
       }
 
-      if (t.kind === 'header-activate' || t.kind === 'v2-activate') {
+      if (t.kind === 'header-activate') {
         const snapTargets = collectTimelineSnapTargets(config, {
           includePlayheadTime: currentTime,
           excludeV2Activate: true,
@@ -984,6 +992,106 @@ export default function TimelinePanel({
             lightSlashTime: Math.max(0, Number((nextT0 - 0.25).toFixed(2))),
           },
         }));
+        return;
+      }
+
+      if (t.kind === 'v2-start') {
+        const speed = Math.max(0.25, t.origSpeed || 1);
+        const origEffDur = Math.max(0.25, (t.origTrimEnd - t.origTrimStart) / speed);
+        const minEffDur = 0.25 / speed;
+        const maxEffDur = Math.max(minEffDur, t.origTrimEnd / speed);
+        const rawEffDur = clamp(origEffDur - rawDeltaSec, minEffDur, maxEffDur);
+        const snapTargets = collectTimelineSnapTargets(config, {
+          includePlayheadTime: currentTime,
+          excludeV2End: true,
+        });
+        const snappedRight = snapSingleTimestamp({
+          rawTime: t.origActivateAt + rawEffDur,
+          targets: snapTargets,
+          pxPerSec,
+          thresholdPx: 10,
+          disableSnap: rightFree,
+          minTime: t.origActivateAt + minEffDur,
+          maxTime: t.origActivateAt + maxEffDur,
+        });
+        setSnapGuideTime(snappedRight.snapGuideTime);
+        const resolvedEffDur = Math.max(minEffDur, snappedRight.time - t.origActivateAt);
+        onUpdateConfig((prev) => {
+          const nextTrimStart = clamp(
+            Number((t.origTrimEnd - resolvedEffDur * prev.video02.speed).toFixed(2)),
+            0,
+            Math.max(0, prev.video02.trimEnd - 0.25)
+          );
+          return {
+            ...prev,
+            video02: { ...prev.video02, trimStart: nextTrimStart },
+          };
+        });
+        return;
+      }
+
+      if (t.kind === 'v2-end') {
+        const speed = Math.max(0.25, t.origSpeed || 1);
+        const origEffDur = Math.max(0.25, (t.origTrimEnd - t.origTrimStart) / speed);
+        const minEffDur = 0.25 / speed;
+        const maxEffDur = Math.max(minEffDur, (t.origDuration - t.origTrimStart) / speed);
+        const snapTargets = collectTimelineSnapTargets(config, {
+          includePlayheadTime: currentTime,
+          excludeV2End: true,
+        });
+        const snappedRight = snapSingleTimestamp({
+          rawTime: t.origActivateAt + origEffDur + rawDeltaSec,
+          targets: snapTargets,
+          pxPerSec,
+          thresholdPx: 10,
+          disableSnap: rightFree,
+          minTime: t.origActivateAt + minEffDur,
+          maxTime: t.origActivateAt + maxEffDur,
+        });
+        setSnapGuideTime(snappedRight.snapGuideTime);
+        const resolvedEffDur = Math.max(minEffDur, snappedRight.time - t.origActivateAt);
+        onUpdateConfig((prev) => {
+          const nextTrimEnd = clamp(
+            Number((prev.video02.trimStart + resolvedEffDur * prev.video02.speed).toFixed(2)),
+            prev.video02.trimStart + 0.25,
+            prev.video02.duration
+          );
+          return {
+            ...prev,
+            video02: { ...prev.video02, trimEnd: nextTrimEnd },
+          };
+        });
+        return;
+      }
+
+      if (t.kind === 'v1-start') {
+        const speed = Math.max(0.25, t.origSpeed || 1);
+        const origEffEnd = Math.max(0.3, (t.origTrimEnd - t.origTrimStart) / speed);
+        const minEffEnd = 0.3 / speed;
+        const maxEffEnd = Math.max(minEffEnd, t.origTrimEnd / speed);
+        const rawEffEnd = clamp(origEffEnd - rawDeltaSec, minEffEnd, maxEffEnd);
+        const snapTargets = collectTimelineSnapTargets(config, {
+          includePlayheadTime: currentTime,
+          excludeV1End: true,
+        });
+        const snapped = snapSingleTimestamp({
+          rawTime: rawEffEnd,
+          targets: snapTargets,
+          pxPerSec,
+          thresholdPx: 10,
+          disableSnap: rightFree,
+          minTime: minEffEnd,
+          maxTime: maxEffEnd,
+        });
+        setSnapGuideTime(snapped.snapGuideTime);
+        onUpdateConfig((prev) => {
+          const nextTrimStart = clamp(
+            Number((t.origTrimEnd - snapped.time * prev.video01.speed).toFixed(2)),
+            0,
+            Math.max(0, prev.video01.trimEnd - 0.3)
+          );
+          return { ...prev, video01: { ...prev.video01, trimStart: nextTrimStart } };
+        });
         return;
       }
 
@@ -1233,6 +1341,7 @@ export default function TimelinePanel({
   }, [pxPerSec, timelineLimit]);
 
   const v1EffDur = getEffectiveVideoDuration(config.video01);
+  const v2EffDur = getEffectiveVideoDuration(config.video02);
   const bgmEffDur = getEffectiveBgmDuration(config.bgm);
   const playheadLeft = currentTime * pxPerSec;
   const t0Left = config.activeBar.activateAt * pxPerSec;
@@ -1242,13 +1351,18 @@ export default function TimelinePanel({
 
   const resolvedHeader = useMemo(() => resolveHeaderConfig(config.header), [config.header]);
   const cleanHeaderSubtitle = useMemo(
-    () => resolvedHeader.subtitle.replace(/^[\[\]\s]+|[\[\]\s]+$/g, '').trim(),
+    () =>
+      resolvedHeader.subtitle
+        .replace(/^[\[\]『』「」\s]+|[\[\]『』「」\s]+$/g, '')
+        .trim(),
     [resolvedHeader.subtitle]
   );
   const headerClipSummary = useMemo(() => {
     if (!resolvedHeader.enabled) return 'Tiêu đề & Ngôi sao (Đang tắt)';
     const titlePart = (resolvedHeader.songTitle || 'TIÊU ĐỀ').trim().toLocaleUpperCase('vi-VN');
-    const subPart = cleanHeaderSubtitle ? ` · [ ${cleanHeaderSubtitle.toLocaleLowerCase('vi-VN')} ]` : '';
+    const subPart = cleanHeaderSubtitle
+      ? ` · 『 ${cleanHeaderSubtitle.toLocaleLowerCase('vi-VN')} 』`
+      : '';
     const rawCred = (resolvedHeader.artistName || '').replace(/^[-–—\s]+|[-–—\s]+$/g, '').trim();
     const credPart = rawCred
       ? ` · ${resolvedHeader.flankingDashes ? `- ${rawCred.toLocaleUpperCase('vi-VN')} -` : rawCred.toLocaleUpperCase('vi-VN')}`
@@ -1314,6 +1428,28 @@ export default function TimelinePanel({
             </span>
           </button>
 
+          <button
+            id="timeline-trim-left-btn"
+            type="button"
+            onClick={onTrimLeftAtPlayhead}
+            title="Cắt đầu clip đang chọn tới Playhead (Q)"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+          >
+            <ArrowLeftToLine className="w-3 h-3 text-[#0A84FF]" />
+            <span className="hidden sm:inline">Cắt đầu (Q)</span>
+          </button>
+
+          <button
+            id="timeline-trim-right-btn"
+            type="button"
+            onClick={onTrimRightAtPlayhead}
+            title="Cắt cuối clip đang chọn tới Playhead (W)"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+          >
+            <ArrowRightToLine className="w-3 h-3 text-[#0A84FF]" />
+            <span className="hidden sm:inline">Cắt cuối (W)</span>
+          </button>
+
           {!hasLyricsWorkspace && onAddFirstLyric && (
             <button
               id="timeline-add-lyrics-btn"
@@ -1340,28 +1476,6 @@ export default function TimelinePanel({
               >
                 <Scissors className="w-3 h-3 text-[#0A84FF]" />
                 <span className="hidden sm:inline">Tách</span>
-              </button>
-
-              <button
-                id="timeline-trim-left-btn"
-                type="button"
-                onClick={onTrimLeftAtPlayhead}
-                title="Cắt đầu tới Playhead (Q)"
-                className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-              >
-                <ArrowLeftToLine className="w-3 h-3" />
-                <span className="hidden lg:inline">Q</span>
-              </button>
-
-              <button
-                id="timeline-trim-right-btn"
-                type="button"
-                onClick={onTrimRightAtPlayhead}
-                title="Cắt cuối tới Playhead (W)"
-                className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-              >
-                <ArrowRightToLine className="w-3 h-3" />
-                <span className="hidden lg:inline">W</span>
               </button>
 
               <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
@@ -2044,8 +2158,7 @@ export default function TimelinePanel({
                           ? 1
                           : 0.45,
                     transition:
-                      activeClipDrag?.target.kind === 'header-activate' ||
-                      activeClipDrag?.target.kind === 'v2-activate'
+                      activeClipDrag?.target.kind === 'header-activate'
                         ? 'none'
                         : EASED_TRANSITION,
                   }}
@@ -2089,7 +2202,7 @@ export default function TimelinePanel({
               </div>
             )}
 
-            {/* Track 2: Video 02 (Hàng 2/5) — Synced to T0 with Clear 0.25s Fade-In */}
+            {/* Track 2: Video 02 (Hàng 2/5) — Synced to T0 with Instant 0ms Left & Right Trim Handles */}
             {trackVisibility.video02 && (
               <div
                 onPointerDown={(e) => {
@@ -2103,14 +2216,18 @@ export default function TimelinePanel({
                   style={{
                     left: `${t0Left}px`,
                     width: `${Math.max(
-                      28,
-                      (Math.max(lastObjectEnd, config.activeBar.activateAt + 1) -
-                        config.activeBar.activateAt) *
+                      32,
+                      Math.min(v2EffDur, Math.max(0.3, timelineLimit - config.activeBar.activateAt)) *
                         pxPerSec
                     )}px`,
-                    opacity: activeClipDrag?.target.kind === 'v2-activate' ? 0.55 : 1,
+                    opacity:
+                      activeClipDrag?.target.kind === 'v2-start' ||
+                      activeClipDrag?.target.kind === 'v2-end'
+                        ? 0.55
+                        : 1,
                     transition:
-                      activeClipDrag?.target.kind === 'v2-activate' ||
+                      activeClipDrag?.target.kind === 'v2-start' ||
+                      activeClipDrag?.target.kind === 'v2-end' ||
                       activeClipDrag?.target.kind === 'header-activate'
                         ? 'none'
                         : EASED_TRANSITION,
@@ -2119,7 +2236,7 @@ export default function TimelinePanel({
                     e.stopPropagation();
                     onSelectItem({ kind: 'video02' });
                   }}
-                  className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden cursor-pointer ${
+                  className={`group/v2 absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden cursor-pointer ${
                     selectedItem.kind === 'video02'
                       ? 'bg-[#153824] border-white/90 ring-1 ring-[#30D158]/70'
                       : 'bg-[#122B1D]/85 border-[#30D158]/35 hover:border-[#30D158]/65'
@@ -2153,14 +2270,20 @@ export default function TimelinePanel({
                     </svg>
                   </div>
 
+                  {/* Instant 0ms Left Trim Handle (v2.trimStart) */}
                   <div
+                    id="timeline-v2-trim-start-handle"
                     onPointerDown={(e) =>
                       handleEdgePointerDown(e, {
-                        kind: 'v2-activate',
+                        kind: 'v2-start',
                         origActivateAt: config.activeBar.activateAt,
+                        origTrimEnd: config.video02.trimEnd,
+                        origTrimStart: config.video02.trimStart,
+                        origSpeed: config.video02.speed,
+                        origDuration: config.video02.duration,
                       })
                     }
-                    title="Kéo mốc lên nhạc T0 (Video 02 Fade-In 0.25s + Làm mờ nền)"
+                    title="Kéo cạnh đầu (0ms) để cắt bỏ phần thừa đầu Video 02 (Q cắt tại Playhead · Chuột phải bỏ bắt dính)"
                     className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
                   >
                     <span className="w-[2px] h-3.5 rounded-full bg-[#30D158]" />
@@ -2170,19 +2293,60 @@ export default function TimelinePanel({
                     <span className="px-1.5 py-[0.5px] rounded bg-[#30D158]/20 text-[#30D158] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
                       Fade 0.25s
                     </span>
-                    <span className="text-[11px] font-medium text-white/90 truncate">
-                      Hàng 2/5 · {config.video02.fileName} (σ={config.activeBar.blurStrength})
+                    <span className="text-[11px] font-medium text-white/90 truncate tabular-nums">
+                      Hàng 2/5 · {config.video02.fileName} ({config.video02.trimStart.toFixed(1)}s–
+                      {config.video02.trimEnd.toFixed(1)}s)
                     </span>
                   </div>
 
-                  <span className="text-[10px] font-mono tabular-nums text-[#30D158] pointer-events-none shrink-0 z-[1]">
-                    {config.activeBar.activateAt.toFixed(2)}s
+                  <span className="text-[10px] font-mono tabular-nums text-[#30D158] pointer-events-none shrink-0 pr-1 z-[1]">
+                    {v2EffDur.toFixed(1)}s
                   </span>
+
+                  {/* Instant 0ms Right Trim Handle (v2.trimEnd) */}
+                  <div
+                    id="timeline-v2-trim-end-handle"
+                    onPointerDown={(e) =>
+                      handleEdgePointerDown(e, {
+                        kind: 'v2-end',
+                        origActivateAt: config.activeBar.activateAt,
+                        origTrimEnd: config.video02.trimEnd,
+                        origTrimStart: config.video02.trimStart,
+                        origSpeed: config.video02.speed,
+                        origDuration: config.video02.duration,
+                      })
+                    }
+                    title="Kéo cạnh cuối (0ms) để cắt bỏ phần thừa cuối Video 02 (W cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                    className="absolute right-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
+                  >
+                    <span className="w-[2px] h-3.5 rounded-full bg-[#30D158]" />
+                  </div>
                 </div>
+
+                {config.activeBar.activateAt + v2EffDur < lastObjectEnd - 0.05 && (
+                  <div
+                    style={{
+                      left: `${(config.activeBar.activateAt + v2EffDur) * pxPerSec}px`,
+                      width: `${Math.max(
+                        12,
+                        (lastObjectEnd - (config.activeBar.activateAt + v2EffDur)) * pxPerSec
+                      )}px`,
+                    }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      onSelectItem({ kind: 'video02' });
+                    }}
+                    className="absolute top-1.5 bottom-1.5 rounded-r-[6px] border border-dashed border-[#30D158]/25 bg-[#30D158]/[0.04] px-2 flex items-center overflow-hidden cursor-pointer"
+                  >
+                    <span className="text-[10px] text-[#30D158]/65 truncate pointer-events-none tabular-nums">
+                      ↻ Lặp đoạn cắt ({v2EffDur.toFixed(1)}s)
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Video 01 Track */}
+            {/* Video 01 Track — Instant 0ms Left & Right Trim Handles */}
             {trackVisibility.video01 && (
               <div
                 onPointerDown={(e) => {
@@ -2195,25 +2359,58 @@ export default function TimelinePanel({
                 <div
                   style={{
                     left: '0px',
-                    width: `${v1EffDur * pxPerSec}px`,
-                    opacity: activeClipDrag?.target.kind === 'v1-end' ? 0.55 : 1,
+                    width: `${Math.max(28, v1EffDur * pxPerSec)}px`,
+                    opacity:
+                      activeClipDrag?.target.kind === 'v1-start' ||
+                      activeClipDrag?.target.kind === 'v1-end'
+                        ? 0.55
+                        : 1,
                     transition:
-                      activeClipDrag?.target.kind === 'v1-end' ? 'none' : EASED_TRANSITION,
+                      activeClipDrag?.target.kind === 'v1-start' ||
+                      activeClipDrag?.target.kind === 'v1-end'
+                        ? 'none'
+                        : EASED_TRANSITION,
                   }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     onSelectItem({ kind: 'video01' });
                   }}
-                  className={`absolute top-1 bottom-1 rounded-[8px] border px-2.5 flex items-center justify-between overflow-hidden cursor-pointer ${
+                  className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden cursor-pointer ${
                     selectedItem.kind === 'video01'
                       ? 'bg-[#172B46] border-white/90 ring-1 ring-[#0A84FF]/70'
                       : 'bg-[#142238]/85 border-[#0A84FF]/35 hover:border-[#0A84FF]/65'
                   }`}
                 >
-                  <span className="text-[11px] font-medium text-white/90 truncate pointer-events-none tabular-nums">
-                    {config.video01.fileName} · {config.video01.speed.toFixed(2)}×
-                  </span>
+                  {/* Instant 0ms Left Trim Handle (v1.trimStart) */}
                   <div
+                    id="timeline-v1-trim-start-handle"
+                    onPointerDown={(e) =>
+                      handleEdgePointerDown(e, {
+                        kind: 'v1-start',
+                        origTrimEnd: config.video01.trimEnd,
+                        origTrimStart: config.video01.trimStart,
+                        origSpeed: config.video01.speed,
+                        origDuration: config.video01.duration,
+                      })
+                    }
+                    title="Kéo cạnh đầu (0ms) để cắt bỏ phần thừa đầu Video 01 (Q cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                    className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize"
+                  >
+                    <span className="w-[2px] h-3.5 rounded-full bg-[#0A84FF]" />
+                  </div>
+
+                  <span className="text-[11px] font-medium text-white/90 truncate pointer-events-none tabular-nums pl-1">
+                    {config.video01.fileName} ({config.video01.trimStart.toFixed(1)}s–
+                    {config.video01.trimEnd.toFixed(1)}s · {config.video01.speed.toFixed(2)}×)
+                  </span>
+
+                  <span className="text-[10px] font-mono tabular-nums text-[#5AC8FA] pointer-events-none shrink-0 pr-1">
+                    {v1EffDur.toFixed(1)}s
+                  </span>
+
+                  {/* Instant 0ms Right Trim Handle (v1.trimEnd) */}
+                  <div
+                    id="timeline-v1-trim-end-handle"
                     onPointerDown={(e) =>
                       handleEdgePointerDown(e, {
                         kind: 'v1-end',
@@ -2223,10 +2420,10 @@ export default function TimelinePanel({
                         origDuration: config.video01.duration,
                       })
                     }
-                    title="Kéo để cắt điểm kết thúc Video 01"
-                    className="absolute right-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize"
+                    title="Kéo cạnh cuối (0ms) để cắt bỏ phần thừa cuối Video 01 (W cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                    className="absolute right-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize"
                   >
-                    <span className="w-[2px] h-3 rounded-full bg-[#0A84FF]" />
+                    <span className="w-[2px] h-3.5 rounded-full bg-[#0A84FF]" />
                   </div>
                 </div>
 

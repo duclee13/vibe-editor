@@ -36,7 +36,6 @@ export interface SavedProjectRecord {
 export type ExportJobPhase =
   | 'creating-release'
   | 'uploading-media'
-  | 'awaiting-assets'
   | 'dispatching'
   | 'queued'
   | 'in_progress'
@@ -53,9 +52,9 @@ export interface BackgroundExportJob {
   fps: 60 | 120 | 30;
   phase: ExportJobPhase;
   stepDetail: string;
+  uploadPercent?: number;
   createdAt: number;
   releaseHtmlUrl?: string;
-  editReleaseUrl?: string;
   runHtmlUrl?: string;
   renderedMp4Url?: string;
   /** True when Video 02 is a distinct file/URL from Video 01; false when shared (V2 falls back to V1) */
@@ -65,15 +64,13 @@ export interface BackgroundExportJob {
     sizeMb: number;
     downloadUrl: string;
   }>;
-  pendingAssetFiles?: Array<{
-    slot: 'video01' | 'video02' | 'bgm';
-    label: string;
-    requiredFileName: string;
-    sizeMb?: number;
-    reason: 'missing' | 'too-large' | 'upload-failed';
-    detail?: string;
-  }>;
   resolvedMediaUrls?: {
+    projectUrl?: string;
+    video01Url?: string;
+    video02Url?: string;
+    bgmUrl?: string;
+  };
+  manualUrls?: {
     video01Url?: string;
     video02Url?: string;
     bgmUrl?: string;
