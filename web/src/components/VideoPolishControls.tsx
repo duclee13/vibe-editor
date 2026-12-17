@@ -688,7 +688,7 @@ export default function VideoPolishControls({
             <AppleSlider
               label="Độ tỏa"
               accentColor="green"
-              min={8}
+              min={6}
               max={100}
               step={1}
               defaultValue={DEFAULT_MUSIC_BAR_GLOW.spread}

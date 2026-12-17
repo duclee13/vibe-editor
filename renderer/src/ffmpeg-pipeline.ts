@@ -10,7 +10,11 @@ import {
   getEffectiveVideoDuration,
   getOutputDimensions,
   getProgramDuration,
+  getResolvedBgmClips,
+  getResolvedVideo01Clips,
+  getResolvedVideo02Clips,
   getUsableSourceWidth,
+  hasAdjacentPreviousClip,
   normalizeProjectConfig,
   resolveBlurRampDuration,
   resolveColorGrade,
@@ -206,7 +210,7 @@ export async function runHybridRenderPipeline(
   const { width: outW, height: outH, scale1080 } = getOutputDimensions(config.render);
   const fps = config.render.fps || 60;
 
-  // Clamp BGM & Video 01 trim to actual probed durations BEFORE computing getProgramDuration
+  // Clamp BGM & Video 01 legacy trim to actual probed durations BEFORE computing getProgramDuration
   const bgmTrimStart = clamp(config.bgm.trimStart || 0, 0, Math.max(0, bgmProbeDur - 0.05));
   const bgmTrimEndRaw =
     config.bgm.trimEnd && config.bgm.trimEnd > bgmTrimStart
@@ -239,15 +243,21 @@ export async function runHybridRenderPipeline(
     ...config,
     bgm: {
       ...config.bgm,
+      duration: bgmProbeDur,
       trimStart: bgmTrimStart,
       trimEnd: clampedBgmEnd,
       speed: bgmSpeed,
     },
     video01: {
       ...config.video01,
+      duration: v1Probe.duration,
       trimStart: v1Start,
       trimEnd: v1End,
       speed: v1Speed,
+    },
+    video02: {
+      ...config.video02,
+      duration: v2Probe.duration,
     },
   };
 
@@ -269,8 +279,6 @@ export async function runHybridRenderPipeline(
   const blurSigma = clamp((config.activeBar.blurStrength || 26) * scale1080, 0.5, 250);
   const dimOpacity = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
 
-  // Video 01 clone-last-frame pad & crop calculation
-  const v1PadDur = Math.max(0.5, totalDur - v1EffDur + 1.0);
   const crop1 = resolveSafeCrop(
     config.video01.crop,
     config.video01.sourceWidth,
@@ -279,7 +287,6 @@ export async function runHybridRenderPipeline(
     v1Probe.height
   );
 
-  // Video 02 uses the exact same 145:108 crop logic + Row 2 of 5 active bar window + ±X/±Y offset
   const crop2Source =
     config.video02.crop && config.video02.crop.width > 0
       ? config.video02.crop
@@ -299,19 +306,6 @@ export async function runHybridRenderPipeline(
   const barCropX = safetyPad - offsetXPx;
   const barCropY = safetyPad + barRect.y - offsetYPx;
 
-  const v2Win = resolveVideo02LoopWindow(config.video02, config.activeBar, v2Probe.duration);
-  const activeNeededSec = Math.max(1 / fps, totalDur - activateAt);
-  const phaseEff = v2Win.initialPhaseOffset / v2Win.speed;
-  const totalNeededFromLoop = activeNeededSec + phaseEff;
-  const extraLoops =
-    totalNeededFromLoop > v2Win.effectiveLoopDuration + 1e-3
-      ? Math.ceil(totalNeededFromLoop / v2Win.effectiveLoopDuration) - 1
-      : 0;
-  const loopBufferFrames = Math.min(
-    32767,
-    Math.max(2, Math.ceil(v2Win.effectiveLoopDuration * fps) + Math.ceil(fps))
-  );
-
   const endFade = resolveEndFadeOut(config.fadeOut);
   const hasVideoEndFade = endFade.enabled && endFade.fadeVideo && totalDur > 0.1;
 
@@ -320,87 +314,314 @@ export async function runHybridRenderPipeline(
     : '';
 
   const colorGradeClause = buildFfmpegColorGradeClause(effectiveConfig);
+  const filterClauses: string[] = [];
 
-  // Audio chain filters (supports dynamic timeline extending past BGM via apad)
-  const bgmActiveDur = Math.min(totalDur, bgmEffDur);
-  const bgmVolume = clamp(config.bgm.volume ?? 1, 0, 3);
-  const audioFilters: string[] = [
-    `atrim=start=${bgmTrimStart.toFixed(4)}:end=${clampedBgmEnd.toFixed(4)}`,
-    'asetpts=PTS-STARTPTS',
-    buildAtempoChain(bgmSpeed),
-    `volume=${bgmVolume.toFixed(4)}`,
-  ];
-  if ((config.bgm.fadeIn || 0) > 0.01) {
-    const fi = Math.min(bgmActiveDur, config.bgm.fadeIn);
-    audioFilters.push(`afade=t=in:st=0:d=${fi.toFixed(4)}`);
-  }
-  if ((config.bgm.fadeOut || 0) > 0.01) {
-    const fo = Math.min(bgmActiveDur, config.bgm.fadeOut);
-    const foStart = Math.max(0, bgmActiveDur - fo);
-    audioFilters.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${fo.toFixed(4)}`);
-  }
-  if (totalDur > bgmEffDur + 0.02) {
-    audioFilters.push(`apad=whole_dur=${totalDur.toFixed(4)}`);
-  }
-  audioFilters.push(`atrim=0:${totalDur.toFixed(4)}`, 'asetpts=PTS-STARTPTS');
-  if (endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
-    const endAudioDur = Math.min(totalDur, clamp(endFade.duration, 0.5, 5.0));
-    const endAudioStart = Math.max(0, totalDur - endAudioDur);
-    if (endAudioDur > 0.02) {
-      audioFilters.push(
-        `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=tri`
-      );
+  // ================= 1. VIDEO 01 STREAM ([v1_sharp_src]) =================
+  const hasExplicitV1 = Array.isArray(config.video01.clips);
+  if (!hasExplicitV1) {
+    const v1PadDur = Math.max(0.5, totalDur - v1EffDur + 1.0);
+    filterClauses.push(
+      `[0:v]trim=start=${v1Start.toFixed(4)}:end=${Math.max(v1Start + 0.05, v1End).toFixed(4)},` +
+        `setpts=(PTS-STARTPTS)/${v1Speed.toFixed(5)},` +
+        `crop=w=${crop1.w}:h=${crop1.h}:x=${crop1.x}:y=${crop1.y},` +
+        `scale=${outW}:${outH}:flags=lanczos,fps=${fps},format=yuv420p,` +
+        `${colorGradeClause}` +
+        `tpad=stop_mode=clone:stop_duration=${v1PadDur.toFixed(3)},` +
+        `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS[v1_sharp_src]`
+    );
+  } else {
+    const activeV1Clips = getResolvedVideo01Clips(effectiveConfig)
+      .filter((c) => c.timelineStart < totalDur - 0.01 && c.timelineEnd > 0.01);
+
+    filterClauses.push(
+      `color=c=black:s=${outW}x${outH}:r=${fps}:d=${totalDur.toFixed(4)},format=yuv420p[v1_acc_0]`
+    );
+
+    if (activeV1Clips.length === 0) {
+      filterClauses.push(`[v1_acc_0]null[v1_sharp_src]`);
+    } else {
+      if (activeV1Clips.length > 1) {
+        filterClauses.push(
+          `[0:v]split=${activeV1Clips.length}${activeV1Clips.map((_, i) => `[v1_in_${i}]`).join('')}`
+        );
+      }
+      activeV1Clips.forEach((clip, i) => {
+        const srcPad = activeV1Clips.length > 1 ? `[v1_in_${i}]` : `[0:v]`;
+        const tlS = clamp(clip.timelineStart, 0, Math.max(0, totalDur - 0.02));
+        const tlE = clamp(clip.timelineEnd, tlS + 0.02, totalDur);
+        const clipDur = Math.max(1 / fps, tlE - tlS);
+        const cSpd = clamp(clip.speed ?? v1Speed, 0.25, 4.0);
+        const srcS = clamp(clip.sourceStart, 0, Math.max(0, v1Probe.duration - 0.05));
+        const srcE = clamp(clip.sourceEnd, srcS + 0.05, v1Probe.duration);
+        const effSrc = Math.max(0.05, (srcE - srcS) / cSpd);
+        const extraPad = clipDur > effSrc + 0.02 ? clipDur - effSrc + 0.25 : 0;
+
+        filterClauses.push(
+          `${srcPad}trim=start=${srcS.toFixed(4)}:end=${srcE.toFixed(4)},` +
+            `setpts=(PTS-STARTPTS)/${cSpd.toFixed(5)},` +
+            `crop=w=${crop1.w}:h=${crop1.h}:x=${crop1.x}:y=${crop1.y},` +
+            `scale=${outW}:${outH}:flags=lanczos,fps=${fps},format=yuv420p,` +
+            `${colorGradeClause}` +
+            (extraPad > 0 ? `tpad=stop_mode=clone:stop_duration=${extraPad.toFixed(3)},` : '') +
+            `trim=duration=${clipDur.toFixed(4)},` +
+            `setpts=PTS-STARTPTS+${tlS.toFixed(4)}/TB[v1_clip_${i}]`
+        );
+        filterClauses.push(
+          `[v1_acc_${i}][v1_clip_${i}]overlay=0:0:enable='between(t,${tlS.toFixed(4)},${tlE.toFixed(4)})':eof_action=pass[v1_acc_${i + 1}]`
+        );
+      });
+      filterClauses.push(`[v1_acc_${activeV1Clips.length}]null[v1_sharp_src]`);
     }
   }
 
-  // Single-pass complex filtergraph
-  const filterComplex = [
-    // 1. Video 01: trim -> speed -> crop -> 4K Lanczos scale -> fps -> eq color grade -> clone-last-frame pad -> split into sharp & blur streams
-    `[0:v]trim=start=${v1Start.toFixed(4)}:end=${Math.max(v1Start + 0.05, v1End).toFixed(4)},` +
-      `setpts=(PTS-STARTPTS)/${v1Speed.toFixed(5)},` +
-      `crop=w=${crop1.w}:h=${crop1.h}:x=${crop1.x}:y=${crop1.y},` +
-      `scale=${outW}:${outH}:flags=lanczos,fps=${fps},format=yuv420p,` +
-      `${colorGradeClause}` +
-      `tpad=stop_mode=clone:stop_duration=${v1PadDur.toFixed(3)},` +
-      `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
-      `split=2[v1_sharp][v1_blur_in]`,
+  // ================= 2 & 3. BLUR+DIM & VIDEO 02 ROW 2 BAR ([bg_with_bar]) =================
+  const hasExplicitV2 = Array.isArray(config.video02.clips);
+  if (!hasExplicitV2) {
+    const v2Win = resolveVideo02LoopWindow(config.video02, config.activeBar, v2Probe.duration);
+    const activeNeededSec = Math.max(1 / fps, totalDur - activateAt);
+    const phaseEff = v2Win.initialPhaseOffset / v2Win.speed;
+    const totalNeededFromLoop = activeNeededSec + phaseEff;
+    const extraLoops =
+      totalNeededFromLoop > v2Win.effectiveLoopDuration + 1e-3
+        ? Math.ceil(totalNeededFromLoop / v2Win.effectiveLoopDuration) - 1
+        : 0;
+    const loopBufferFrames = Math.min(
+      32767,
+      Math.max(2, Math.ceil(v2Win.effectiveLoopDuration * fps) + Math.ceil(fps))
+    );
 
-    // 2. Static Gaussian blur + dim on Video 01, crossfaded smoothly over [T0 + 0.12s, T0 + 0.12s + blurRampDuration]
-    `[v1_blur_in]gblur=sigma=${blurSigma.toFixed(2)},` +
-      `drawbox=x=0:y=0:w=iw:h=ih:color=black@${dimOpacity.toFixed(4)}:t=fill,` +
-      `format=yuva420p,` +
-      `fade=t=in:st=${blurStartAt.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v1_blurred]`,
+    filterClauses.push(
+      `[v1_sharp_src]split=2[v1_sharp][v1_blur_in]`,
+      `[v1_blur_in]gblur=sigma=${blurSigma.toFixed(2)},` +
+        `drawbox=x=0:y=0:w=iw:h=ih:color=black@${dimOpacity.toFixed(4)}:t=fill,` +
+        `format=yuva420p,` +
+        `fade=t=in:st=${blurStartAt.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v1_blurred]`,
+      `[v1_sharp][v1_blurred]overlay=0:0:format=auto:shortest=1[v1_bg]`,
+      `[1:v]trim=start=${v2Win.trimStart.toFixed(4)}:end=${v2Win.trimEnd.toFixed(4)},` +
+        `setpts=(PTS-STARTPTS)/${v2Win.speed.toFixed(5)},fps=${fps},` +
+        `crop=w=${crop2.w}:h=${crop2.h}:x=${crop2.x}:y=${crop2.y},` +
+        (extraLoops > 0
+          ? `loop=loop=${extraLoops}:size=${loopBufferFrames}:start=0,setpts=N/(${fps}*TB),`
+          : '') +
+        `trim=start=${phaseEff.toFixed(4)}:duration=${activeNeededSec.toFixed(4)},setpts=PTS-STARTPTS,` +
+        `scale=${outW}:${outH}:flags=lanczos,format=yuv420p,` +
+        `pad=w=${outW + safetyPad * 2}:h=${outH + safetyPad * 2}:x=${safetyPad}:y=${safetyPad}:color=#121212,` +
+        `crop=w=${barRect.width}:h=${barRect.height}:x=${barCropX}:y=${barCropY},` +
+        `${colorGradeClause}` +
+        (activateAt > 0.001
+          ? `tpad=start_mode=clone:start_duration=${activateAt.toFixed(4)},`
+          : '') +
+        `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
+        `format=yuva420p,` +
+        `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegV2FadeDur.toFixed(4)}:alpha=1[v2_bar]`,
+      `[v1_bg][v2_bar]overlay=x=0:y=${barRect.y}:format=auto:shortest=1[bg_with_bar]`
+    );
+  } else {
+    const allV2Clips = getResolvedVideo02Clips(effectiveConfig);
+    const activeV2Clips = allV2Clips.filter(
+      (c) => c.timelineStart < totalDur - 0.01 && c.timelineEnd > 0.01
+    );
 
-    `[v1_sharp][v1_blurred]overlay=0:0:format=auto:shortest=1[v1_bg]`,
+    if (activeV2Clips.length === 0) {
+      filterClauses.push(`[v1_sharp_src]null[bg_with_bar]`);
+    } else {
+      filterClauses.push(
+        `[v1_sharp_src]split=2[v1_bg_0][v1_blur_master_in]`,
+        `[v1_blur_master_in]gblur=sigma=${blurSigma.toFixed(2)},` +
+          `drawbox=x=0:y=0:w=iw:h=ih:color=black@${dimOpacity.toFixed(4)}:t=fill,` +
+          `format=yuva420p[v1_blur_master]`
+      );
 
-    // 3. Video 02 Row 2/5 active bar with smooth 0.25s dissolve over [T0, T0 + 0.25s]
-    `[1:v]trim=start=${v2Win.trimStart.toFixed(4)}:end=${v2Win.trimEnd.toFixed(4)},` +
-      `setpts=(PTS-STARTPTS)/${v2Win.speed.toFixed(5)},fps=${fps},` +
-      `crop=w=${crop2.w}:h=${crop2.h}:x=${crop2.x}:y=${crop2.y},` +
-      (extraLoops > 0
-        ? `loop=loop=${extraLoops}:size=${loopBufferFrames}:start=0,setpts=N/(${fps}*TB),`
-        : '') +
-      `trim=start=${phaseEff.toFixed(4)}:duration=${activeNeededSec.toFixed(4)},setpts=PTS-STARTPTS,` +
-      `scale=${outW}:${outH}:flags=lanczos,format=yuv420p,` +
-      `pad=w=${outW + safetyPad * 2}:h=${outH + safetyPad * 2}:x=${safetyPad}:y=${safetyPad}:color=#121212,` +
-      `crop=w=${barRect.width}:h=${barRect.height}:x=${barCropX}:y=${barCropY},` +
-      `${colorGradeClause}` +
-      (activateAt > 0.001
-        ? `tpad=start_mode=clone:start_duration=${activateAt.toFixed(4)},`
-        : '') +
-      `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
-      `format=yuva420p,` +
-      `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegV2FadeDur.toFixed(4)}:alpha=1[v2_bar]`,
+      if (activeV2Clips.length > 1) {
+        filterClauses.push(
+          `[v1_blur_master]split=${activeV2Clips.length}${activeV2Clips.map((_, j) => `[v1_blur_in_${j}]`).join('')}`,
+          `[1:v]split=${activeV2Clips.length}${activeV2Clips.map((_, j) => `[v2_in_${j}]`).join('')}`
+        );
+      }
 
-    `[v1_bg][v2_bar]overlay=x=0:y=${barRect.y}:format=auto:shortest=1[bg_with_bar]`,
+      // Blur+Dim overlay per V2 clip
+      activeV2Clips.forEach((clip, j) => {
+        const blurInPad = activeV2Clips.length > 1 ? `[v1_blur_in_${j}]` : `[v1_blur_master]`;
+        const tlS = clamp(clip.timelineStart, 0, Math.max(0, totalDur - 0.02));
+        const tlE = clamp(clip.timelineEnd, tlS + 0.02, totalDur);
+        const adjacentPrev = hasAdjacentPreviousClip(allV2Clips, clip);
 
-    // 4. Transparent 4K RGBA stream from @napi-rs/canvas via pipe:0 + final fade-out
+        if (adjacentPrev) {
+          filterClauses.push(`${blurInPad}null[v1_blur_c${j}]`);
+        } else {
+          const cBlurStart = clamp(tlS + BLUR_RAMP_DELAY_OFFSET, 0, totalDur);
+          filterClauses.push(
+            `${blurInPad}fade=t=in:st=${cBlurStart.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v1_blur_c${j}]`
+          );
+        }
+        filterClauses.push(
+          `[v1_bg_${j}][v1_blur_c${j}]overlay=0:0:enable='between(t,${tlS.toFixed(4)},${tlE.toFixed(4)})':format=auto:eof_action=pass[v1_bg_${j + 1}]`
+        );
+      });
+
+      filterClauses.push(`[v1_bg_${activeV2Clips.length}]null[v2_acc_0]`);
+
+      // Row 2 Music Bar overlay per V2 clip
+      activeV2Clips.forEach((clip, j) => {
+        const v2SrcPad = activeV2Clips.length > 1 ? `[v2_in_${j}]` : `[1:v]`;
+        const tlS = clamp(clip.timelineStart, 0, Math.max(0, totalDur - 0.02));
+        const tlE = clamp(clip.timelineEnd, tlS + 0.02, totalDur);
+        const clipDur = Math.max(1 / fps, tlE - tlS);
+        const adjacentPrev = hasAdjacentPreviousClip(allV2Clips, clip);
+
+        const cSpd = clamp(clip.speed ?? config.video02.speed ?? 1, 0.25, 4.0);
+        const srcS = clamp(clip.sourceStart, 0, Math.max(0, v2Probe.duration - 0.05));
+        const srcE = clamp(clip.sourceEnd, srcS + 0.05, v2Probe.duration);
+        const effSrcLoopDur = Math.max(0.05, (srcE - srcS) / cSpd);
+        const cExtraLoops =
+          clipDur > effSrcLoopDur + 1e-3 ? Math.ceil(clipDur / effSrcLoopDur) - 1 : 0;
+        const cLoopBuf = Math.min(
+          32767,
+          Math.max(2, Math.ceil(effSrcLoopDur * fps) + Math.ceil(fps))
+        );
+
+        filterClauses.push(
+          `${v2SrcPad}trim=start=${srcS.toFixed(4)}:end=${srcE.toFixed(4)},` +
+            `setpts=(PTS-STARTPTS)/${cSpd.toFixed(5)},fps=${fps},` +
+            `crop=w=${crop2.w}:h=${crop2.h}:x=${crop2.x}:y=${crop2.y},` +
+            (cExtraLoops > 0
+              ? `loop=loop=${cExtraLoops}:size=${cLoopBuf}:start=0,setpts=N/(${fps}*TB),`
+              : '') +
+            `trim=duration=${clipDur.toFixed(4)},setpts=PTS-STARTPTS,` +
+            `scale=${outW}:${outH}:flags=lanczos,format=yuv420p,` +
+            `pad=w=${outW + safetyPad * 2}:h=${outH + safetyPad * 2}:x=${safetyPad}:y=${safetyPad}:color=#121212,` +
+            `crop=w=${barRect.width}:h=${barRect.height}:x=${barCropX}:y=${barCropY},` +
+            `${colorGradeClause}` +
+            `format=yuva420p,` +
+            (adjacentPrev ? '' : `fade=t=in:st=0:d=${ffmpegV2FadeDur.toFixed(4)}:alpha=1,`) +
+            `setpts=PTS-STARTPTS+${tlS.toFixed(4)}/TB[v2_bar_c${j}]`
+        );
+        filterClauses.push(
+          `[v2_acc_${j}][v2_bar_c${j}]overlay=x=0:y=${barRect.y}:enable='between(t,${tlS.toFixed(4)},${tlE.toFixed(4)})':format=auto:eof_action=pass[v2_acc_${j + 1}]`
+        );
+      });
+
+      filterClauses.push(`[v2_acc_${activeV2Clips.length}]null[bg_with_bar]`);
+    }
+  }
+
+  // ================= 4. TRANSPARENT 4K SKIA OVERLAY STREAM ([v_out]) =================
+  filterClauses.push(
     `[3:v]format=rgba[ovr]`,
-    `[bg_with_bar][ovr]overlay=0:0:format=auto:shortest=1${finalBlackFadeClause},format=yuv420p[v_out]`,
+    `[bg_with_bar][ovr]overlay=0:0:format=auto:shortest=1${finalBlackFadeClause},format=yuv420p[v_out]`
+  );
 
-    // 5. BGM audio chain
-    `[2:a]${audioFilters.join(',')}[a_out]`,
-  ].join(';');
+  // ================= 5. BGM AUDIO CHAIN ([a_out]) =================
+  const hasExplicitBgm = Array.isArray(config.bgm.clips);
+  if (!hasExplicitBgm) {
+    const bgmActiveDur = Math.min(totalDur, bgmEffDur);
+    const bgmVolume = clamp(config.bgm.volume ?? 1, 0, 3);
+    const audioFilters: string[] = [
+      `atrim=start=${bgmTrimStart.toFixed(4)}:end=${clampedBgmEnd.toFixed(4)}`,
+      'asetpts=PTS-STARTPTS',
+      buildAtempoChain(bgmSpeed),
+      `volume=${bgmVolume.toFixed(4)}`,
+    ];
+    if ((config.bgm.fadeIn || 0) > 0.01) {
+      const fi = Math.min(bgmActiveDur, config.bgm.fadeIn);
+      audioFilters.push(`afade=t=in:st=0:d=${fi.toFixed(4)}`);
+    }
+    if ((config.bgm.fadeOut || 0) > 0.01) {
+      const fo = Math.min(bgmActiveDur, config.bgm.fadeOut);
+      const foStart = Math.max(0, bgmActiveDur - fo);
+      audioFilters.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${fo.toFixed(4)}`);
+    }
+    if (totalDur > bgmEffDur + 0.02) {
+      audioFilters.push(`apad=whole_dur=${totalDur.toFixed(4)}`);
+    }
+    audioFilters.push(`atrim=0:${totalDur.toFixed(4)}`, 'asetpts=PTS-STARTPTS');
+    if (endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
+      const endAudioDur = Math.min(totalDur, clamp(endFade.duration, 0.5, 5.0));
+      const endAudioStart = Math.max(0, totalDur - endAudioDur);
+      if (endAudioDur > 0.02) {
+        audioFilters.push(
+          `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=tri`
+        );
+      }
+    }
+    filterClauses.push(`[2:a]${audioFilters.join(',')}[a_out]`);
+  } else {
+    const activeBgmClips = getResolvedBgmClips(effectiveConfig).filter(
+      (c) => c.timelineStart < totalDur - 0.01 && c.timelineEnd > 0.01
+    );
+
+    if (activeBgmClips.length === 0) {
+      filterClauses.push(
+        `anullsrc=r=44100:cl=stereo,atrim=0:${totalDur.toFixed(4)},asetpts=PTS-STARTPTS[a_out]`
+      );
+    } else {
+      if (activeBgmClips.length > 1) {
+        filterClauses.push(
+          `[2:a]asplit=${activeBgmClips.length}${activeBgmClips.map((_, k) => `[bgm_in_${k}]`).join('')}`
+        );
+      }
+
+      activeBgmClips.forEach((clip, k) => {
+        const srcPad = activeBgmClips.length > 1 ? `[bgm_in_${k}]` : `[2:a]`;
+        const tlS = clamp(clip.timelineStart, 0, Math.max(0, totalDur - 0.02));
+        const tlE = clamp(clip.timelineEnd, tlS + 0.02, totalDur);
+        const clipDur = Math.max(0.05, tlE - tlS);
+        const cSpd = clamp(clip.speed ?? bgmSpeed, 0.25, 4.0);
+        const cVol = clamp(clip.volume ?? config.bgm.volume ?? 1, 0, 3);
+        const srcS = clamp(clip.sourceStart, 0, Math.max(0, bgmProbeDur - 0.05));
+        const srcE = clamp(clip.sourceEnd, srcS + 0.05, bgmProbeDur);
+        const delayMs = Math.max(0, Math.round(tlS * 1000));
+
+        const parts: string[] = [
+          `atrim=start=${srcS.toFixed(4)}:end=${srcE.toFixed(4)}`,
+          'asetpts=PTS-STARTPTS',
+          buildAtempoChain(cSpd),
+          `atrim=0:${clipDur.toFixed(4)}`,
+          'asetpts=PTS-STARTPTS',
+          `volume=${cVol.toFixed(4)}`,
+        ];
+        if (k === 0 && (config.bgm.fadeIn || 0) > 0.01) {
+          const fi = Math.min(clipDur, config.bgm.fadeIn);
+          parts.push(`afade=t=in:st=0:d=${fi.toFixed(4)}`);
+        }
+        if (k === activeBgmClips.length - 1 && (config.bgm.fadeOut || 0) > 0.01) {
+          const fo = Math.min(clipDur, config.bgm.fadeOut);
+          const foStart = Math.max(0, clipDur - fo);
+          parts.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${fo.toFixed(4)}`);
+        }
+        if (delayMs > 0) {
+          parts.push(`adelay=${delayMs}|${delayMs}`);
+        }
+        filterClauses.push(`${srcPad}${parts.join(',')}[bgm_c${k}]`);
+      });
+
+      if (activeBgmClips.length > 1) {
+        filterClauses.push(
+          `${activeBgmClips.map((_, k) => `[bgm_c${k}]`).join('')}amix=inputs=${activeBgmClips.length}:duration=longest:normalize=0[bgm_mixed]`
+        );
+      } else {
+        filterClauses.push(`[bgm_c0]anull[bgm_mixed]`);
+      }
+
+      const masterTail: string[] = [
+        `apad=whole_dur=${totalDur.toFixed(4)}`,
+        `atrim=0:${totalDur.toFixed(4)}`,
+        'asetpts=PTS-STARTPTS',
+      ];
+      if (endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
+        const endAudioDur = Math.min(totalDur, clamp(endFade.duration, 0.5, 5.0));
+        const endAudioStart = Math.max(0, totalDur - endAudioDur);
+        if (endAudioDur > 0.02) {
+          masterTail.push(
+            `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=tri`
+          );
+        }
+      }
+      filterClauses.push(`[bgm_mixed]${masterTail.join(',')}[a_out]`);
+    }
+  }
+
+  const filterComplex = filterClauses.join(';');
 
   const preset = options.x264Preset ?? 'medium';
 

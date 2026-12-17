@@ -197,7 +197,7 @@ export interface VideoColorGradeConfig {
 
 export interface MusicBarShadowConfig {
   enabled: boolean;
-  /** Default 0.82, range 0..1.0 */
+  /** Default 0.85, range 0..1.0 */
   opacity: number;
   /** Default 48 (1080p-normalized px, scaled by width / 1080), range 0..120 */
   spread: number;
@@ -209,7 +209,7 @@ export interface MusicBarGlowConfig {
   color: string;
   /** Default 75 (0..100 glow intensity) */
   intensity: number;
-  /** Default 40 (1080p-normalized px, scaled by width / 1080), range 8..100 */
+  /** Default 20 (1080p-normalized px, scaled by width / 1080 — yields ±18*s sheen & ±4.5*s inner bloom), range 6..100 */
   spread: number;
 }
 
@@ -222,7 +222,7 @@ export const DEFAULT_COLOR_GRADE: VideoColorGradeConfig = {
 
 export const DEFAULT_MUSIC_BAR_SHADOW: MusicBarShadowConfig = {
   enabled: true,
-  opacity: 0.82,
+  opacity: 0.85,
   spread: 48,
 };
 
@@ -230,7 +230,7 @@ export const DEFAULT_MUSIC_BAR_GLOW: MusicBarGlowConfig = {
   enabled: true,
   color: '#FFFFFF',
   intensity: 75,
-  spread: 40,
+  spread: 20,
 };
 
 export const VIDEO02_CROSSFADE_DURATION = 0.25;
@@ -536,9 +536,31 @@ export function resolveMusicBarGlow(
       clampNum(raw?.intensity, DEFAULT_MUSIC_BAR_GLOW.intensity, 0, 100).toFixed(2)
     ),
     spread: Number(
-      clampNum(raw?.spread, DEFAULT_MUSIC_BAR_GLOW.spread, 8, 100).toFixed(2)
+      clampNum(raw?.spread, DEFAULT_MUSIC_BAR_GLOW.spread, 6, 100).toFixed(2)
     ),
   };
+}
+
+export type MediaTrackKind = 'bgm' | 'video01' | 'video02' | 'header';
+
+/**
+ * Universal CapCut-style clip descriptor supporting independent move, trim, split (Ctrl+B),
+ * copy/paste, duplicate, and delete across BGM, Video 01, Video 02, and Header tracks.
+ */
+export interface TimelineMediaClip {
+  id: string;
+  /** Start timestamp on master timeline in seconds (>= 0) */
+  timelineStart: number;
+  /** End timestamp on master timeline in seconds (> timelineStart) */
+  timelineEnd: number;
+  /** Source media trim-in timestamp in seconds (>= 0; elapsed offset for header clips) */
+  sourceStart: number;
+  /** Source media trim-out timestamp in seconds (> sourceStart) */
+  sourceEnd: number;
+  /** Optional per-clip playback speed (defaults to track speed) */
+  speed?: number;
+  /** Optional per-clip audio volume for BGM clips (defaults to bgm.volume) */
+  volume?: number;
 }
 
 export interface ProjectConfig {
@@ -562,6 +584,8 @@ export interface ProjectConfig {
     volume: number;
     fadeIn: number;
     fadeOut: number;
+    /** Optional multi-clip list; when omitted/undefined, auto-migrates from [0, effectiveDur] */
+    clips?: Array<TimelineMediaClip>;
   };
   video01: {
     fileName: string;
@@ -572,6 +596,8 @@ export interface ProjectConfig {
     trimEnd: number;
     speed: number;
     crop: CropRect;
+    /** Optional multi-clip list; when omitted/undefined, auto-migrates from [0, effectiveDur] */
+    clips?: Array<TimelineMediaClip>;
   };
   video02: {
     fileName: string;
@@ -582,6 +608,8 @@ export interface ProjectConfig {
     trimEnd: number;
     speed: number;
     crop: CropRect;
+    /** Optional multi-clip list; when omitted/undefined, auto-migrates from [activateAt, programEnd] */
+    clips?: Array<TimelineMediaClip>;
   };
   activeBar: {
     aspectRatio: number;            // (145/108)*5 = 6.7130 (Row 2 of 5)
@@ -631,6 +659,8 @@ export interface ProjectConfig {
     letterSpacing?: number;
     /** Soft white Auto-Glow intensity 0..100 (default 46) */
     glowIntensity?: number;
+    /** Optional multi-clip list; when omitted/undefined, auto-migrates from [activateAt, programEnd] */
+    clips?: Array<TimelineMediaClip>;
   };
   atmosphere: {
     outroMode: 'unblur-then-fade' | 'fade-to-black';
@@ -873,25 +903,331 @@ export function getEffectiveVideoDuration(video: ProjectConfig['video01']): numb
   return raw / spd;
 }
 
-export function getLongestTimelineObjectEnd(config: ProjectConfig): number {
-  const bgmEnd = getEffectiveBgmDuration(config.bgm);
-  const v1End = getEffectiveVideoDuration(config.video01);
+export function sanitizeMediaClips(
+  clips: Array<TimelineMediaClip>,
+  maxSourceDur?: number
+): Array<TimelineMediaClip> {
+  const hasMaxSrc =
+    typeof maxSourceDur === 'number' && Number.isFinite(maxSourceDur) && maxSourceDur > 0.1;
+  const maxSrc = hasMaxSrc ? maxSourceDur! : Number.POSITIVE_INFINITY;
+
+  return clips
+    .filter((c) => c && typeof c.id === 'string' && c.id.length > 0)
+    .map((c) => {
+      const tlStart = Math.max(0, Number.isFinite(c.timelineStart) ? c.timelineStart : 0);
+      const tlEnd = Math.max(
+        tlStart + 0.05,
+        Number.isFinite(c.timelineEnd) ? c.timelineEnd : tlStart + 0.5
+      );
+      const rawSrcStart = Math.max(0, Number.isFinite(c.sourceStart) ? c.sourceStart : 0);
+      const srcStart = hasMaxSrc
+        ? Math.min(rawSrcStart, Math.max(0, maxSrc - 0.05))
+        : rawSrcStart;
+      const rawSrcEnd = Number.isFinite(c.sourceEnd) ? c.sourceEnd : srcStart + (tlEnd - tlStart);
+      const srcEnd = Math.max(
+        srcStart + 0.05,
+        hasMaxSrc ? Math.min(rawSrcEnd, maxSrc) : rawSrcEnd
+      );
+      const next: TimelineMediaClip = {
+        id: c.id,
+        timelineStart: Number(tlStart.toFixed(3)),
+        timelineEnd: Number(tlEnd.toFixed(3)),
+        sourceStart: Number(srcStart.toFixed(3)),
+        sourceEnd: Number(srcEnd.toFixed(3)),
+      };
+      if (typeof c.speed === 'number' && Number.isFinite(c.speed)) {
+        next.speed = Number(Math.max(0.25, Math.min(4, c.speed)).toFixed(3));
+      }
+      if (typeof c.volume === 'number' && Number.isFinite(c.volume)) {
+        next.volume = Number(Math.max(0, Math.min(3, c.volume)).toFixed(3));
+      }
+      return next;
+    })
+    .sort((a, b) => a.timelineStart - b.timelineStart || a.timelineEnd - b.timelineEnd);
+}
+
+export function getResolvedBgmClips(config: ProjectConfig): Array<TimelineMediaClip> {
+  if (Array.isArray(config.bgm.clips)) {
+    return sanitizeMediaClips(config.bgm.clips, config.bgm.duration);
+  }
+  const effDur = getEffectiveBgmDuration(config.bgm);
+  return [
+    {
+      id: 'bgm-clip-1',
+      timelineStart: 0,
+      timelineEnd: Number(effDur.toFixed(3)),
+      sourceStart: Number(Math.max(0, config.bgm.trimStart || 0).toFixed(3)),
+      sourceEnd: Number(
+        Math.max((config.bgm.trimStart || 0) + 0.1, config.bgm.trimEnd || config.bgm.duration || effDur).toFixed(3)
+      ),
+      speed: config.bgm.speed,
+      volume: config.bgm.volume,
+    },
+  ];
+}
+
+export function getResolvedVideo01Clips(config: ProjectConfig): Array<TimelineMediaClip> {
+  if (Array.isArray(config.video01.clips)) {
+    return sanitizeMediaClips(config.video01.clips, config.video01.duration);
+  }
+  const effDur = getEffectiveVideoDuration(config.video01);
+  return [
+    {
+      id: 'v1-clip-1',
+      timelineStart: 0,
+      timelineEnd: Number(effDur.toFixed(3)),
+      sourceStart: Number(Math.max(0, config.video01.trimStart || 0).toFixed(3)),
+      sourceEnd: Number(
+        Math.max(
+          (config.video01.trimStart || 0) + 0.05,
+          config.video01.trimEnd || config.video01.duration || effDur
+        ).toFixed(3)
+      ),
+      speed: config.video01.speed,
+    },
+  ];
+}
+
+function getBaseMediaProgramEnd(config: ProjectConfig): number {
+  const bgmClips = getResolvedBgmClips(config);
+  const v1Clips = getResolvedVideo01Clips(config);
+  const bgmMax = bgmClips.reduce((m, c) => Math.max(m, c.timelineEnd), 0);
+  const v1Max = v1Clips.reduce((m, c) => Math.max(m, c.timelineEnd), 0);
   const maxLyricEnd = (config.lyrics || []).reduce(
     (maxVal, seg) => Math.max(maxVal, Number.isFinite(seg.endTime) ? seg.endTime : 0),
     0
   );
-  const barMinEnd = (config.activeBar.activateAt || 0) + 1;
-  return Math.max(bgmEnd, v1End, maxLyricEnd, barMinEnd);
+  return Math.max(bgmMax, v1Max, maxLyricEnd, 1);
+}
+
+export function getResolvedVideo02Clips(config: ProjectConfig): Array<TimelineMediaClip> {
+  if (Array.isArray(config.video02.clips)) {
+    return sanitizeMediaClips(config.video02.clips, config.video02.duration);
+  }
+  const t0 = Math.max(0, config.activeBar.activateAt || 0);
+  const baseEnd = getBaseMediaProgramEnd(config);
+  const tlEnd = Math.max(t0 + 0.5, baseEnd);
+  return [
+    {
+      id: 'v2-clip-1',
+      timelineStart: Number(t0.toFixed(3)),
+      timelineEnd: Number(tlEnd.toFixed(3)),
+      sourceStart: Number(Math.max(0, config.video02.trimStart || 0).toFixed(3)),
+      sourceEnd: Number(
+        Math.max(
+          (config.video02.trimStart || 0) + 0.05,
+          config.video02.trimEnd || config.video02.duration || 10
+        ).toFixed(3)
+      ),
+      speed: config.video02.speed,
+    },
+  ];
+}
+
+export function getResolvedHeaderClips(config: ProjectConfig): Array<TimelineMediaClip> {
+  if (Array.isArray(config.header.clips)) {
+    return sanitizeMediaClips(config.header.clips);
+  }
+  const t0 = Math.max(0, config.activeBar.activateAt || 0);
+  const baseEnd = getBaseMediaProgramEnd(config);
+  const tlEnd = Math.max(t0 + 1, baseEnd);
+  return [
+    {
+      id: 'header-clip-1',
+      timelineStart: Number(t0.toFixed(3)),
+      timelineEnd: Number(tlEnd.toFixed(3)),
+      sourceStart: 0,
+      sourceEnd: Number(Math.max(0.5, tlEnd - t0).toFixed(3)),
+    },
+  ];
+}
+
+export function getResolvedTrackClips(
+  config: ProjectConfig,
+  track: MediaTrackKind
+): Array<TimelineMediaClip> {
+  switch (track) {
+    case 'bgm':
+      return getResolvedBgmClips(config);
+    case 'video01':
+      return getResolvedVideo01Clips(config);
+    case 'video02':
+      return getResolvedVideo02Clips(config);
+    case 'header':
+      return getResolvedHeaderClips(config);
+  }
+}
+
+export function getTrackClipById(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  clipId?: string
+): TimelineMediaClip | null {
+  const clips = getResolvedTrackClips(config, track);
+  if (clips.length === 0) return null;
+  if (clipId) {
+    const found = clips.find((c) => c.id === clipId);
+    if (found) return found;
+  }
+  return clips[0];
+}
+
+export function findActiveClipAtTime(
+  clips: Array<TimelineMediaClip>,
+  timeSec: number
+): TimelineMediaClip | null {
+  if (!clips || clips.length === 0) return null;
+  for (let i = 0; i < clips.length; i++) {
+    const c = clips[i];
+    const isLast = i === clips.length - 1;
+    if (
+      timeSec >= c.timelineStart - 1e-4 &&
+      (timeSec < c.timelineEnd - 1e-4 || (isLast && timeSec <= c.timelineEnd + 1e-4))
+    ) {
+      return c;
+    }
+  }
+  return null;
+}
+
+export function hasAdjacentPreviousClip(
+  clips: Array<TimelineMediaClip>,
+  clip: TimelineMediaClip,
+  epsilon = 0.04
+): boolean {
+  return clips.some(
+    (other) =>
+      other.id !== clip.id &&
+      Math.abs(other.timelineEnd - clip.timelineStart) <= epsilon
+  );
+}
+
+export function computeClipSourceTime(
+  clip: TimelineMediaClip,
+  timeSec: number,
+  fallbackSpeed = 1,
+  loopWithinSource = false,
+  initialPhaseOffset = 0
+): number {
+  const spd = Math.max(0.25, Math.min(4, clip.speed ?? fallbackSpeed ?? 1));
+  const srcStart = Math.max(0, clip.sourceStart || 0);
+  const srcEnd = Math.max(srcStart + 0.05, clip.sourceEnd || srcStart + 0.05);
+  const span = Math.max(0.05, srcEnd - srcStart);
+  const elapsed = Math.max(0, timeSec - clip.timelineStart);
+  if (loopWithinSource) {
+    const offset = (Math.max(0, initialPhaseOffset) + elapsed * spd) % span;
+    return Math.max(srcStart, Math.min(srcStart + offset, Math.max(srcStart, srcEnd - 0.01)));
+  }
+  const raw = srcStart + elapsed * spd;
+  return Math.max(srcStart, Math.min(raw, Math.max(srcStart, srcEnd - 0.01)));
+}
+
+/**
+ * Writes an explicit clip array to the target track while keeping legacy top-level
+ * trimStart/trimEnd fields in sync with the primary clip for seamless backward compatibility.
+ */
+export function syncLegacyTrackFieldsFromClips(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  rawClips: Array<TimelineMediaClip>
+): ProjectConfig {
+  if (track === 'bgm') {
+    const clips = sanitizeMediaClips(rawClips, config.bgm.duration);
+    const primary = clips[0];
+    return {
+      ...config,
+      bgm: {
+        ...config.bgm,
+        ...(primary
+          ? {
+              trimStart: primary.sourceStart,
+              trimEnd: primary.sourceEnd,
+            }
+          : {}),
+        clips,
+      },
+    };
+  }
+  if (track === 'video01') {
+    const clips = sanitizeMediaClips(rawClips, config.video01.duration);
+    const primary = clips[0];
+    return {
+      ...config,
+      video01: {
+        ...config.video01,
+        ...(primary
+          ? {
+              trimStart: primary.sourceStart,
+              trimEnd: primary.sourceEnd,
+            }
+          : {}),
+        clips,
+      },
+    };
+  }
+  if (track === 'video02') {
+    const clips = sanitizeMediaClips(rawClips, config.video02.duration);
+    const primary = clips[0];
+    return {
+      ...config,
+      video02: {
+        ...config.video02,
+        ...(primary
+          ? {
+              trimStart: primary.sourceStart,
+              trimEnd: primary.sourceEnd,
+            }
+          : {}),
+        clips,
+      },
+    };
+  }
+  const clips = sanitizeMediaClips(rawClips);
+  return {
+    ...config,
+    header: {
+      ...config.header,
+      clips,
+    },
+  };
+}
+
+export function getLongestTimelineObjectEnd(config: ProjectConfig): number {
+  const bgmMax = getResolvedBgmClips(config).reduce((m, c) => Math.max(m, c.timelineEnd), 0);
+  const v1Max = getResolvedVideo01Clips(config).reduce((m, c) => Math.max(m, c.timelineEnd), 0);
+  const v2Max = Array.isArray(config.video02.clips)
+    ? sanitizeMediaClips(config.video02.clips, config.video02.duration).reduce(
+        (m, c) => Math.max(m, c.timelineEnd),
+        0
+      )
+    : (config.activeBar.activateAt || 0) + 1;
+  const headerMax = Array.isArray(config.header.clips)
+    ? sanitizeMediaClips(config.header.clips).reduce((m, c) => Math.max(m, c.timelineEnd), 0)
+    : 0;
+  const maxLyricEnd = (config.lyrics || []).reduce(
+    (maxVal, seg) => Math.max(maxVal, Number.isFinite(seg.endTime) ? seg.endTime : 0),
+    0
+  );
+  return Math.max(bgmMax, v1Max, v2Max, headerMax, maxLyricEnd, 1);
 }
 
 export function getProgramDuration(config: ProjectConfig): number {
-  const bgmEnd = getEffectiveBgmDuration(config.bgm);
-  const v1End = getEffectiveVideoDuration(config.video01);
+  const bgmMax = getResolvedBgmClips(config).reduce((m, c) => Math.max(m, c.timelineEnd), 0);
+  const v1Max = getResolvedVideo01Clips(config).reduce((m, c) => Math.max(m, c.timelineEnd), 0);
+  const v2Max = Array.isArray(config.video02.clips)
+    ? sanitizeMediaClips(config.video02.clips, config.video02.duration).reduce(
+        (m, c) => Math.max(m, c.timelineEnd),
+        0
+      )
+    : 0;
+  const headerMax = Array.isArray(config.header.clips)
+    ? sanitizeMediaClips(config.header.clips).reduce((m, c) => Math.max(m, c.timelineEnd), 0)
+    : 0;
   const maxLyricEnd = (config.lyrics || []).reduce(
     (maxVal, seg) => Math.max(maxVal, Number.isFinite(seg.endTime) ? seg.endTime : 0),
     0
   );
-  return Math.max(bgmEnd, v1End, maxLyricEnd, 1);
+  return Math.max(bgmMax, v1Max, v2Max, headerMax, maxLyricEnd, 1);
 }
 
 export function computeTimelineLimit(
@@ -1493,19 +1829,38 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   const blurRampDuration = resolveBlurRampDuration(raw.activeBar, raw.blurRampDuration);
   const resolvedHeader = resolveHeaderConfig(raw.header);
 
+  const bgmClips = Array.isArray(raw.bgm?.clips)
+    ? sanitizeMediaClips(raw.bgm.clips, raw.bgm.duration)
+    : undefined;
+  const v1Clips = Array.isArray(raw.video01?.clips)
+    ? sanitizeMediaClips(raw.video01.clips, raw.video01.duration)
+    : undefined;
+  const v2Clips = Array.isArray(raw.video02?.clips)
+    ? sanitizeMediaClips(raw.video02.clips, raw.video02.duration)
+    : undefined;
+  const headerClips = Array.isArray(raw.header?.clips)
+    ? sanitizeMediaClips(raw.header.clips)
+    : undefined;
+
   return {
     ...raw,
     lyricLaneCount,
     customFonts: Array.isArray(raw.customFonts) ? raw.customFonts : [],
     blurRampDuration,
     render: normalizedRender,
+    bgm: {
+      ...raw.bgm,
+      ...(bgmClips !== undefined ? { clips: bgmClips } : {}),
+    },
     video01: {
       ...raw.video01,
       crop: v1Crop,
+      ...(v1Clips !== undefined ? { clips: v1Clips } : {}),
     },
     video02: {
       ...raw.video02,
       crop: v2Crop,
+      ...(v2Clips !== undefined ? { clips: v2Clips } : {}),
     },
     activeBar: {
       ...raw.activeBar,
@@ -1514,7 +1869,10 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
       blurTransitionDuration: blurRampDuration,
       blurRampDuration,
     },
-    header: resolvedHeader,
+    header: {
+      ...resolvedHeader,
+      ...(headerClips !== undefined ? { clips: headerClips } : {}),
+    },
     atmosphere: {
       outroMode:
         raw.atmosphere?.outroMode === 'unblur-then-fade' ? 'unblur-then-fade' : 'fade-to-black',

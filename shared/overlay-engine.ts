@@ -15,7 +15,11 @@ import {
   VIDEO02_CROSSFADE_DURATION,
   createDefaultLyricStyle,
   ensureLineSpans,
+  findActiveClipAtTime,
   getProgramDuration,
+  getResolvedHeaderClips,
+  getResolvedVideo02Clips,
+  hasAdjacentPreviousClip,
   resolveBlurRampDuration,
   resolveEndFadeOut,
   resolveHeaderConfig,
@@ -121,20 +125,42 @@ export function computeTimelineEnvelope(
   const blurRampStart = activateAt + BLUR_RAMP_DELAY_OFFSET;
   const blurRamp = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
 
-  // 1. Video 02 smooth 0.25s crossfade over [T0, T0 + 0.25s]
-  const v2EntryFactor =
-    timeSec < activateAt
-      ? 0
-      : clamp((timeSec - activateAt) / VIDEO02_CROSSFADE_DURATION, 0, 1);
-
-  // 2. Smooth linear 0.30s Background Blur + Dim + Row 2 Shadow/Glow ramp over [T0 + 0.12s, T0 + 0.12s + blurRamp]
-  //    Matches FFmpeg `fade=t=in:st=blurStartAt:d=blurRamp:alpha=1` 1:1 with zero frame lag!
+  let v2EntryFactor = 0;
   let blurEntryFactor = 0;
-  if (timeSec >= blurRampStart) {
-    if (blurRamp <= 0.005) {
-      blurEntryFactor = 1;
-    } else {
-      blurEntryFactor = clamp((timeSec - blurRampStart) / blurRamp, 0, 1);
+
+  if (Array.isArray(config.video02.clips)) {
+    const v2Clips = getResolvedVideo02Clips(config);
+    const activeV2 = findActiveClipAtTime(v2Clips, timeSec);
+    if (activeV2) {
+      const adjacentPrev = hasAdjacentPreviousClip(v2Clips, activeV2);
+      if (adjacentPrev) {
+        v2EntryFactor = 1;
+        blurEntryFactor = 1;
+      } else {
+        const clipLocal = Math.max(0, timeSec - activeV2.timelineStart);
+        v2EntryFactor = clamp(clipLocal / VIDEO02_CROSSFADE_DURATION, 0, 1);
+        const clipBlurStart = activeV2.timelineStart + BLUR_RAMP_DELAY_OFFSET;
+        if (timeSec >= clipBlurStart) {
+          blurEntryFactor =
+            blurRamp <= 0.005 ? 1 : clamp((timeSec - clipBlurStart) / blurRamp, 0, 1);
+        }
+      }
+    }
+  } else {
+    // 1. Video 02 smooth 0.25s crossfade over [T0, T0 + 0.25s]
+    v2EntryFactor =
+      timeSec < activateAt
+        ? 0
+        : clamp((timeSec - activateAt) / VIDEO02_CROSSFADE_DURATION, 0, 1);
+
+    // 2. Smooth linear 0.30s Background Blur + Dim + Row 2 Shadow/Glow ramp over [T0 + 0.12s, T0 + 0.12s + blurRamp]
+    //    Matches FFmpeg `fade=t=in:st=blurStartAt:d=blurRamp:alpha=1` 1:1 with zero frame lag!
+    if (timeSec >= blurRampStart) {
+      if (blurRamp <= 0.005) {
+        blurEntryFactor = 1;
+      } else {
+        blurEntryFactor = clamp((timeSec - blurRampStart) / blurRamp, 0, 1);
+      }
     }
   }
 
@@ -430,8 +456,8 @@ export function drawMusicBarOuterShadow(
 
 /**
  * Draws 2 procedural pure-white horizontal glowing light bars strictly at Row 2 top (20%)
- * and Row 2 bottom (40%) using 3 concentric layers + standard `source-over` compositing
- * so Browser Canvas Preview and transparent-RGBA 4K Skia -> FFmpeg `overlay=0:0` are 100% identical.
+ * and Row 2 bottom (40%) with sharp exponential falloff (no muddy cloudy gray fog) on top
+ * of the deep black outer shadow using standard `source-over` compositing for 100% Web ↔ 4K Skia parity.
  */
 export function drawMusicBarBacklitGlow(
   ctx: OverlayCanvasContext,
@@ -448,17 +474,18 @@ export function drawMusicBarBacklitGlow(
   if (k <= 0.002) return;
 
   const s = scale1080;
-  const spreadPx = clamp(glow.spread, 8, 100) * s;
-  if (spreadPx <= 0.5) return;
+  const spreadScale = clamp(glow.spread, 6, 100) / 20;
+  if (spreadScale <= 0.05) return;
 
   const barRect = computeActiveBarRect(width, height, config.activeBar);
   const barTop = barRect.y;
   const barBottom = barRect.y + barRect.height;
   const rgb = hexToRgb(glow.color || '#FFFFFF');
+  const pureWhite: RgbColor = { r: 255, g: 255, b: 255 };
 
-  const outerHalf = spreadPx;
-  const innerHalf = Math.max(1, spreadPx * 0.24);
-  const coreH = Math.max(1, 2.5 * s);
+  const outerHalf = 18 * s * spreadScale;
+  const innerHalf = Math.max(1, 4.5 * s * spreadScale);
+  const coreH = Math.max(1, 1.8 * s);
 
   ctx.save();
   ctx.globalAlpha = 1;
@@ -471,20 +498,20 @@ export function drawMusicBarBacklitGlow(
   ctx.shadowOffsetY = 0;
 
   for (const yCenter of [barTop, barBottom]) {
-    // Layer 1: Wide Soft Atmospheric Glow (yCenter - spread*s -> yCenter + spread*s)
+    // Layer 1: Tight Soft Outer Sheen (yCenter - 18*s -> yCenter + 18*s at default spread=20)
     const outerTop = yCenter - outerHalf;
     const outerGrad = ctx.createLinearGradient(0, outerTop, 0, yCenter + outerHalf);
     outerGrad.addColorStop(0.0, rgbString(rgb, 0));
-    outerGrad.addColorStop(0.2, rgbString(rgb, 0.05 * k));
-    outerGrad.addColorStop(0.38, rgbString(rgb, 0.16 * k));
-    outerGrad.addColorStop(0.5, rgbString(rgb, 0.34 * k));
-    outerGrad.addColorStop(0.62, rgbString(rgb, 0.16 * k));
-    outerGrad.addColorStop(0.8, rgbString(rgb, 0.05 * k));
+    outerGrad.addColorStop(0.25, rgbString(rgb, 0.04 * k));
+    outerGrad.addColorStop(0.42, rgbString(rgb, 0.16 * k));
+    outerGrad.addColorStop(0.5, rgbString(rgb, 0.28 * k));
+    outerGrad.addColorStop(0.58, rgbString(rgb, 0.16 * k));
+    outerGrad.addColorStop(0.75, rgbString(rgb, 0.04 * k));
     outerGrad.addColorStop(1.0, rgbString(rgb, 0));
     ctx.fillStyle = outerGrad;
     ctx.fillRect(0, outerTop, width, outerHalf * 2);
 
-    // Layer 2: Tight Bright Inner Corona (yCenter - spread*0.24*s -> yCenter + spread*0.24*s)
+    // Layer 2: Crisp Concentrated Inner Bloom (yCenter - 4.5*s -> yCenter + 4.5*s at default spread=20)
     const innerTop = yCenter - innerHalf;
     const innerGrad = ctx.createLinearGradient(0, innerTop, 0, yCenter + innerHalf);
     innerGrad.addColorStop(0.0, rgbString(rgb, 0));
@@ -495,8 +522,8 @@ export function drawMusicBarBacklitGlow(
     ctx.fillStyle = innerGrad;
     ctx.fillRect(0, innerTop, width, innerHalf * 2);
 
-    // Layer 3: Crisp Pure-White Core Line (height 2.5*s px, alpha 0.96*k)
-    ctx.fillStyle = rgbString(rgb, 0.96 * k);
+    // Layer 3: Razor-Sharp Pure-White Core Hairline (height 1.8*s px, pure #FFFFFF @ 0.98*k)
+    ctx.fillStyle = rgbString(pureWhite, 0.98 * k);
     ctx.fillRect(0, yCenter - coreH / 2, width, coreH);
   }
 
@@ -745,8 +772,14 @@ function drawHeaderAndStar(
   const headerCfg = resolveHeaderConfig(config.header);
   if (!headerCfg.enabled || overlayOutroFactor <= 0.002) return;
 
-  const t0 = Math.max(0, config.activeBar.activateAt);
-  if (timeSec < t0 + 0.17) return;
+  const headerClips = getResolvedHeaderClips(config);
+  const activeHeaderClip = findActiveClipAtTime(headerClips, timeSec);
+  if (!activeHeaderClip) return;
+
+  const clipElapsed =
+    Math.max(0, activeHeaderClip.sourceStart || 0) +
+    Math.max(0, timeSec - activeHeaderClip.timelineStart);
+  if (clipElapsed < 0.17) return;
 
   const rawTitle = (headerCfg.songTitle || '').trim();
   const rawSubtitle = (headerCfg.subtitle || '')
@@ -793,10 +826,9 @@ function drawHeaderAndStar(
 
   const HEADER_BEZIER: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
-  // ================= OBJECT 1: TITLE (T0 + 0.17s, dur 0.33s — Pure Smooth Fade-In, Verbatim Casing) =================
-  const titleStart = t0 + 0.17;
-  if (rawTitle.length > 0 && timeSec >= titleStart) {
-    const pTitle = clamp((timeSec - titleStart) / 0.33, 0, 1);
+  // ================= OBJECT 1: TITLE (clipElapsed >= 0.17s, dur 0.33s — Pure Smooth Fade-In, Verbatim Casing) =================
+  if (rawTitle.length > 0 && clipElapsed >= 0.17) {
+    const pTitle = clamp((clipElapsed - 0.17) / 0.33, 0, 1);
     const eTitle = solveCubicBezier(pTitle, HEADER_BEZIER);
     const titleAlpha = clamp(eTitle * overlayOutroFactor, 0, 1);
 
@@ -827,10 +859,9 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 2: SUBTITLE `『 ... 』` (T0 + 0.50s, dur 0.25s — Pure Fade-In, Verbatim Casing) =================
-  const subStart = t0 + 0.5;
-  if (hasSubtitle && timeSec >= subStart) {
-    const pSub = clamp((timeSec - subStart) / 0.25, 0, 1);
+  // ================= OBJECT 2: SUBTITLE `『 ... 』` (clipElapsed >= 0.50s, dur 0.25s — Pure Fade-In, Verbatim Casing) =================
+  if (hasSubtitle && clipElapsed >= 0.5) {
+    const pSub = clamp((clipElapsed - 0.5) / 0.25, 0, 1);
     const eSub = solveCubicBezier(pSub, HEADER_BEZIER);
     const subAlpha = clamp(eSub * overlayOutroFactor, 0, 1);
 
@@ -881,9 +912,9 @@ function drawHeaderAndStar(
   }
 
   // ================= OBJECT 3: 5-POINT STAR `★` (Pure Fade-In + Continuous -36°/s Counter-Clockwise) =================
-  const starStart = t0 + (hasSubtitle ? 0.67 : 0.5);
-  if (headerCfg.showStar && timeSec >= starStart) {
-    const pStar = clamp((timeSec - starStart) / 0.17, 0, 1);
+  const starOffset = hasSubtitle ? 0.67 : 0.5;
+  if (headerCfg.showStar && clipElapsed >= starOffset) {
+    const pStar = clamp((clipElapsed - starOffset) / 0.17, 0, 1);
     const eStar = solveCubicBezier(pStar, HEADER_BEZIER);
     const starAlpha = clamp(eStar * overlayOutroFactor, 0, 1);
 
@@ -891,8 +922,7 @@ function drawHeaderAndStar(
       const speedDeg = Number.isFinite(headerCfg.starRotationSpeed)
         ? headerCfg.starRotationSpeed
         : DEFAULT_STAR_ROTATION_SPEED;
-      const elapsedSinceT0 = Math.max(0, timeSec - t0);
-      const angleRad = (elapsedSinceT0 * speedDeg * Math.PI) / 180;
+      const angleRad = (clipElapsed * speedDeg * Math.PI) / 180;
 
       const outerR = Math.max(3, headerCfg.starSize * scale1080);
       const innerR = outerR * (4.3 / 10.2);
@@ -915,9 +945,9 @@ function drawHeaderAndStar(
   }
 
   // ================= OBJECT 4: CREDIT LINE `—  ...  —` (Pure Fade-In, #CFCFCF @ 0.75, Verbatim Casing) =================
-  const creditStart = t0 + (hasSubtitle ? 0.83 : 0.65);
-  if (rawCredit.length > 0 && timeSec >= creditStart) {
-    const pCredit = clamp((timeSec - creditStart) / 0.17, 0, 1);
+  const creditOffset = hasSubtitle ? 0.83 : 0.65;
+  if (rawCredit.length > 0 && clipElapsed >= creditOffset) {
+    const pCredit = clamp((clipElapsed - creditOffset) / 0.17, 0, 1);
     const eCredit = solveCubicBezier(pCredit, HEADER_BEZIER);
     const creditAlpha = clamp(eCredit * overlayOutroFactor, 0, 1);
 

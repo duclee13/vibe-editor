@@ -38,21 +38,83 @@ const ALLOWED_EXPORT_CONTENT_TYPES = [
   'application/octet-stream',
 ];
 
+interface ResolvedBlobToken {
+  token: string | null;
+  envKey: string | null;
+  detectedKeys: string[];
+}
+
+/**
+ * Resolves the Vercel Blob Read-Write token across standard (`BLOB_READ_WRITE_TOKEN`)
+ * and custom store-prefixed environment variables (e.g. `VIBE_EDITOR_MEDIA_READ_WRITE_TOKEN`).
+ * Never exposes token values — only key names for diagnostics.
+ */
+function resolveBlobReadWriteToken(): ResolvedBlobToken {
+  const rank = (k: string) =>
+    k === 'BLOB_READ_WRITE_TOKEN'
+      ? 0
+      : k.includes('BLOB')
+        ? 1
+        : k.includes('VIBE')
+          ? 2
+          : 3;
+
+  const detectedKeys = Object.keys(process.env)
+    .filter((key) => key.endsWith('_READ_WRITE_TOKEN'))
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+
+  const nonEmptyKeys = detectedKeys.filter((key) => {
+    const val = process.env[key];
+    return typeof val === 'string' && val.trim().length > 0;
+  });
+
+  const direct = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  if (direct) {
+    return {
+      token: direct,
+      envKey: 'BLOB_READ_WRITE_TOKEN',
+      detectedKeys,
+    };
+  }
+
+  const fallbackKey = nonEmptyKeys[0] ?? null;
+  const fallbackToken = fallbackKey ? process.env[fallbackKey]?.trim() || null : null;
+  return {
+    token: fallbackToken,
+    envKey: fallbackToken ? fallbackKey : null,
+    detectedKeys,
+  };
+}
+
+function buildMissingTokenMessage(detectedKeys: string[]): string {
+  const detectedSummary =
+    detectedKeys.length > 0
+      ? `Đã phát hiện khóa: ${detectedKeys.join(', ')} nhưng giá trị rỗng.`
+      : 'Không phát hiện biến môi trường nào kết thúc bằng _READ_WRITE_TOKEN trên máy chủ Vercel.';
+  return `Chưa kết nối BLOB_READ_WRITE_TOKEN trên máy chủ Vercel (${detectedSummary} Hãy kiểm tra Storage → Blob và Redeploy).`;
+}
+
 export async function GET() {
+  const resolved = resolveBlobReadWriteToken();
   return NextResponse.json({
     ok: true,
-    configured: Boolean(process.env.BLOB_READ_WRITE_TOKEN),
+    configured: Boolean(resolved.token),
+    envKey: resolved.envKey,
+    detectedKeys: resolved.detectedKeys,
+    ...(resolved.token ? {} : { error: buildMissingTokenMessage(resolved.detectedKeys) }),
   });
 }
 
 export async function POST(req: NextRequest) {
-  const rwToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  const resolved = resolveBlobReadWriteToken();
+  const rwToken = resolved.token;
   if (!rwToken) {
     return NextResponse.json(
       {
         ok: false,
         configured: false,
-        error: 'BLOB_READ_WRITE_TOKEN chưa được cấu hình trên máy chủ Vercel.',
+        detectedKeys: resolved.detectedKeys,
+        error: buildMissingTokenMessage(resolved.detectedKeys),
       },
       { status: 503 }
     );
@@ -83,7 +145,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Standard @vercel/blob/client token generation (intentionally omitting onUploadCompleted so no webhook callback can block or fail!)
+    // Standard @vercel/blob/client token generation (explicitly passing auto-resolved rwToken)
     const jsonResponse = await handleUpload({
       token: rwToken,
       body: rawBody as HandleUploadBody,

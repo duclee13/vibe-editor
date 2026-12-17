@@ -7,15 +7,23 @@ import {
   CustomFontAsset,
   LyricSegment,
   MUSIC_BAR_ROW_TOP_NORM,
+  MediaTrackKind,
   ProjectConfig,
+  TimelineMediaClip,
   computeCenteredCropForRatio,
+  computeClipSourceTime,
   computeTimelineLimit,
   computeVideo02SourceTime,
   createDefaultProjectConfig,
   createStarterLyricSegment,
+  findActiveClipAtTime,
   getAspectRatioValue,
-  getEffectiveBgmDuration,
   getProgramDuration,
+  getResolvedBgmClips,
+  getResolvedTrackClips,
+  getResolvedVideo01Clips,
+  getResolvedVideo02Clips,
+  getTrackClipById,
   mirrorCropBetweenSources,
   normalizeProjectConfig,
   parseEditorialHeaderFromFilename,
@@ -27,10 +35,16 @@ import {
   cloneSegmentAtTime,
   compactLyricLanes,
   deleteLyricLayer,
+  deleteMediaTrackClip,
+  duplicateMediaTrackClip,
   intervalsOverlap,
+  pasteMediaTrackClipAtTime,
   reorderLyricLayer,
   sanitizeAllLyricLaneCollisions,
+  splitMediaTrackClipAtTime,
   trimLyricSegmentLeft,
+  trimMediaTrackClipLeft,
+  trimMediaTrackClipRight,
 } from '../../../shared/timeline-utils';
 import {
   createFallbackPeaks,
@@ -92,6 +106,11 @@ import StartupMediaPicker, { StartupMediaSelection } from './StartupMediaPicker'
 const UNDO_COALESCE_WINDOW_MS = 450;
 const MAX_UNDO_HISTORY = 60;
 
+type TimelineClipboardPayload =
+  | { kind: 'lyrics'; segments: LyricSegment[] }
+  | { kind: 'media-clip'; track: MediaTrackKind; clip: TimelineMediaClip }
+  | null;
+
 function computeHistoryEditSignature(
   prev: ProjectConfig,
   next: ProjectConfig,
@@ -100,7 +119,11 @@ function computeHistoryEditSignature(
   if (
     next.lyrics.length !== prev.lyrics.length ||
     (next.lyricLaneCount ?? 1) !== (prev.lyricLaneCount ?? 1) ||
-    (next.customFonts?.length ?? 0) !== (prev.customFonts?.length ?? 0)
+    (next.customFonts?.length ?? 0) !== (prev.customFonts?.length ?? 0) ||
+    (next.bgm.clips?.length ?? -1) !== (prev.bgm.clips?.length ?? -1) ||
+    (next.video01.clips?.length ?? -1) !== (prev.video01.clips?.length ?? -1) ||
+    (next.video02.clips?.length ?? -1) !== (prev.video02.clips?.length ?? -1) ||
+    (next.header.clips?.length ?? -1) !== (prev.header.clips?.length ?? -1)
   ) {
     return { signature: `discrete-structure-${nowMs}`, coalesceable: false };
   }
@@ -257,8 +280,8 @@ export default function VibeEditorStudio() {
   const currentTimeRef = useRef<number>(0);
   currentTimeRef.current = currentTime;
 
-  // Batch Clipboard & Complete Undo/Redo History Stack
-  const clipboardSegmentsRef = useRef<LyricSegment[]>([]);
+  // Universal Clipboard (Lyrics + BGM/V1/V2/Header Clips) & Complete Undo/Redo History Stack
+  const clipboardRef = useRef<TimelineClipboardPayload>(null);
   const undoStackRef = useRef<ProjectConfig[]>([]);
   const redoStackRef = useRef<ProjectConfig[]>([]);
   const lastUndoPushMsRef = useRef<number>(0);
@@ -632,10 +655,14 @@ export default function VibeEditorStudio() {
   }, []);
 
   const applyPreviewVolume = useCallback(
-    (fadeGain = 1) => {
+    (fadeGain = 1, clipVolumeOverride?: number) => {
       const audio = bgmAudioRef.current;
       if (!audio) return;
-      const targetGain = isPreviewMuted ? 0 : clamp(config.bgm.volume * fadeGain, 0, 3);
+      const baseVol =
+        typeof clipVolumeOverride === 'number' && Number.isFinite(clipVolumeOverride)
+          ? clipVolumeOverride
+          : config.bgm.volume;
+      const targetGain = isPreviewMuted ? 0 : clamp(baseVol * fadeGain, 0, 3);
       const graph = audioGraphRef.current;
       if (graph.gain && graph.ctx) {
         graph.gain.gain.value = targetGain;
@@ -650,14 +677,21 @@ export default function VibeEditorStudio() {
   );
 
   const computeAudioFadeGainAtTime = useCallback(
-    (timeSec: number): number => {
+    (timeSec: number, activeBgmClip?: TimelineMediaClip | null): number => {
       let fadeGain = 1;
-      const bgmEff = getEffectiveBgmDuration(config.bgm);
-      if (config.bgm.fadeIn > 0.01 && timeSec < config.bgm.fadeIn) {
-        fadeGain *= clamp(timeSec / config.bgm.fadeIn, 0, 1);
-      }
-      if (config.bgm.fadeOut > 0.01 && timeSec > bgmEff - config.bgm.fadeOut) {
-        fadeGain *= clamp((bgmEff - timeSec) / config.bgm.fadeOut, 0, 1);
+      const bgmClips = getResolvedBgmClips(config);
+      const clip = activeBgmClip ?? findActiveClipAtTime(bgmClips, timeSec);
+      if (clip) {
+        const isFirst = bgmClips[0]?.id === clip.id;
+        const isLast = bgmClips[bgmClips.length - 1]?.id === clip.id;
+        const clipLocal = Math.max(0, timeSec - clip.timelineStart);
+        const clipRemaining = Math.max(0, clip.timelineEnd - timeSec);
+        if (isFirst && config.bgm.fadeIn > 0.01 && clipLocal < config.bgm.fadeIn) {
+          fadeGain *= clamp(clipLocal / config.bgm.fadeIn, 0, 1);
+        }
+        if (isLast && config.bgm.fadeOut > 0.01 && clipRemaining < config.bgm.fadeOut) {
+          fadeGain *= clamp(clipRemaining / config.bgm.fadeOut, 0, 1);
+        }
       }
       const endFade = resolveEndFadeOut(config.fadeOut);
       if (endFade.enabled && endFade.fadeAudio && programDuration > 0.05) {
@@ -670,13 +704,17 @@ export default function VibeEditorStudio() {
       }
       return fadeGain;
     },
-    [config.bgm, config.fadeOut, programDuration]
+    [config, programDuration]
   );
 
   // Keep preview audio mute & true 0-200% GainNode volume live-synced (never interrupts playback)
   useEffect(() => {
-    applyPreviewVolume(computeAudioFadeGainAtTime(currentTimeRef.current));
-  }, [applyPreviewVolume, computeAudioFadeGainAtTime]);
+    const activeClip = findActiveClipAtTime(getResolvedBgmClips(config), currentTimeRef.current);
+    applyPreviewVolume(
+      computeAudioFadeGainAtTime(currentTimeRef.current, activeClip),
+      activeClip?.volume
+    );
+  }, [applyPreviewVolume, computeAudioFadeGainAtTime, config]);
 
   // ================= SELECTION HELPERS =================
   const revealRightInspectorForText = useCallback(
@@ -705,7 +743,7 @@ export default function VibeEditorStudio() {
         revealRightInspectorForText();
       } else {
         setSelectedSegmentIds([]);
-        if (item.kind === 'video01' || item.kind === 'video02') {
+        if (item.kind !== 'none') {
           revealRightInspectorForText({ deferMobileSwitch: true });
         }
       }
@@ -773,30 +811,57 @@ export default function VibeEditorStudio() {
     }
   }, [config.lyrics]);
 
-  // ================= SYNC MEDIA & PLAYBACK =================
+  // ================= SYNC MEDIA & PLAYBACK (MULTI-CLIP AWARE) =================
   const syncVideoElementsToTime = useCallback(
     (timelineTime: number, playing: boolean) => {
       const v1 = video01Ref.current;
       if (v1 && mediaStatus.video01Loaded && v1.readyState >= 1) {
-        const v1MaxRaw = Math.max(0, config.video01.trimEnd - 0.02);
-        const targetV1 = Math.min(
-          v1MaxRaw,
-          config.video01.trimStart + timelineTime * config.video01.speed
-        );
-        if (targetV1 >= v1MaxRaw - 0.03) {
-          if (!v1.paused) v1.pause();
-          if (Math.abs(v1.currentTime - v1MaxRaw) > 0.04) {
-            v1.currentTime = v1MaxRaw;
+        if (Array.isArray(config.video01.clips)) {
+          const activeV1 = findActiveClipAtTime(getResolvedVideo01Clips(config), timelineTime);
+          if (!activeV1) {
+            if (!v1.paused) v1.pause();
+          } else {
+            const cSpd = clamp(activeV1.speed ?? config.video01.speed ?? 1, 0.25, 4);
+            const v1MaxRaw = Math.max(0, activeV1.sourceEnd - 0.02);
+            const targetV1 = computeClipSourceTime(activeV1, timelineTime, cSpd, false);
+            if (targetV1 >= v1MaxRaw - 0.03) {
+              if (!v1.paused) v1.pause();
+              if (Math.abs(v1.currentTime - v1MaxRaw) > 0.04) {
+                v1.currentTime = v1MaxRaw;
+              }
+            } else {
+              v1.playbackRate = cSpd;
+              if (Math.abs(v1.currentTime - targetV1) > (playing ? 0.22 : 0.03)) {
+                v1.currentTime = targetV1;
+              }
+              if (playing && v1.paused) {
+                void v1.play().catch(() => {});
+              } else if (!playing && !v1.paused) {
+                v1.pause();
+              }
+            }
           }
         } else {
-          v1.playbackRate = clamp(config.video01.speed, 0.25, 4);
-          if (Math.abs(v1.currentTime - targetV1) > (playing ? 0.22 : 0.03)) {
-            v1.currentTime = targetV1;
-          }
-          if (playing && v1.paused) {
-            void v1.play().catch(() => {});
-          } else if (!playing && !v1.paused) {
-            v1.pause();
+          const v1MaxRaw = Math.max(0, config.video01.trimEnd - 0.02);
+          const targetV1 = Math.min(
+            v1MaxRaw,
+            config.video01.trimStart + timelineTime * config.video01.speed
+          );
+          if (targetV1 >= v1MaxRaw - 0.03) {
+            if (!v1.paused) v1.pause();
+            if (Math.abs(v1.currentTime - v1MaxRaw) > 0.04) {
+              v1.currentTime = v1MaxRaw;
+            }
+          } else {
+            v1.playbackRate = clamp(config.video01.speed, 0.25, 4);
+            if (Math.abs(v1.currentTime - targetV1) > (playing ? 0.22 : 0.03)) {
+              v1.currentTime = targetV1;
+            }
+            if (playing && v1.paused) {
+              void v1.play().catch(() => {});
+            } else if (!playing && !v1.paused) {
+              v1.pause();
+            }
           }
         }
       }
@@ -804,39 +869,57 @@ export default function VibeEditorStudio() {
       const v2 = video02Ref.current;
       if (v2 && mediaStatus.video02Loaded && v2.readyState >= 1) {
         const v2Dur = Math.max(0.2, v2.duration || config.video02.duration || 5);
-        const win = resolveVideo02LoopWindow(config.video02, config.activeBar, v2Dur);
-        const targetV2 = computeVideo02SourceTime(
-          timelineTime,
-          config.video02,
-          config.activeBar,
-          v2Dur
-        );
+        if (Array.isArray(config.video02.clips)) {
+          const activeV2 = findActiveClipAtTime(getResolvedVideo02Clips(config), timelineTime);
+          if (!activeV2) {
+            if (!v2.paused) v2.pause();
+          } else {
+            const cSpd = clamp(activeV2.speed ?? config.video02.speed ?? 1, 0.25, 4);
+            const targetV2 = computeClipSourceTime(activeV2, timelineTime, cSpd, true);
+            v2.playbackRate = cSpd;
+            const outOfTrimBounds =
+              v2.currentTime < activeV2.sourceStart - 0.04 ||
+              v2.currentTime >= activeV2.sourceEnd - 0.04;
+            if (outOfTrimBounds || Math.abs(v2.currentTime - targetV2) > (playing ? 0.2 : 0.03)) {
+              v2.currentTime = targetV2;
+            }
+            if (playing) {
+              if (v2.paused) void v2.play().catch(() => {});
+            } else if (!v2.paused) {
+              v2.pause();
+            }
+          }
+        } else {
+          const win = resolveVideo02LoopWindow(config.video02, config.activeBar, v2Dur);
+          const targetV2 = computeVideo02SourceTime(
+            timelineTime,
+            config.video02,
+            config.activeBar,
+            v2Dur
+          );
 
-        v2.playbackRate = clamp(win.speed, 0.25, 4);
-        const outOfTrimBounds =
-          v2.currentTime < win.trimStart - 0.04 || v2.currentTime >= win.trimEnd - 0.04;
-        if (outOfTrimBounds || Math.abs(v2.currentTime - targetV2) > (playing ? 0.2 : 0.03)) {
-          v2.currentTime = targetV2;
-        }
-        if (playing && timelineTime >= config.activeBar.activateAt - 0.1) {
-          if (v2.paused) void v2.play().catch(() => {});
-        } else if (!v2.paused) {
-          v2.pause();
+          v2.playbackRate = clamp(win.speed, 0.25, 4);
+          const outOfTrimBounds =
+            v2.currentTime < win.trimStart - 0.04 || v2.currentTime >= win.trimEnd - 0.04;
+          if (outOfTrimBounds || Math.abs(v2.currentTime - targetV2) > (playing ? 0.2 : 0.03)) {
+            v2.currentTime = targetV2;
+          }
+          if (playing && timelineTime >= config.activeBar.activateAt - 0.1) {
+            if (v2.paused) void v2.play().catch(() => {});
+          } else if (!v2.paused) {
+            v2.pause();
+          }
         }
       }
     },
     [
-      config.activeBar,
-      config.video01.speed,
-      config.video01.trimEnd,
-      config.video01.trimStart,
-      config.video02,
+      config,
       mediaStatus.video01Loaded,
       mediaStatus.video02Loaded,
     ]
   );
 
-  // Re-sync paused HTMLVideoElement frames immediately whenever Video 01/02 trim bounds or T0 change
+  // Re-sync paused HTMLVideoElement frames immediately whenever Video 01/02 clips, trim bounds or T0 change
   useEffect(() => {
     if (!isPlaying) {
       syncVideoElementsToTime(currentTimeRef.current, false);
@@ -850,17 +933,25 @@ export default function VibeEditorStudio() {
       setCurrentTime(clamped);
 
       const audio = bgmAudioRef.current;
-      const bgmEff = getEffectiveBgmDuration(config.bgm);
       if (audio && bgmUrl) {
-        if (clamped < bgmEff) {
-          applyPreviewVolume(computeAudioFadeGainAtTime(clamped));
-          const targetAudioSec = config.bgm.trimStart + clamped * config.bgm.speed;
+        const activeBgmClip = findActiveClipAtTime(getResolvedBgmClips(config), clamped);
+        if (activeBgmClip) {
+          const clipSpeed = clamp(activeBgmClip.speed ?? config.bgm.speed ?? 1, 0.25, 4);
+          applyPreviewVolume(
+            computeAudioFadeGainAtTime(clamped, activeBgmClip),
+            activeBgmClip.volume
+          );
+          audio.playbackRate = clipSpeed;
+          const targetAudioSec = computeClipSourceTime(activeBgmClip, clamped, clipSpeed, false);
           if (Number.isFinite(targetAudioSec)) {
             try {
               audio.currentTime = targetAudioSec;
             } catch {
               // ignore before metadata loaded
             }
+          }
+          if (isPlaying && audio.paused) {
+            void audio.play().catch(() => {});
           }
         } else if (!audio.paused) {
           audio.pause();
@@ -872,7 +963,7 @@ export default function VibeEditorStudio() {
       applyPreviewVolume,
       bgmUrl,
       computeAudioFadeGainAtTime,
-      config.bgm,
+      config,
       isPlaying,
       syncVideoElementsToTime,
       timelineLimit,
@@ -926,17 +1017,25 @@ export default function VibeEditorStudio() {
     }
 
     const audio = bgmAudioRef.current;
-    const bgmEff = getEffectiveBgmDuration(config.bgm);
-    if (audio && bgmUrl && startAt < bgmEff) {
-      ensureAudioGainGraph();
-      applyPreviewVolume(computeAudioFadeGainAtTime(startAt));
-      audio.playbackRate = clamp(config.bgm.speed || 1, 0.25, 4);
-      try {
-        audio.currentTime = config.bgm.trimStart + startAt * config.bgm.speed;
-      } catch {
-        // ignore
+    if (audio && bgmUrl) {
+      const activeBgmClip = findActiveClipAtTime(getResolvedBgmClips(config), startAt);
+      if (activeBgmClip) {
+        const clipSpeed = clamp(activeBgmClip.speed ?? config.bgm.speed ?? 1, 0.25, 4);
+        ensureAudioGainGraph();
+        applyPreviewVolume(
+          computeAudioFadeGainAtTime(startAt, activeBgmClip),
+          activeBgmClip.volume
+        );
+        audio.playbackRate = clipSpeed;
+        try {
+          audio.currentTime = computeClipSourceTime(activeBgmClip, startAt, clipSpeed, false);
+        } catch {
+          // ignore
+        }
+        void audio.play().catch(() => {});
+      } else if (!audio.paused) {
+        audio.pause();
       }
-      void audio.play().catch(() => {});
     }
 
     syncVideoElementsToTime(startAt, true);
@@ -946,7 +1045,7 @@ export default function VibeEditorStudio() {
     applyPreviewVolume,
     bgmUrl,
     computeAudioFadeGainAtTime,
-    config.bgm,
+    config,
     ensureAudioGainGraph,
     isPlaying,
     pausePlayback,
@@ -963,20 +1062,27 @@ export default function VibeEditorStudio() {
 
       const prevTime = currentTimeRef.current;
       const audio = bgmAudioRef.current;
-      const bgmEff = getEffectiveBgmDuration(config.bgm);
-      let nextTime: number;
+      const bgmClips = getResolvedBgmClips(config);
+      const prevClip = findActiveClipAtTime(bgmClips, prevTime);
+      let nextTime = prevTime + dtSec;
 
-      if (audio && !audio.paused && audio.readyState >= 2 && prevTime < bgmEff - 0.02) {
-        nextTime = Math.max(
-          0,
-          (audio.currentTime - config.bgm.trimStart) / Math.max(0.25, config.bgm.speed)
-        );
-        applyPreviewVolume(computeAudioFadeGainAtTime(nextTime));
-      } else {
-        if (audio && !audio.paused && prevTime >= bgmEff) {
-          audio.pause();
+      if (
+        audio &&
+        bgmUrl &&
+        prevClip &&
+        !audio.paused &&
+        audio.readyState >= 2 &&
+        prevTime < prevClip.timelineEnd - 0.02
+      ) {
+        const clipSpeed = clamp(prevClip.speed ?? config.bgm.speed ?? 1, 0.25, 4);
+        const audioTimelineT =
+          prevClip.timelineStart + (audio.currentTime - prevClip.sourceStart) / clipSpeed;
+        if (
+          Number.isFinite(audioTimelineT) &&
+          Math.abs(audioTimelineT - nextTime) < 0.25
+        ) {
+          nextTime = Math.max(prevClip.timelineStart, audioTimelineT);
         }
-        nextTime = prevTime + dtSec;
       }
 
       if (nextTime >= programDuration) {
@@ -984,6 +1090,33 @@ export default function VibeEditorStudio() {
         setCurrentTime(programDuration);
         pausePlayback();
         return;
+      }
+
+      if (audio && bgmUrl) {
+        const nextClip = findActiveClipAtTime(bgmClips, nextTime);
+        if (nextClip) {
+          const clipSpeed = clamp(nextClip.speed ?? config.bgm.speed ?? 1, 0.25, 4);
+          const expectedSrc = computeClipSourceTime(nextClip, nextTime, clipSpeed, false);
+          audio.playbackRate = clipSpeed;
+          applyPreviewVolume(
+            computeAudioFadeGainAtTime(nextTime, nextClip),
+            nextClip.volume
+          );
+          const switchedClip = !prevClip || prevClip.id !== nextClip.id;
+          if (switchedClip || Math.abs(audio.currentTime - expectedSrc) > 0.22) {
+            try {
+              audio.currentTime = expectedSrc;
+            } catch {
+              // ignore
+            }
+          }
+          if (audio.paused) {
+            ensureAudioGainGraph();
+            void audio.play().catch(() => {});
+          }
+        } else if (!audio.paused) {
+          audio.pause();
+        }
       }
 
       currentTimeRef.current = nextTime;
@@ -999,8 +1132,10 @@ export default function VibeEditorStudio() {
     };
   }, [
     applyPreviewVolume,
+    bgmUrl,
     computeAudioFadeGainAtTime,
-    config.bgm,
+    config,
+    ensureAudioGainGraph,
     isPlaying,
     pausePlayback,
     programDuration,
@@ -1016,7 +1151,15 @@ export default function VibeEditorStudio() {
     [config.render.fps, currentTime, pausePlayback, seekTo]
   );
 
-  // ================= BATCH DELETE, COPY, PASTE, DUPLICATE & LAYER OPS =================
+  // ================= UNIVERSAL DELETE, COPY, PASTE, DUPLICATE, SPLIT & TRIM OPS =================
+  const isMediaSelectedItem = (
+    item: SelectedTimelineItem
+  ): item is Extract<SelectedTimelineItem, { kind: MediaTrackKind }> =>
+    item.kind === 'bgm' ||
+    item.kind === 'video01' ||
+    item.kind === 'video02' ||
+    item.kind === 'header';
+
   const resolveSelectedSegments = useCallback((): LyricSegment[] => {
     if (selectedSegmentIds.length > 0) {
       const set = new Set(selectedSegmentIds);
@@ -1028,39 +1171,113 @@ export default function VibeEditorStudio() {
   }, [config.lyrics, selectedSegmentIds]);
 
   const handleDeleteSelected = useCallback(() => {
-    if (selectedSegmentIds.length === 0) return;
-    const delSet = new Set(selectedSegmentIds);
-    updateConfig((prev) => {
-      const remaining = prev.lyrics.filter((s) => !delSet.has(s.id));
-      const compacted = compactLyricLanes(remaining);
-      return {
-        ...prev,
-        lyricLaneCount: compacted.laneCount,
-        lyrics: compacted.lyrics,
-      };
-    });
-    setSelectedSegmentIds([]);
-    setSelectedLayerIndex(null);
-    setSelectedItem({ kind: 'none' });
-  }, [selectedSegmentIds, updateConfig]);
+    if (selectedSegmentIds.length > 0) {
+      const delSet = new Set(selectedSegmentIds);
+      updateConfig((prev) => {
+        const remaining = prev.lyrics.filter((s) => !delSet.has(s.id));
+        const compacted = compactLyricLanes(remaining);
+        return {
+          ...prev,
+          lyricLaneCount: compacted.laneCount,
+          lyrics: compacted.lyrics,
+        };
+      });
+      setSelectedSegmentIds([]);
+      setSelectedLayerIndex(null);
+      setSelectedItem({ kind: 'none' });
+      return;
+    }
+
+    if (isMediaSelectedItem(selectedItem)) {
+      const track = selectedItem.kind;
+      const targetClip = getTrackClipById(config, track, selectedItem.clipId);
+      if (!targetClip) return;
+      let nextSelId: string | null = null;
+      updateConfig((prev) => {
+        const res = deleteMediaTrackClip(prev, track, targetClip.id);
+        nextSelId = res.nextSelectedClipId;
+        return res.config;
+      });
+      setSelectedItem(nextSelId ? { kind: track, clipId: nextSelId } : { kind: 'none' });
+    }
+  }, [config, selectedItem, selectedSegmentIds, updateConfig]);
 
   const handleCopySelected = useCallback(() => {
     const selected = resolveSelectedSegments();
-    if (selected.length === 0) return;
-    clipboardSegmentsRef.current = JSON.parse(JSON.stringify(selected)) as LyricSegment[];
-  }, [resolveSelectedSegments]);
+    if (selected.length > 0) {
+      clipboardRef.current = {
+        kind: 'lyrics',
+        segments: JSON.parse(JSON.stringify(selected)) as LyricSegment[],
+      };
+      return;
+    }
+
+    if (isMediaSelectedItem(selectedItem)) {
+      const track = selectedItem.kind;
+      const clip = getTrackClipById(config, track, selectedItem.clipId);
+      if (!clip) return;
+      clipboardRef.current = {
+        kind: 'media-clip',
+        track,
+        clip: JSON.parse(JSON.stringify(clip)) as TimelineMediaClip,
+      };
+    }
+  }, [config, resolveSelectedSegments, selectedItem]);
 
   const handlePasteAtPlayhead = useCallback(() => {
+    const payload = clipboardRef.current;
+    const limit = computeTimelineLimit(config);
+
+    // Media/Header clip paste
+    if (payload?.kind === 'media-clip') {
+      let pastedId: string | null = null;
+      updateConfig((prev) => {
+        const res = pasteMediaTrackClipAtTime(
+          prev,
+          payload.track,
+          payload.clip,
+          currentTime,
+          limit
+        );
+        pastedId = res.newClipId;
+        return res.config;
+      });
+      if (pastedId) {
+        setSelectedSegmentIds([]);
+        setSelectedLayerIndex(null);
+        setSelectedItem({ kind: payload.track, clipId: pastedId });
+      }
+      return;
+    }
+
+    // Fallback: if clipboard empty and a media/header clip is currently selected, paste it at playhead
+    if (!payload && isMediaSelectedItem(selectedItem)) {
+      const track = selectedItem.kind;
+      const clip = getTrackClipById(config, track, selectedItem.clipId);
+      if (!clip) return;
+      let pastedId: string | null = null;
+      updateConfig((prev) => {
+        const res = pasteMediaTrackClipAtTime(prev, track, clip, currentTime, limit);
+        pastedId = res.newClipId;
+        return res.config;
+      });
+      if (pastedId) {
+        setSelectedSegmentIds([]);
+        setSelectedLayerIndex(null);
+        setSelectedItem({ kind: track, clipId: pastedId });
+      }
+      return;
+    }
+
     const batch =
-      clipboardSegmentsRef.current.length > 0
-        ? clipboardSegmentsRef.current
+      payload?.kind === 'lyrics' && payload.segments.length > 0
+        ? payload.segments
         : resolveSelectedSegments();
     if (batch.length === 0) return;
 
     const minStart = Math.min(...batch.map((s) => s.startTime));
     const maxEnd = Math.max(...batch.map((s) => s.endTime));
     const groupSpan = Math.max(0.3, maxEnd - minStart);
-    const limit = computeTimelineLimit(config);
 
     const anchorStart =
       currentTime + groupSpan > limit
@@ -1082,36 +1299,41 @@ export default function VibeEditorStudio() {
       });
     });
 
-      updateConfig((prev) => {
-        const placed = [...prev.lyrics];
+    updateConfig((prev) => {
+      const placed = [...prev.lyrics];
 
-        batch.forEach((src, idx) => {
-          const relOffset = src.startTime - minStart;
-          const nextStart = Number(Math.max(0, anchorStart + relOffset).toFixed(3));
-          placed.push(cloneSegmentAtTime(src, newIds[idx], nextStart, src.laneIndex ?? 0));
-        });
-
-        const sanitized = sanitizeAllLyricLaneCollisions(placed, {
-          priorityIds: new Set(newIds),
-          compactEmptyLanes: true,
-        });
-        return {
-          ...prev,
-          lyricLaneCount: sanitized.laneCount,
-          lyrics: sanitized.lyrics,
-        };
+      batch.forEach((src, idx) => {
+        const relOffset = src.startTime - minStart;
+        const nextStart = Number(Math.max(0, anchorStart + relOffset).toFixed(3));
+        placed.push(cloneSegmentAtTime(src, newIds[idx], nextStart, src.laneIndex ?? 0));
       });
 
-      setSpawnOrigins(origins);
-      setSelectedLayerIndex(null);
-      setSelectedSegmentIds(newIds);
-      if (newIds.length > 0) {
-        setSelectedItem({ kind: 'lyric', segmentId: newIds[newIds.length - 1] });
-        revealRightInspectorForText({ deferMobileSwitch: true });
-      }
-    },
-    [config, currentTime, resolveSelectedSegments, revealRightInspectorForText, updateConfig]
-  );
+      const sanitized = sanitizeAllLyricLaneCollisions(placed, {
+        priorityIds: new Set(newIds),
+        compactEmptyLanes: true,
+      });
+      return {
+        ...prev,
+        lyricLaneCount: sanitized.laneCount,
+        lyrics: sanitized.lyrics,
+      };
+    });
+
+    setSpawnOrigins(origins);
+    setSelectedLayerIndex(null);
+    setSelectedSegmentIds(newIds);
+    if (newIds.length > 0) {
+      setSelectedItem({ kind: 'lyric', segmentId: newIds[newIds.length - 1] });
+      revealRightInspectorForText({ deferMobileSwitch: true });
+    }
+  }, [
+    config,
+    currentTime,
+    resolveSelectedSegments,
+    revealRightInspectorForText,
+    selectedItem,
+    updateConfig,
+  ]);
 
   const handleDuplicateBatch = useCallback(
     (sources: LyricSegment[]) => {
@@ -1173,9 +1395,27 @@ export default function VibeEditorStudio() {
 
   const handleDuplicateSelected = useCallback(() => {
     const selected = resolveSelectedSegments();
-    if (selected.length === 0) return;
-    handleDuplicateBatch(selected);
-  }, [handleDuplicateBatch, resolveSelectedSegments]);
+    if (selected.length > 0) {
+      handleDuplicateBatch(selected);
+      return;
+    }
+
+    if (isMediaSelectedItem(selectedItem)) {
+      const track = selectedItem.kind;
+      const clip = getTrackClipById(config, track, selectedItem.clipId);
+      if (!clip) return;
+      let dupId: string | null = null;
+      const limit = computeTimelineLimit(config);
+      updateConfig((prev) => {
+        const res = duplicateMediaTrackClip(prev, track, clip.id, limit);
+        dupId = res.newClipId;
+        return res.config;
+      });
+      if (dupId) {
+        setSelectedItem({ kind: track, clipId: dupId });
+      }
+    }
+  }, [config, handleDuplicateBatch, resolveSelectedSegments, selectedItem, updateConfig]);
 
   const handleAddLane = useCallback(() => {
     updateConfig((prev) => {
@@ -1245,17 +1485,40 @@ export default function VibeEditorStudio() {
     [updateConfig]
   );
 
-  // Split & Trim at Playhead
+  // Universal Split (Ctrl+B) & Trim (Q/W) at Playhead across ALL 5 track types
   const handleSplitAtPlayhead = useCallback(() => {
-    if (selectedItem.kind === 'video02' || selectedItem.kind === 'header') {
-      const nextT0 = Number(currentTime.toFixed(2));
-      updateConfig((prev) => ({
-        ...prev,
-        activeBar: {
-          ...prev.activeBar,
-          activateAt: nextT0,
-        },
-      }));
+    const splitPoint = Number(currentTime.toFixed(3));
+
+    const trySplitMediaTrack = (track: MediaTrackKind, preferredClipId?: string): boolean => {
+      const clips = getResolvedTrackClips(config, track);
+      const preferred = preferredClipId ? clips.find((c) => c.id === preferredClipId) : null;
+      const targetClip =
+        preferred &&
+        splitPoint > preferred.timelineStart + 0.15 &&
+        splitPoint < preferred.timelineEnd - 0.15
+          ? preferred
+          : clips.find(
+              (c) => splitPoint > c.timelineStart + 0.15 && splitPoint < c.timelineEnd - 0.15
+            );
+      if (!targetClip) return false;
+
+      let rightClipId: string | null = null;
+      updateConfig((prev) => {
+        const res = splitMediaTrackClipAtTime(prev, track, targetClip.id, splitPoint);
+        rightClipId = res.rightClipId;
+        return res.config;
+      });
+      if (rightClipId) {
+        setSelectedSegmentIds([]);
+        setSelectedLayerIndex(null);
+        setSelectedItem({ kind: track, clipId: rightClipId });
+        return true;
+      }
+      return false;
+    };
+
+    if (isMediaSelectedItem(selectedItem)) {
+      trySplitMediaTrack(selectedItem.kind, selectedItem.clipId);
       return;
     }
 
@@ -1263,52 +1526,57 @@ export default function VibeEditorStudio() {
       selectedItem.kind === 'lyric'
         ? config.lyrics.find((s) => s.id === selectedItem.segmentId)
         : config.lyrics.find(
-            (s) => currentTime > s.startTime + 0.3 && currentTime < s.endTime - 0.3
+            (s) => splitPoint > s.startTime + 0.25 && splitPoint < s.endTime - 0.25
           );
 
     if (
-      !targetSeg ||
-      currentTime <= targetSeg.startTime + 0.25 ||
-      currentTime >= targetSeg.endTime - 0.25
+      targetSeg &&
+      splitPoint > targetSeg.startTime + 0.25 &&
+      splitPoint < targetSeg.endTime - 0.25
     ) {
+      const rightId = `seg-${Date.now().toString(36)}`;
+      const leftSeg: LyricSegment = { ...targetSeg, endTime: splitPoint };
+      const rightSeg: LyricSegment = {
+        ...targetSeg,
+        id: rightId,
+        startTime: Number((splitPoint + 0.05).toFixed(2)),
+        lines: targetSeg.lines.map((ln, idx) => ({
+          ...ln,
+          id: `${rightId}-l${idx + 1}`,
+          manualStartTime: Number((splitPoint + 0.05 + idx * 0.8).toFixed(2)),
+          words: ln.words.map((w) => ({ ...w, startTime: null })),
+        })),
+      };
+
+      updateConfig((prev) => {
+        const replaced = prev.lyrics.flatMap((s) =>
+          s.id === targetSeg.id ? [leftSeg, rightSeg] : [s]
+        );
+        const sanitized = sanitizeAllLyricLaneCollisions(replaced, {
+          priorityIds: new Set([rightId]),
+          compactEmptyLanes: true,
+        });
+        return {
+          ...prev,
+          lyricLaneCount: sanitized.laneCount,
+          lyrics: sanitized.lyrics,
+        };
+      });
+      setSelectedSegmentIds([rightId]);
+      setSelectedItem({ kind: 'lyric', segmentId: rightId });
       return;
     }
 
-    const splitPoint = Number(currentTime.toFixed(2));
-    const rightId = `seg-${Date.now().toString(36)}`;
-    const leftSeg: LyricSegment = { ...targetSeg, endTime: splitPoint };
-    const rightSeg: LyricSegment = {
-      ...targetSeg,
-      id: rightId,
-      startTime: Number((splitPoint + 0.05).toFixed(2)),
-      lines: targetSeg.lines.map((ln, idx) => ({
-        ...ln,
-        id: `${rightId}-l${idx + 1}`,
-        manualStartTime: Number((splitPoint + 0.05 + idx * 0.8).toFixed(2)),
-        words: ln.words.map((w) => ({ ...w, startTime: null })),
-      })),
-    };
-
-    updateConfig((prev) => {
-      const replaced = prev.lyrics.flatMap((s) =>
-        s.id === targetSeg.id ? [leftSeg, rightSeg] : [s]
-      );
-      const sanitized = sanitizeAllLyricLaneCollisions(replaced, {
-        priorityIds: new Set([rightId]),
-        compactEmptyLanes: true,
-      });
-      return {
-        ...prev,
-        lyricLaneCount: sanitized.laneCount,
-        lyrics: sanitized.lyrics,
-      };
-    });
-    setSelectedSegmentIds([rightId]);
-    setSelectedItem({ kind: 'lyric', segmentId: rightId });
-  }, [config.lyrics, currentTime, selectedItem, updateConfig]);
+    // If nothing is selected, smartly split the topmost media/header clip spanning Playhead
+    if (selectedItem.kind === 'none') {
+      for (const track of ['header', 'video02', 'video01', 'bgm'] as MediaTrackKind[]) {
+        if (trySplitMediaTrack(track)) return;
+      }
+    }
+  }, [config, currentTime, selectedItem, updateConfig]);
 
   const handleTrimLeftAtPlayhead = useCallback(() => {
-    const t = Number(currentTime.toFixed(2));
+    const t = Number(currentTime.toFixed(3));
     if (selectedItem.kind === 'lyric') {
       const targetId = selectedItem.segmentId;
       updateConfig((prev) => {
@@ -1325,54 +1593,21 @@ export default function VibeEditorStudio() {
           lyrics: sanitized.lyrics,
         };
       });
-    } else if (selectedItem.kind === 'header') {
-      updateConfig((prev) => ({
-        ...prev,
-        activeBar: { ...prev.activeBar, activateAt: t },
-      }));
-    } else if (selectedItem.kind === 'video02') {
-      updateConfig((prev) => {
-        const elapsed = Math.max(0, t - prev.activeBar.activateAt);
-        const nextStart = clamp(
-          prev.video02.trimStart + elapsed * prev.video02.speed,
-          0,
-          Math.max(0, prev.video02.trimEnd - 0.25)
-        );
-        return {
-          ...prev,
-          video02: { ...prev.video02, trimStart: Number(nextStart.toFixed(2)) },
-        };
-      });
-    } else if (selectedItem.kind === 'video01') {
-      updateConfig((prev) => {
-        const nextStart = clamp(
-          prev.video01.trimStart + t * prev.video01.speed,
-          0,
-          Math.max(0, prev.video01.trimEnd - 0.25)
-        );
-        return {
-          ...prev,
-          video01: { ...prev.video01, trimStart: Number(nextStart.toFixed(2)) },
-        };
-      });
-    } else if (selectedItem.kind === 'bgm') {
-      updateConfig((prev) => {
-        const nextStart = clamp(
-          prev.bgm.trimStart + t * prev.bgm.speed,
-          0,
-          prev.bgm.trimEnd - 0.5
-        );
-        return {
-          ...prev,
-          bgm: { ...prev.bgm, trimStart: Number(nextStart.toFixed(2)) },
-        };
-      });
-      setCurrentTime(0);
+      return;
     }
-  }, [currentTime, selectedItem, updateConfig]);
+
+    if (isMediaSelectedItem(selectedItem)) {
+      const track = selectedItem.kind;
+      const clip = getTrackClipById(config, track, selectedItem.clipId);
+      if (!clip) return;
+      updateConfig((prev) =>
+        trimMediaTrackClipLeft(prev, track, clip.id, t, timelineLimit)
+      );
+    }
+  }, [config, currentTime, selectedItem, timelineLimit, updateConfig]);
 
   const handleTrimRightAtPlayhead = useCallback(() => {
-    const t = Number(currentTime.toFixed(2));
+    const t = Number(currentTime.toFixed(3));
     if (selectedItem.kind === 'lyric') {
       const targetId = selectedItem.segmentId;
       updateConfig((prev) => {
@@ -1389,45 +1624,18 @@ export default function VibeEditorStudio() {
           lyrics: sanitized.lyrics,
         };
       });
-    } else if (selectedItem.kind === 'video02') {
-      updateConfig((prev) => {
-        const elapsed = Math.max(0.25, t - prev.activeBar.activateAt);
-        const nextEnd = clamp(
-          prev.video02.trimStart + elapsed * prev.video02.speed,
-          prev.video02.trimStart + 0.25,
-          prev.video02.duration
-        );
-        return {
-          ...prev,
-          video02: { ...prev.video02, trimEnd: Number(nextEnd.toFixed(2)) },
-        };
-      });
-    } else if (selectedItem.kind === 'video01') {
-      updateConfig((prev) => {
-        const nextEnd = clamp(
-          prev.video01.trimStart + Math.max(0.25, t) * prev.video01.speed,
-          prev.video01.trimStart + 0.25,
-          prev.video01.duration
-        );
-        return {
-          ...prev,
-          video01: { ...prev.video01, trimEnd: Number(nextEnd.toFixed(2)) },
-        };
-      });
-    } else if (selectedItem.kind === 'bgm') {
-      updateConfig((prev) => {
-        const nextEnd = clamp(
-          prev.bgm.trimStart + Math.max(0.5, t) * prev.bgm.speed,
-          prev.bgm.trimStart + 0.5,
-          prev.bgm.duration
-        );
-        return {
-          ...prev,
-          bgm: { ...prev.bgm, trimEnd: Number(nextEnd.toFixed(2)) },
-        };
-      });
+      return;
     }
-  }, [currentTime, selectedItem, updateConfig]);
+
+    if (isMediaSelectedItem(selectedItem)) {
+      const track = selectedItem.kind;
+      const clip = getTrackClipById(config, track, selectedItem.clipId);
+      if (!clip) return;
+      updateConfig((prev) =>
+        trimMediaTrackClipRight(prev, track, clip.id, t, timelineLimit)
+      );
+    }
+  }, [config, currentTime, selectedItem, timelineLimit, updateConfig]);
 
   // ================= FULL KEYBOARD SHORTCUTS =================
   // Ignore when focus is inside <input>, <textarea>, or RichTextEditor contentEditable!
@@ -1518,7 +1726,7 @@ export default function VibeEditorStudio() {
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedSegmentIds.length > 0) {
+        if (selectedSegmentIds.length > 0 || selectedItem.kind !== 'none') {
           e.preventDefault();
           handleDeleteSelected();
         }
@@ -1602,6 +1810,7 @@ export default function VibeEditorStudio() {
     isFullscreen,
     isProjectDrawerOpen,
     isTapSyncOpen,
+    selectedItem.kind,
     selectedSegmentIds.length,
     showStartupPicker,
     stepFrame,
@@ -1678,11 +1887,13 @@ export default function VibeEditorStudio() {
             duration: selection.bgmDuration,
             trimStart: 0,
             trimEnd: selection.bgmDuration,
+            clips: undefined,
           },
           header: {
             ...base.header,
             songTitle: parsedHeader.songTitle || base.header.songTitle,
             subtitle: parsedHeader.subtitle,
+            clips: undefined,
           },
           video01: {
             ...base.video01,
@@ -1693,6 +1904,7 @@ export default function VibeEditorStudio() {
             trimStart: 0,
             trimEnd: selection.video01Duration,
             crop: v1Crop,
+            clips: undefined,
           },
           video02: effectiveV2File
             ? {
@@ -1708,12 +1920,14 @@ export default function VibeEditorStudio() {
                   ? selection.video02Duration
                   : selection.video01Duration,
                 crop: v2Crop,
+                clips: undefined,
               }
             : {
                 ...base.video02,
                 sourceWidth: v2Width,
                 sourceHeight: v2Height,
                 crop: v2Crop,
+                clips: undefined,
               },
           activeBar: {
             ...base.activeBar,
@@ -2191,7 +2405,7 @@ export default function VibeEditorStudio() {
           if (!probeJson.configured) {
             failJob(
               probeJson.error ||
-                'Chưa kết nối BLOB_READ_WRITE_TOKEN trên Vercel. Vui lòng kiểm tra cấu hình Vercel Blob rồi bấm Thử lại.'
+                'Chưa tìm thấy biến BLOB_READ_WRITE_TOKEN (hoặc *_READ_WRITE_TOKEN) trên máy chủ Vercel. Vui lòng kiểm tra Storage → Blob rồi bấm Thử lại.'
             );
             return;
           }
@@ -2454,7 +2668,7 @@ export default function VibeEditorStudio() {
         const rawMsg =
           err instanceof Error ? err.message : 'Lỗi kết nối mạng khi tải tệp nguồn.';
         const cleanMsg = /retrieve the client token/i.test(rawMsg)
-          ? 'Không lấy được token tải tệp từ /api/blob/upload. Hãy kiểm tra BLOB_READ_WRITE_TOKEN trên Vercel rồi bấm Thử lại.'
+          ? 'Không lấy được token tải tệp từ /api/blob/upload. Hãy kiểm tra biến BLOB_READ_WRITE_TOKEN (hoặc *_READ_WRITE_TOKEN) trên Vercel và Redeploy rồi bấm Thử lại.'
           : rawMsg;
         failJob(cleanMsg);
       }
@@ -2578,6 +2792,7 @@ export default function VibeEditorStudio() {
           duration: prepared.duration,
           trimStart: 0,
           trimEnd: prepared.duration,
+          clips: undefined,
         },
         header: {
           ...prev.header,
@@ -2642,6 +2857,7 @@ export default function VibeEditorStudio() {
             trimStart: 0,
             trimEnd: dur,
             crop: centered,
+            clips: undefined,
           },
           video02: wasSharingV1
             ? {
@@ -2653,6 +2869,7 @@ export default function VibeEditorStudio() {
                 trimStart: 0,
                 trimEnd: dur,
                 crop: mirroredV2,
+                clips: undefined,
               }
             : {
                 ...prev.video02,
@@ -2714,6 +2931,7 @@ export default function VibeEditorStudio() {
             trimStart: 0,
             trimEnd: dur,
             crop: mirroredV2,
+            clips: undefined,
           },
           activeBar: {
             ...prev.activeBar,
@@ -2860,8 +3078,11 @@ export default function VibeEditorStudio() {
       selectedSegmentIds={selectedSegmentIds}
       currentTime={currentTime}
       programDuration={programDuration}
+      timelineLimit={timelineLimit}
       onOpenCropWorkspace={(target) => openCropSettings(target)}
       onDeleteSelected={handleDeleteSelected}
+      onSplitAtPlayhead={handleSplitAtPlayhead}
+      onDuplicateSelected={handleDuplicateSelected}
       onSelectItem={handleSelectItem}
       onOpenTapSync={() => {
         pausePlayback();

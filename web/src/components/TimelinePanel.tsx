@@ -28,23 +28,34 @@ import {
 } from 'lucide-react';
 import {
   LyricSegment,
+  MediaTrackKind,
   ProjectConfig,
+  TimelineMediaClip,
   VIDEO02_CROSSFADE_DURATION,
   computeTimelineLimit,
-  getEffectiveBgmDuration,
-  getEffectiveVideoDuration,
   getLongestTimelineObjectEnd,
+  getResolvedBgmClips,
+  getResolvedHeaderClips,
+  getResolvedTrackClips,
+  getResolvedVideo01Clips,
+  getResolvedVideo02Clips,
+  hasAdjacentPreviousClip,
   resolveHeaderConfig,
+  syncLegacyTrackFieldsFromClips,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import {
   collectTimelineSnapTargets,
+  getMediaClipSameTrackBounds,
   hasLaneCollision,
   insertEmptyLyricLaneAbove,
+  moveMediaTrackClip,
   sanitizeAllLyricLaneCollisions,
   snapIntervalEdges,
   snapSingleTimestamp,
   trimLyricSegmentLeft,
+  trimMediaTrackClipLeft,
+  trimMediaTrackClipRight,
 } from '../../../shared/timeline-utils';
 import { SelectedTimelineItem, TrackVisibilityState } from '@/lib/studio-types';
 import { formatTimecode } from '@/lib/audio-utils';
@@ -131,28 +142,21 @@ type ArmedClipKind =
       origLane: number;
       currentLane: number;
     }
-  | { kind: 'header-activate'; origActivateAt: number }
   | {
-      kind: 'v2-start' | 'v2-end';
-      origActivateAt: number;
-      origTrimEnd: number;
-      origTrimStart: number;
-      origSpeed: number;
-      origDuration: number;
+      kind: 'media-move';
+      track: MediaTrackKind;
+      clipId: string;
+      origStart: number;
+      origEnd: number;
     }
   | {
-      kind: 'v1-start' | 'v1-end';
-      origTrimEnd: number;
-      origTrimStart: number;
-      origSpeed: number;
-      origDuration: number;
-    }
-  | {
-      kind: 'bgm-end';
-      origTrimEnd: number;
-      origTrimStart: number;
-      origSpeed: number;
-      origDuration: number;
+      kind: 'media-start' | 'media-end';
+      track: MediaTrackKind;
+      clipId: string;
+      origStart: number;
+      origEnd: number;
+      minBound: number;
+      maxBound: number;
     };
 
 interface ActiveClipDrag {
@@ -221,6 +225,7 @@ export default function TimelinePanel({
   const [playheadScrub, setPlayheadScrub] = useState<PlayheadScrubState | null>(null);
   const [activeClipDrag, setActiveClipDrag] = useState<ActiveClipDrag | null>(null);
   const [holdingSegmentIds, setHoldingSegmentIds] = useState<Set<string>>(new Set());
+  const [holdingMediaClipKey, setHoldingMediaClipKey] = useState<string | null>(null);
   const [holdingLayerIndex, setHoldingLayerIndex] = useState<number | null>(null);
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [isResizingHeight, setIsResizingHeight] = useState(false);
@@ -395,6 +400,7 @@ export default function TimelinePanel({
     }
     pendingHoldRef.current = null;
     setHoldingSegmentIds(new Set());
+    setHoldingMediaClipKey(null);
   }, []);
 
   const clearPendingLayerHold = useCallback(() => {
@@ -504,7 +510,71 @@ export default function TimelinePanel({
     ]
   );
 
-  // Instant 0ms response for left & right trim/resize handles!
+  // 0.2s press-and-hold protection (or instant right-click drag) for BGM, Video 01, Video 02, and Header clips
+  const handleMediaClipPointerDown = useCallback(
+    (e: React.PointerEvent, track: MediaTrackKind, clip: TimelineMediaClip) => {
+      e.stopPropagation();
+      clearPendingHold();
+      clearOccupiedHover();
+
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) e.preventDefault();
+
+      onSelectItem({ kind: track, clipId: clip.id });
+
+      const target: ArmedClipKind = {
+        kind: 'media-move',
+        track,
+        clipId: clip.id,
+        origStart: clip.timelineStart,
+        origEnd: clip.timelineEnd,
+      };
+
+      if (e.button === 2) {
+        setActiveClipDrag({
+          target,
+          armedClientX: e.clientX,
+          armedClientY: e.clientY,
+          rightClickFree: true,
+          deltaSec: 0,
+          deltaLane: 0,
+          previewStart: clip.timelineStart,
+          previewEnd: clip.timelineEnd,
+        });
+        return;
+      }
+
+      setHoldingMediaClipKey(`${track}:${clip.id}`);
+      pendingHoldRef.current = {
+        target,
+        downX: e.clientX,
+        downY: e.clientY,
+        latestX: e.clientX,
+        latestY: e.clientY,
+      };
+
+      holdTimerRef.current = setTimeout(() => {
+        const pending = pendingHoldRef.current;
+        if (!pending) return;
+        setHoldingMediaClipKey(null);
+        setActiveClipDrag({
+          target: pending.target,
+          armedClientX: pending.latestX,
+          armedClientY: pending.latestY,
+          rightClickFree: false,
+          deltaSec: 0,
+          deltaLane: 0,
+          previewStart: clip.timelineStart,
+          previewEnd: clip.timelineEnd,
+        });
+        pendingHoldRef.current = null;
+        holdTimerRef.current = null;
+      }, HOLD_ARM_MS);
+    },
+    [clearOccupiedHover, clearPendingHold, onSelectItem]
+  );
+
+  // Instant 0ms response for left & right trim/resize handles across ALL 5 track types!
   const handleEdgePointerDown = useCallback(
     (e: React.PointerEvent, target: ArmedClipKind) => {
       e.stopPropagation();
@@ -516,14 +586,8 @@ export default function TimelinePanel({
 
       if (target.kind === 'lyric-start' || target.kind === 'lyric-end') {
         onToggleSelectSegment(target.segmentId, false, { deferMobileSwitch: true });
-      } else if (target.kind === 'header-activate') {
-        onSelectItem({ kind: 'header' });
-      } else if (target.kind === 'v2-start' || target.kind === 'v2-end') {
-        onSelectItem({ kind: 'video02' });
-      } else if (target.kind === 'v1-start' || target.kind === 'v1-end') {
-        onSelectItem({ kind: 'video01' });
-      } else if (target.kind === 'bgm-end') {
-        onSelectItem({ kind: 'bgm' });
+      } else if (target.kind === 'media-start' || target.kind === 'media-end') {
+        onSelectItem({ kind: target.track, clipId: target.clipId });
       }
 
       setActiveClipDrag({
@@ -965,189 +1029,86 @@ export default function TimelinePanel({
         return;
       }
 
-      if (t.kind === 'header-activate') {
+      if (t.kind === 'media-move') {
         const snapTargets = collectTimelineSnapTargets(config, {
+          excludeMediaClip: { track: t.track, clipId: t.clipId },
           includePlayheadTime: currentTime,
-          excludeV2Activate: true,
         });
-        const snapped = snapSingleTimestamp({
-          rawTime: t.origActivateAt + rawDeltaSec,
+        const clipDur = Math.max(0.2, t.origEnd - t.origStart);
+        const snapped = snapIntervalEdges({
+          rawStart: t.origStart + rawDeltaSec,
+          duration: clipDur,
           targets: snapTargets,
           pxPerSec,
           thresholdPx: 10,
           disableSnap: rightFree,
-          minTime: 0,
-          maxTime: Math.max(0.2, timelineLimit - 0.5),
-        });
-        const nextT0 = Number(snapped.time.toFixed(2));
-        setSnapGuideTime(snapped.snapGuideTime);
-        onUpdateConfig((prev) => ({
-          ...prev,
-          activeBar: {
-            ...prev.activeBar,
-            activateAt: nextT0,
-          },
-        }));
-        return;
-      }
-
-      if (t.kind === 'v2-start') {
-        const speed = Math.max(0.25, t.origSpeed || 1);
-        const origEffDur = Math.max(0.25, (t.origTrimEnd - t.origTrimStart) / speed);
-        const minEffDur = 0.25 / speed;
-        const maxEffDur = Math.max(minEffDur, t.origTrimEnd / speed);
-        const rawEffDur = clamp(origEffDur - rawDeltaSec, minEffDur, maxEffDur);
-        const snapTargets = collectTimelineSnapTargets(config, {
-          includePlayheadTime: currentTime,
-          excludeV2End: true,
-        });
-        const snappedRight = snapSingleTimestamp({
-          rawTime: t.origActivateAt + rawEffDur,
-          targets: snapTargets,
-          pxPerSec,
-          thresholdPx: 10,
-          disableSnap: rightFree,
-          minTime: t.origActivateAt + minEffDur,
-          maxTime: t.origActivateAt + maxEffDur,
-        });
-        setSnapGuideTime(snappedRight.snapGuideTime);
-        const resolvedEffDur = Math.max(minEffDur, snappedRight.time - t.origActivateAt);
-        onUpdateConfig((prev) => {
-          const nextTrimStart = clamp(
-            Number((t.origTrimEnd - resolvedEffDur * prev.video02.speed).toFixed(2)),
-            0,
-            Math.max(0, prev.video02.trimEnd - 0.25)
-          );
-          return {
-            ...prev,
-            video02: { ...prev.video02, trimStart: nextTrimStart },
-          };
-        });
-        return;
-      }
-
-      if (t.kind === 'v2-end') {
-        const speed = Math.max(0.25, t.origSpeed || 1);
-        const origEffDur = Math.max(0.25, (t.origTrimEnd - t.origTrimStart) / speed);
-        const minEffDur = 0.25 / speed;
-        const maxEffDur = Math.max(minEffDur, (t.origDuration - t.origTrimStart) / speed);
-        const snapTargets = collectTimelineSnapTargets(config, {
-          includePlayheadTime: currentTime,
-          excludeV2End: true,
-        });
-        const snappedRight = snapSingleTimestamp({
-          rawTime: t.origActivateAt + origEffDur + rawDeltaSec,
-          targets: snapTargets,
-          pxPerSec,
-          thresholdPx: 10,
-          disableSnap: rightFree,
-          minTime: t.origActivateAt + minEffDur,
-          maxTime: t.origActivateAt + maxEffDur,
-        });
-        setSnapGuideTime(snappedRight.snapGuideTime);
-        const resolvedEffDur = Math.max(minEffDur, snappedRight.time - t.origActivateAt);
-        onUpdateConfig((prev) => {
-          const nextTrimEnd = clamp(
-            Number((prev.video02.trimStart + resolvedEffDur * prev.video02.speed).toFixed(2)),
-            prev.video02.trimStart + 0.25,
-            prev.video02.duration
-          );
-          return {
-            ...prev,
-            video02: { ...prev.video02, trimEnd: nextTrimEnd },
-          };
-        });
-        return;
-      }
-
-      if (t.kind === 'v1-start') {
-        const speed = Math.max(0.25, t.origSpeed || 1);
-        const origEffEnd = Math.max(0.3, (t.origTrimEnd - t.origTrimStart) / speed);
-        const minEffEnd = 0.3 / speed;
-        const maxEffEnd = Math.max(minEffEnd, t.origTrimEnd / speed);
-        const rawEffEnd = clamp(origEffEnd - rawDeltaSec, minEffEnd, maxEffEnd);
-        const snapTargets = collectTimelineSnapTargets(config, {
-          includePlayheadTime: currentTime,
-          excludeV1End: true,
-        });
-        const snapped = snapSingleTimestamp({
-          rawTime: rawEffEnd,
-          targets: snapTargets,
-          pxPerSec,
-          thresholdPx: 10,
-          disableSnap: rightFree,
-          minTime: minEffEnd,
-          maxTime: maxEffEnd,
+          maxLimit: timelineLimit,
         });
         setSnapGuideTime(snapped.snapGuideTime);
-        onUpdateConfig((prev) => {
-          const nextTrimStart = clamp(
-            Number((t.origTrimEnd - snapped.time * prev.video01.speed).toFixed(2)),
-            0,
-            Math.max(0, prev.video01.trimEnd - 0.3)
-          );
-          return { ...prev, video01: { ...prev.video01, trimStart: nextTrimStart } };
-        });
+        setActiveClipDrag((prev) =>
+          prev
+            ? {
+                ...prev,
+                deltaSec: snapped.startTime - t.origStart,
+                previewStart: snapped.startTime,
+                previewEnd: snapped.endTime,
+              }
+            : null
+        );
         return;
       }
 
-      if (t.kind === 'v1-end') {
-        const speed = Math.max(0.25, t.origSpeed || 1);
-        const origEffEnd = Math.max(0.3, (t.origTrimEnd - t.origTrimStart) / speed);
-        const minEffEnd = 0.3 / speed;
-        const maxEffEnd = Math.max(minEffEnd, (t.origDuration - t.origTrimStart) / speed);
+      if (t.kind === 'media-start' || t.kind === 'media-end') {
         const snapTargets = collectTimelineSnapTargets(config, {
+          excludeMediaClip: { track: t.track, clipId: t.clipId },
           includePlayheadTime: currentTime,
-          excludeV1End: true,
         });
+
+        if (t.kind === 'media-start') {
+          const maxStart = Math.max(t.minBound, t.origEnd - 0.2);
+          const snapped = snapSingleTimestamp({
+            rawTime: t.origStart + rawDeltaSec,
+            targets: snapTargets,
+            pxPerSec,
+            thresholdPx: 10,
+            disableSnap: rightFree,
+            minTime: t.minBound,
+            maxTime: maxStart,
+          });
+          setSnapGuideTime(snapped.snapGuideTime);
+          setActiveClipDrag((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  previewStart: Number(snapped.time.toFixed(3)),
+                  previewEnd: t.origEnd,
+                }
+              : null
+          );
+          return;
+        }
+
+        const minEnd = Math.min(t.maxBound, t.origStart + 0.2);
         const snapped = snapSingleTimestamp({
-          rawTime: origEffEnd + rawDeltaSec,
+          rawTime: t.origEnd + rawDeltaSec,
           targets: snapTargets,
           pxPerSec,
           thresholdPx: 10,
           disableSnap: rightFree,
-          minTime: minEffEnd,
-          maxTime: maxEffEnd,
+          minTime: minEnd,
+          maxTime: t.maxBound,
         });
         setSnapGuideTime(snapped.snapGuideTime);
-        onUpdateConfig((prev) => {
-          const nextTrimEnd = clamp(
-            Number((prev.video01.trimStart + snapped.time * prev.video01.speed).toFixed(2)),
-            prev.video01.trimStart + 0.3,
-            prev.video01.duration
-          );
-          return { ...prev, video01: { ...prev.video01, trimEnd: nextTrimEnd } };
-        });
+        setActiveClipDrag((prev) =>
+          prev
+            ? {
+                ...prev,
+                previewStart: t.origStart,
+                previewEnd: Number(snapped.time.toFixed(3)),
+              }
+            : null
+        );
         return;
-      }
-
-      if (t.kind === 'bgm-end') {
-        const speed = Math.max(0.25, t.origSpeed || 1);
-        const origEffEnd = Math.max(0.5, (t.origTrimEnd - t.origTrimStart) / speed);
-        const minEffEnd = 0.5 / speed;
-        const maxEffEnd = Math.max(minEffEnd, (t.origDuration - t.origTrimStart) / speed);
-        const snapTargets = collectTimelineSnapTargets(config, {
-          includePlayheadTime: currentTime,
-          excludeBgmEnd: true,
-        });
-        const snapped = snapSingleTimestamp({
-          rawTime: origEffEnd + rawDeltaSec,
-          targets: snapTargets,
-          pxPerSec,
-          thresholdPx: 10,
-          disableSnap: rightFree,
-          minTime: minEffEnd,
-          maxTime: maxEffEnd,
-        });
-        setSnapGuideTime(snapped.snapGuideTime);
-        onUpdateConfig((prev) => {
-          const nextTrimEnd = clamp(
-            Number((prev.bgm.trimStart + snapped.time * prev.bgm.speed).toFixed(2)),
-            prev.bgm.trimStart + 0.5,
-            prev.bgm.duration
-          );
-          return { ...prev, bgm: { ...prev.bgm, trimEnd: nextTrimEnd } };
-        });
       }
     };
 
@@ -1251,6 +1212,30 @@ export default function TimelinePanel({
             lyrics: sanitized.lyrics,
           };
         });
+      } else if (snap && snap.target.kind === 'media-move') {
+        const { track, clipId, origStart } = snap.target;
+        const nextStart = snap.previewStart ?? Math.max(0, origStart + snap.deltaSec);
+        if (Math.abs(nextStart - origStart) > 1e-4) {
+          onUpdateConfig((prev) =>
+            moveMediaTrackClip(prev, track, clipId, nextStart, timelineLimit)
+          );
+        }
+      } else if (snap && snap.target.kind === 'media-start') {
+        const { track, clipId, origStart } = snap.target;
+        const nextStart = snap.previewStart ?? origStart;
+        if (Math.abs(nextStart - origStart) > 1e-4) {
+          onUpdateConfig((prev) =>
+            trimMediaTrackClipLeft(prev, track, clipId, nextStart, timelineLimit)
+          );
+        }
+      } else if (snap && snap.target.kind === 'media-end') {
+        const { track, clipId, origEnd } = snap.target;
+        const nextEnd = snap.previewEnd ?? origEnd;
+        if (Math.abs(nextEnd - origEnd) > 1e-4) {
+          onUpdateConfig((prev) =>
+            trimMediaTrackClipRight(prev, track, clipId, nextEnd, timelineLimit)
+          );
+        }
       }
 
       setActiveClipDrag(null);
@@ -1336,9 +1321,69 @@ export default function TimelinePanel({
     return list;
   }, [pxPerSec, timelineLimit]);
 
-  const v1EffDur = getEffectiveVideoDuration(config.video01);
-  const v2EffDur = getEffectiveVideoDuration(config.video02);
-  const bgmEffDur = getEffectiveBgmDuration(config.bgm);
+  const headerClips = useMemo(() => getResolvedHeaderClips(config), [config]);
+  const v2Clips = useMemo(() => getResolvedVideo02Clips(config), [config]);
+  const v1Clips = useMemo(() => getResolvedVideo01Clips(config), [config]);
+  const bgmClips = useMemo(() => getResolvedBgmClips(config), [config]);
+
+  const computeMediaEdgeBounds = useCallback(
+    (track: MediaTrackKind, clip: TimelineMediaClip): { minBound: number; maxBound: number } => {
+      const clips = getResolvedTrackClips(config, track);
+      const sameTrack = getMediaClipSameTrackBounds(clips, clip.id, timelineLimit);
+      let minBound = sameTrack.minStart;
+      let maxBound = sameTrack.maxEnd;
+      if (track === 'bgm' || track === 'video01') {
+        const mediaDur = track === 'bgm' ? config.bgm.duration : config.video01.duration;
+        const trackSpeed = track === 'bgm' ? config.bgm.speed : config.video01.speed;
+        const spd = Math.max(0.25, Math.min(4, clip.speed ?? trackSpeed ?? 1));
+        minBound = Math.max(minBound, clip.timelineStart - clip.sourceStart / spd);
+        const maxEff = Math.max(
+          0.2,
+          (Math.max(clip.sourceEnd, mediaDur || clip.sourceEnd) - clip.sourceStart) / spd
+        );
+        maxBound = Math.min(maxBound, clip.timelineStart + maxEff);
+      }
+      return {
+        minBound: Number(Math.max(0, minBound).toFixed(3)),
+        maxBound: Number(Math.max(minBound + 0.2, maxBound).toFixed(3)),
+      };
+    },
+    [config, timelineLimit]
+  );
+
+  const isMediaClipSelected = (
+    track: MediaTrackKind,
+    clip: TimelineMediaClip,
+    idx: number
+  ): boolean => {
+    if (selectedItem.kind !== track) return false;
+    if (selectedItem.clipId) return selectedItem.clipId === clip.id;
+    return idx === 0;
+  };
+
+  const getMediaClipDisplayState = (track: MediaTrackKind, clip: TimelineMediaClip) => {
+    const isDragging =
+      activeClipDrag !== null &&
+      (activeClipDrag.target.kind === 'media-move' ||
+        activeClipDrag.target.kind === 'media-start' ||
+        activeClipDrag.target.kind === 'media-end') &&
+      activeClipDrag.target.track === track &&
+      activeClipDrag.target.clipId === clip.id;
+    const isHolding = holdingMediaClipKey === `${track}:${clip.id}`;
+    const effStart = isDragging
+      ? (activeClipDrag.previewStart ?? clip.timelineStart)
+      : clip.timelineStart;
+    const effEnd = isDragging
+      ? (activeClipDrag.previewEnd ?? clip.timelineEnd)
+      : clip.timelineEnd;
+    return { isDragging, isHolding, effStart, effEnd };
+  };
+
+  const hasDeletableSelection =
+    selectedSegmentIds.length > 0 || selectedItem.kind !== 'none';
+  const deletableSelectionCount =
+    selectedSegmentIds.length > 0 ? selectedSegmentIds.length : selectedItem.kind !== 'none' ? 1 : 0;
+
   const playheadLeft = currentTime * pxPerSec;
   const t0Left = config.activeBar.activateAt * pxPerSec;
   const lyricsSectionHeight = hasLyricsWorkspace
@@ -1367,13 +1412,30 @@ export default function TimelinePanel({
 
   const handleLockT0AtPlayhead = useCallback(() => {
     const nextT0 = Number(clamp(currentTime, 0, Math.max(0.2, timelineLimit - 0.4)).toFixed(2));
-    onUpdateConfig((prev) => ({
-      ...prev,
-      activeBar: {
-        ...prev.activeBar,
-        activateAt: nextT0,
-      },
-    }));
+    onUpdateConfig((prev) => {
+      let next: ProjectConfig = {
+        ...prev,
+        activeBar: {
+          ...prev.activeBar,
+          activateAt: nextT0,
+        },
+      };
+      if (Array.isArray(prev.header.clips) && prev.header.clips.length === 1) {
+        const h0 = prev.header.clips[0];
+        const nextEnd = Math.max(nextT0 + 0.5, h0.timelineEnd);
+        next = syncLegacyTrackFieldsFromClips(next, 'header', [
+          { ...h0, timelineStart: nextT0, timelineEnd: nextEnd },
+        ]);
+      }
+      if (Array.isArray(prev.video02.clips) && prev.video02.clips.length === 1) {
+        const v0 = prev.video02.clips[0];
+        const nextEnd = Math.max(nextT0 + 0.5, v0.timelineEnd);
+        next = syncLegacyTrackFieldsFromClips(next, 'video02', [
+          { ...v0, timelineStart: nextT0, timelineEnd: nextEnd },
+        ]);
+      }
+      return next;
+    });
   }, [currentTime, onUpdateConfig, timelineLimit]);
 
   const toggleLyricsOnly = () => {
@@ -1402,7 +1464,7 @@ export default function TimelinePanel({
 
       {/* Apple Timeline Control Strip */}
       <div className="h-9 px-2.5 sm:px-3.5 border-b border-white/[0.08] bg-[#111114] flex items-center justify-between gap-2 text-xs overflow-x-auto shrink-0">
-        {/* Left Editing Actions */}
+        {/* Left Editing Actions (Universal across BGM, Video 01, Video 02, Header & Lyrics) */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             id="timeline-lock-t0-btn"
@@ -1412,10 +1474,21 @@ export default function TimelinePanel({
             className="h-7 px-2.5 rounded-lg bg-[#FFD60A]/14 hover:bg-[#FFD60A]/24 border border-[#FFD60A]/35 text-[11.5px] font-medium text-[#FFD60A] flex items-center gap-1.5 transition-colors"
           >
             <Sparkles className="w-3 h-3 shrink-0" />
-            <span>Đặt T0 tại Playhead</span>
+            <span>Đặt T0</span>
             <span className="font-mono tabular-nums text-[10.5px] text-white/80">
               ({config.activeBar.activateAt.toFixed(2)}s)
             </span>
+          </button>
+
+          <button
+            id="timeline-split-btn"
+            type="button"
+            onClick={onSplitAtPlayhead}
+            title="Tách đối tượng đang chọn tại Playhead (Ctrl+B — hỗ trợ BGM, Video 01, Video 02, Tiêu đề & Lyrics)"
+            className="h-7 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11.5px] font-medium text-white/90 hover:text-white flex items-center gap-1.5 transition-colors"
+          >
+            <Scissors className="w-3 h-3 text-[#0A84FF]" />
+            <span className="hidden sm:inline">Tách</span>
           </button>
 
           <button
@@ -1426,7 +1499,7 @@ export default function TimelinePanel({
             className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
           >
             <ArrowLeftToLine className="w-3 h-3 text-[#0A84FF]" />
-            <span className="hidden sm:inline">Cắt đầu (Q)</span>
+            <span className="hidden md:inline">Cắt đầu (Q)</span>
           </button>
 
           <button
@@ -1437,82 +1510,70 @@ export default function TimelinePanel({
             className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
           >
             <ArrowRightToLine className="w-3 h-3 text-[#0A84FF]" />
-            <span className="hidden sm:inline">Cắt cuối (W)</span>
+            <span className="hidden md:inline">Cắt cuối (W)</span>
           </button>
 
-          {!hasLyricsWorkspace && onAddFirstLyric && (
+          <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
+
+          <button
+            id="timeline-copy-btn"
+            type="button"
+            onClick={onCopySelected}
+            title="Sao chép đối tượng đang chọn (Ctrl+C)"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+          >
+            <Copy className="w-3 h-3" />
+            <span className="hidden lg:inline">Chép</span>
+          </button>
+          <button
+            id="timeline-paste-btn"
+            type="button"
+            onClick={onPasteAtPlayhead}
+            title="Dán tại Playhead (Ctrl+V)"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+          >
+            <ClipboardPaste className="w-3 h-3" />
+            <span className="hidden lg:inline">Dán</span>
+          </button>
+          <button
+            id="timeline-duplicate-btn"
+            type="button"
+            onClick={onDuplicateSelected}
+            title="Nhân bản đối tượng đang chọn (Ctrl+D)"
+            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1 transition-colors"
+          >
+            <Files className="w-3 h-3 text-[#0A84FF]" />
+            <span className="hidden lg:inline">Nhân bản</span>
+          </button>
+
+          {hasDeletableSelection && (
             <button
-              id="timeline-add-lyrics-btn"
+              id="timeline-delete-selected-btn"
               type="button"
-              onClick={onAddFirstLyric}
-              title="Mở thêm rãnh Lyrics tùy chọn nếu bạn muốn chèn lời bài hát"
-              className="h-7 px-2.5 rounded-lg bg-white/[0.045] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/65 hover:text-white flex items-center gap-1 transition-colors"
+              onClick={onDeleteSelected}
+              title="Xóa đối tượng đang chọn (Delete / Backspace)"
+              className="h-7 px-2.5 rounded-lg bg-[#FF453A]/15 hover:bg-[#FF453A]/25 border border-[#FF453A]/35 text-[11.5px] text-[#FF6961] font-medium flex items-center gap-1 transition-colors"
             >
-              <Plus className="w-3 h-3 text-[#0A84FF]" />
-              <span>Thêm Lyrics</span>
+              <Trash2 className="w-3 h-3" />
+              <span className="tabular-nums">
+                Xóa{deletableSelectionCount > 1 ? ` (${deletableSelectionCount})` : ''}
+              </span>
             </button>
           )}
 
-          {hasLyricsWorkspace && (
+          {!hasLyricsWorkspace && onAddFirstLyric && (
             <>
               <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
-
               <button
-                id="timeline-split-btn"
+                id="timeline-add-lyrics-btn"
                 type="button"
-                onClick={onSplitAtPlayhead}
-                title="Tách tại Playhead (Ctrl+B)"
-                className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1.5 transition-colors"
+                onClick={onAddFirstLyric}
+                title="Mở thêm rãnh Lyrics tùy chọn nếu bạn muốn chèn lời bài hát"
+                className="h-7 px-2.5 rounded-lg bg-white/[0.045] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/65 hover:text-white flex items-center gap-1 transition-colors"
               >
-                <Scissors className="w-3 h-3 text-[#0A84FF]" />
-                <span className="hidden sm:inline">Tách</span>
+                <Plus className="w-3 h-3 text-[#0A84FF]" />
+                <span>Thêm Lyrics</span>
               </button>
-
-              <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
-
-              <button
-                id="timeline-copy-btn"
-                type="button"
-                onClick={onCopySelected}
-                title="Sao chép đối tượng (Ctrl+C)"
-                className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-              >
-                <Copy className="w-3 h-3" />
-                <span className="hidden md:inline">Chép</span>
-              </button>
-              <button
-                id="timeline-paste-btn"
-                type="button"
-                onClick={onPasteAtPlayhead}
-                title="Dán tại Playhead (Ctrl+V)"
-                className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-colors"
-              >
-                <ClipboardPaste className="w-3 h-3" />
-                <span className="hidden md:inline">Dán</span>
-              </button>
-              <button
-                id="timeline-duplicate-btn"
-                type="button"
-                onClick={onDuplicateSelected}
-                title="Nhân bản thẳng hàng lên tầng trên (Ctrl+D)"
-                className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-[11.5px] text-white/85 hover:text-white flex items-center gap-1.5 transition-colors"
-              >
-                <Files className="w-3 h-3 text-[#0A84FF]" />
-                <span className="hidden sm:inline">Nhân bản</span>
-              </button>
-
-              {selectedSegmentIds.length > 0 && (
-                <button
-                  id="timeline-delete-selected-btn"
-                  type="button"
-                  onClick={onDeleteSelected}
-                  title="Xóa đối tượng đang chọn (Delete / Backspace)"
-                  className="h-7 px-2.5 rounded-lg bg-[#FF453A]/15 hover:bg-[#FF453A]/25 border border-[#FF453A]/35 text-[11.5px] text-[#FF6961] font-medium flex items-center gap-1 transition-colors"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span className="tabular-nums">Xóa ({selectedSegmentIds.length})</span>
-                </button>
-              )}
             </>
           )}
         </div>
@@ -2122,7 +2183,7 @@ export default function TimelinePanel({
               </div>
             )}
 
-            {/* Track 1: Tiêu đề & Ngôi sao (Header) — Anchored at T0 (`activateAt`) */}
+            {/* Track 1: Tiêu đề & Ngôi sao (Header) — Multi-Clip Freely Movable, Trimmable & Splittable */}
             {headerTrackVisible && (
               <div
                 onPointerDown={(e) => {
@@ -2132,67 +2193,100 @@ export default function TimelinePanel({
                 }}
                 className="h-9 border-b border-white/[0.06] relative shrink-0"
               >
-                <div
-                  style={{
-                    left: `${t0Left}px`,
-                    width: `${Math.max(
-                      32,
-                      (Math.max(lastObjectEnd, config.activeBar.activateAt + 1) -
-                        config.activeBar.activateAt) *
-                        pxPerSec
-                    )}px`,
-                    opacity:
-                      activeClipDrag?.target.kind === 'header-activate'
-                        ? 0.55
-                        : resolvedHeader.enabled
-                          ? 1
-                          : 0.45,
-                    transition:
-                      activeClipDrag?.target.kind === 'header-activate'
-                        ? 'none'
-                        : EASED_TRANSITION,
-                  }}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onSelectItem({ kind: 'header' });
-                  }}
-                  className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden cursor-pointer ${
-                    selectedItem.kind === 'header'
-                      ? 'bg-[#382E12] border-white/90 ring-1 ring-[#FFD60A]/75'
-                      : 'bg-[#28210E]/90 border-[#FFD60A]/35 hover:border-[#FFD60A]/65'
-                  }`}
-                >
-                  {/* Draggable Start Edge Handle for Beat-Drop T0 */}
-                  <div
-                    onPointerDown={(e) =>
-                      handleEdgePointerDown(e, {
-                        kind: 'header-activate',
-                        origActivateAt: config.activeBar.activateAt,
-                      })
-                    }
-                    title="Kéo cạnh đầu để chỉnh trực tiếp mốc lên nhạc T0 khớp với sóng âm BGM"
-                    className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#FFD60A]/45 cursor-ew-resize"
-                  >
-                    <span className="w-[2px] h-3.5 rounded-full bg-[#FFD60A]" />
-                  </div>
+                {headerClips.map((clip, idx) => {
+                  const { isDragging, isHolding, effStart, effEnd } = getMediaClipDisplayState(
+                    'header',
+                    clip
+                  );
+                  const isSel = isMediaClipSelected('header', clip, idx);
+                  const clipDur = Math.max(0.2, effEnd - effStart);
 
-                  <div className="flex items-center gap-1.5 min-w-0 pl-1 pointer-events-none">
-                    <span className="px-1.5 py-[0.5px] rounded bg-[#FFD60A]/18 text-[#FFD60A] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
-                      {cleanHeaderSubtitle ? '3 dòng' : '2 dòng'}
-                    </span>
-                    <span className="text-[11px] font-medium text-white/95 truncate">
-                      {headerClipSummary}
-                    </span>
-                  </div>
+                  return (
+                    <div
+                      key={clip.id}
+                      data-track-clip={`header:${clip.id}`}
+                      style={{
+                        left: `${effStart * pxPerSec}px`,
+                        width: `${Math.max(24, clipDur * pxPerSec)}px`,
+                        opacity: isDragging ? 0.55 : resolvedHeader.enabled ? 1 : 0.45,
+                        transition: isDragging ? 'none' : EASED_TRANSITION,
+                        zIndex: isDragging ? 15 : isSel ? 10 : 5,
+                      }}
+                      onPointerDown={(e) => handleMediaClipPointerDown(e, 'header', clip)}
+                      title="Nhấn để chỉnh Tiêu đề · Giữ 0.2s hoặc Chuột phải kéo để di chuyển · Ctrl+B tách tại Playhead"
+                      className={`group/clip absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden touch-none ${
+                        isDragging
+                          ? 'cursor-grabbing bg-[#4A3D16] border-white ring-2 ring-[#FFD60A] shadow-xl'
+                          : isHolding
+                            ? 'cursor-grab bg-[#423614] border-white/85 ring-1 ring-[#FFD60A]'
+                            : isSel
+                              ? 'cursor-pointer bg-[#382E12] border-white/90 ring-1 ring-[#FFD60A]/75 shadow-md'
+                              : 'cursor-pointer bg-[#28210E]/90 border-[#FFD60A]/35 hover:border-[#FFD60A]/65'
+                      }`}
+                    >
+                      {/* Instant 0ms Left Trim Handle */}
+                      <div
+                        onPointerDown={(e) => {
+                          const bounds = computeMediaEdgeBounds('header', clip);
+                          handleEdgePointerDown(e, {
+                            kind: 'media-start',
+                            track: 'header',
+                            clipId: clip.id,
+                            origStart: clip.timelineStart,
+                            origEnd: clip.timelineEnd,
+                            minBound: bounds.minBound,
+                            maxBound: bounds.maxBound,
+                          });
+                        }}
+                        title="Kéo cạnh đầu (0ms) để chỉnh điểm bắt đầu Tiêu đề (Q cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                        className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#FFD60A]/45 cursor-ew-resize"
+                      >
+                        <span className="w-[2px] h-3.5 rounded-full bg-[#FFD60A]" />
+                      </div>
 
-                  <span className="text-[10px] font-mono tabular-nums text-[#FFD60A] pointer-events-none shrink-0">
-                    T0={config.activeBar.activateAt.toFixed(2)}s
-                  </span>
-                </div>
+                      <div className="flex items-center gap-1.5 min-w-0 pl-1 pointer-events-none">
+                        <span className="px-1.5 py-[0.5px] rounded bg-[#FFD60A]/18 text-[#FFD60A] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
+                          {headerClips.length > 1
+                            ? `#${idx + 1}`
+                            : cleanHeaderSubtitle
+                              ? '3 dòng'
+                              : '2 dòng'}
+                        </span>
+                        <span className="text-[11px] font-medium text-white/95 truncate">
+                          {headerClipSummary}
+                        </span>
+                      </div>
+
+                      <span className="text-[10px] font-mono tabular-nums text-[#FFD60A] pointer-events-none shrink-0 pr-1">
+                        {effStart.toFixed(1)}s–{effEnd.toFixed(1)}s
+                      </span>
+
+                      {/* Instant 0ms Right Trim Handle */}
+                      <div
+                        onPointerDown={(e) => {
+                          const bounds = computeMediaEdgeBounds('header', clip);
+                          handleEdgePointerDown(e, {
+                            kind: 'media-end',
+                            track: 'header',
+                            clipId: clip.id,
+                            origStart: clip.timelineStart,
+                            origEnd: clip.timelineEnd,
+                            minBound: bounds.minBound,
+                            maxBound: bounds.maxBound,
+                          });
+                        }}
+                        title="Kéo cạnh cuối (0ms) để chỉnh điểm kết thúc Tiêu đề (W cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                        className="absolute right-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#FFD60A]/45 cursor-ew-resize"
+                      >
+                        <span className="w-[2px] h-3.5 rounded-full bg-[#FFD60A]" />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
-            {/* Track 2: Video 02 (Hàng 2/5) — Synced to T0 with Instant 0ms Left & Right Trim Handles */}
+            {/* Track 2: Video 02 (Hàng 2/5) — Multi-Clip Freely Movable, Trimmable & Splittable */}
             {trackVisibility.video02 && (
               <div
                 onPointerDown={(e) => {
@@ -2202,141 +2296,133 @@ export default function TimelinePanel({
                 }}
                 className="h-9 border-b border-white/[0.06] relative shrink-0"
               >
-                <div
-                  style={{
-                    left: `${t0Left}px`,
-                    width: `${Math.max(
-                      32,
-                      Math.min(v2EffDur, Math.max(0.3, timelineLimit - config.activeBar.activateAt)) *
-                        pxPerSec
-                    )}px`,
-                    opacity:
-                      activeClipDrag?.target.kind === 'v2-start' ||
-                      activeClipDrag?.target.kind === 'v2-end'
-                        ? 0.55
-                        : 1,
-                    transition:
-                      activeClipDrag?.target.kind === 'v2-start' ||
-                      activeClipDrag?.target.kind === 'v2-end' ||
-                      activeClipDrag?.target.kind === 'header-activate'
-                        ? 'none'
-                        : EASED_TRANSITION,
-                  }}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onSelectItem({ kind: 'video02' });
-                  }}
-                  className={`group/v2 absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden cursor-pointer ${
-                    selectedItem.kind === 'video02'
-                      ? 'bg-[#153824] border-white/90 ring-1 ring-[#30D158]/70'
-                      : 'bg-[#122B1D]/85 border-[#30D158]/35 hover:border-[#30D158]/65'
-                  }`}
-                >
-                  {/* Visual 0.25s Fade-In Wedge Overlay */}
-                  <div
-                    style={{
-                      width: `${Math.max(16, Math.round(VIDEO02_CROSSFADE_DURATION * pxPerSec))}px`,
-                    }}
-                    className="absolute left-0 top-0 bottom-0 pointer-events-none overflow-hidden"
-                  >
-                    <svg
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      className="w-full h-full"
+                {v2Clips.map((clip, idx) => {
+                  const { isDragging, isHolding, effStart, effEnd } = getMediaClipDisplayState(
+                    'video02',
+                    clip
+                  );
+                  const isSel = isMediaClipSelected('video02', clip, idx);
+                  const clipDur = Math.max(0.2, effEnd - effStart);
+                  const adjacentPrev = hasAdjacentPreviousClip(v2Clips, clip);
+
+                  return (
+                    <div
+                      key={clip.id}
+                      data-track-clip={`video02:${clip.id}`}
+                      style={{
+                        left: `${effStart * pxPerSec}px`,
+                        width: `${Math.max(24, clipDur * pxPerSec)}px`,
+                        opacity: isDragging ? 0.55 : 1,
+                        transition: isDragging ? 'none' : EASED_TRANSITION,
+                        zIndex: isDragging ? 15 : isSel ? 10 : 5,
+                      }}
+                      onPointerDown={(e) => handleMediaClipPointerDown(e, 'video02', clip)}
+                      title="Nhấn để chỉnh Video 02 · Giữ 0.2s hoặc Chuột phải kéo để di chuyển · Ctrl+B tách tại Playhead"
+                      className={`group/v2 absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden touch-none ${
+                        isDragging
+                          ? 'cursor-grabbing bg-[#1C4A30] border-white ring-2 ring-[#30D158] shadow-xl'
+                          : isHolding
+                            ? 'cursor-grab bg-[#19422B] border-white/85 ring-1 ring-[#30D158]'
+                            : isSel
+                              ? 'cursor-pointer bg-[#153824] border-white/90 ring-1 ring-[#30D158]/70 shadow-md'
+                              : 'cursor-pointer bg-[#122B1D]/85 border-[#30D158]/35 hover:border-[#30D158]/65'
+                      }`}
                     >
-                      <polygon
-                        points="0,100 100,0 0,0"
-                        fill="rgba(0, 0, 0, 0.42)"
-                      />
-                      <line
-                        x1="0"
-                        y1="100"
-                        x2="100"
-                        y2="0"
-                        stroke="#30D158"
-                        strokeWidth="3"
-                        strokeOpacity="0.85"
-                      />
-                    </svg>
-                  </div>
+                      {/* Visual 0.25s Fade-In Wedge Overlay (hidden on seamless continuation cuts) */}
+                      {!adjacentPrev && (
+                        <div
+                          style={{
+                            width: `${Math.max(
+                              14,
+                              Math.round(VIDEO02_CROSSFADE_DURATION * pxPerSec)
+                            )}px`,
+                          }}
+                          className="absolute left-0 top-0 bottom-0 pointer-events-none overflow-hidden"
+                        >
+                          <svg
+                            viewBox="0 0 100 100"
+                            preserveAspectRatio="none"
+                            className="w-full h-full"
+                          >
+                            <polygon points="0,100 100,0 0,0" fill="rgba(0, 0, 0, 0.42)" />
+                            <line
+                              x1="0"
+                              y1="100"
+                              x2="100"
+                              y2="0"
+                              stroke="#30D158"
+                              strokeWidth="3"
+                              strokeOpacity="0.85"
+                            />
+                          </svg>
+                        </div>
+                      )}
 
-                  {/* Instant 0ms Left Trim Handle (v2.trimStart) */}
-                  <div
-                    id="timeline-v2-trim-start-handle"
-                    onPointerDown={(e) =>
-                      handleEdgePointerDown(e, {
-                        kind: 'v2-start',
-                        origActivateAt: config.activeBar.activateAt,
-                        origTrimEnd: config.video02.trimEnd,
-                        origTrimStart: config.video02.trimStart,
-                        origSpeed: config.video02.speed,
-                        origDuration: config.video02.duration,
-                      })
-                    }
-                    title="Kéo cạnh đầu (0ms) để cắt bỏ phần thừa đầu Video 02 (Q cắt tại Playhead · Chuột phải bỏ bắt dính)"
-                    className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
-                  >
-                    <span className="w-[2px] h-3.5 rounded-full bg-[#30D158]" />
-                  </div>
+                      {/* Instant 0ms Left Trim Handle */}
+                      <div
+                        id={idx === 0 ? 'timeline-v2-trim-start-handle' : undefined}
+                        onPointerDown={(e) => {
+                          const bounds = computeMediaEdgeBounds('video02', clip);
+                          handleEdgePointerDown(e, {
+                            kind: 'media-start',
+                            track: 'video02',
+                            clipId: clip.id,
+                            origStart: clip.timelineStart,
+                            origEnd: clip.timelineEnd,
+                            minBound: bounds.minBound,
+                            maxBound: bounds.maxBound,
+                          });
+                        }}
+                        title="Kéo cạnh đầu (0ms) để cắt bỏ phần thừa đầu Video 02 (Q cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                        className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
+                      >
+                        <span className="w-[2px] h-3.5 rounded-full bg-[#30D158]" />
+                      </div>
 
-                  <div className="flex items-center gap-1.5 min-w-0 pl-1.5 z-[1] pointer-events-none">
-                    <span className="px-1.5 py-[0.5px] rounded bg-[#30D158]/20 text-[#30D158] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
-                      Fade 0.25s
-                    </span>
-                    <span className="text-[11px] font-medium text-white/90 truncate tabular-nums">
-                      Hàng 2/5 · {config.video02.fileName} ({config.video02.trimStart.toFixed(1)}s–
-                      {config.video02.trimEnd.toFixed(1)}s)
-                    </span>
-                  </div>
+                      <div className="flex items-center gap-1.5 min-w-0 pl-1.5 z-[1] pointer-events-none">
+                        {!adjacentPrev && (
+                          <span className="px-1.5 py-[0.5px] rounded bg-[#30D158]/20 text-[#30D158] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
+                            Fade 0.25s
+                          </span>
+                        )}
+                        <span className="text-[11px] font-medium text-white/90 truncate tabular-nums">
+                          {v2Clips.length > 1 ? `V2 #${idx + 1} · ` : 'Hàng 2/5 · '}
+                          {config.video02.fileName} ({clip.sourceStart.toFixed(1)}s–
+                          {clip.sourceEnd.toFixed(1)}s)
+                        </span>
+                      </div>
 
-                  <span className="text-[10px] font-mono tabular-nums text-[#30D158] pointer-events-none shrink-0 pr-1 z-[1]">
-                    {v2EffDur.toFixed(1)}s
-                  </span>
+                      <span className="text-[10px] font-mono tabular-nums text-[#30D158] pointer-events-none shrink-0 pr-1 z-[1]">
+                        {clipDur.toFixed(1)}s
+                      </span>
 
-                  {/* Instant 0ms Right Trim Handle (v2.trimEnd) */}
-                  <div
-                    id="timeline-v2-trim-end-handle"
-                    onPointerDown={(e) =>
-                      handleEdgePointerDown(e, {
-                        kind: 'v2-end',
-                        origActivateAt: config.activeBar.activateAt,
-                        origTrimEnd: config.video02.trimEnd,
-                        origTrimStart: config.video02.trimStart,
-                        origSpeed: config.video02.speed,
-                        origDuration: config.video02.duration,
-                      })
-                    }
-                    title="Kéo cạnh cuối (0ms) để cắt bỏ phần thừa cuối Video 02 (W cắt tại Playhead · Chuột phải bỏ bắt dính)"
-                    className="absolute right-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
-                  >
-                    <span className="w-[2px] h-3.5 rounded-full bg-[#30D158]" />
-                  </div>
-                </div>
-
-                {config.activeBar.activateAt + v2EffDur < lastObjectEnd - 0.05 && (
-                  <div
-                    style={{
-                      left: `${(config.activeBar.activateAt + v2EffDur) * pxPerSec}px`,
-                      width: `${Math.max(
-                        12,
-                        (lastObjectEnd - (config.activeBar.activateAt + v2EffDur)) * pxPerSec
-                      )}px`,
-                    }}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      onSelectItem({ kind: 'video02' });
-                    }}
-                    className="absolute top-1.5 bottom-1.5 rounded-r-[6px] border border-dashed border-[#30D158]/25 bg-[#30D158]/[0.04] px-2 flex items-center overflow-hidden cursor-pointer"
-                  >
-                    <span className="text-[10px] text-[#30D158]/65 truncate pointer-events-none tabular-nums">
-                      ↻ Lặp đoạn cắt ({v2EffDur.toFixed(1)}s)
-                    </span>
-                  </div>
-                )}
+                      {/* Instant 0ms Right Trim Handle */}
+                      <div
+                        id={idx === 0 ? 'timeline-v2-trim-end-handle' : undefined}
+                        onPointerDown={(e) => {
+                          const bounds = computeMediaEdgeBounds('video02', clip);
+                          handleEdgePointerDown(e, {
+                            kind: 'media-end',
+                            track: 'video02',
+                            clipId: clip.id,
+                            origStart: clip.timelineStart,
+                            origEnd: clip.timelineEnd,
+                            minBound: bounds.minBound,
+                            maxBound: bounds.maxBound,
+                          });
+                        }}
+                        title="Kéo cạnh cuối (0ms) để cắt hoặc kéo dài Video 02 (W cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                        className="absolute right-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#30D158]/50 cursor-ew-resize"
+                      >
+                        <span className="w-[2px] h-3.5 rounded-full bg-[#30D158]" />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
 
-            {/* Video 01 Track — Instant 0ms Left & Right Trim Handles */}
+            {/* Track 3: Video 01 (145:108) — Multi-Clip Freely Movable, Trimmable & Splittable */}
             {trackVisibility.video01 && (
               <div
                 onPointerDown={(e) => {
@@ -2346,92 +2432,110 @@ export default function TimelinePanel({
                 }}
                 className="h-9 border-b border-white/[0.06] relative shrink-0"
               >
-                <div
-                  style={{
-                    left: '0px',
-                    width: `${Math.max(28, v1EffDur * pxPerSec)}px`,
-                    opacity:
-                      activeClipDrag?.target.kind === 'v1-start' ||
-                      activeClipDrag?.target.kind === 'v1-end'
-                        ? 0.55
-                        : 1,
-                    transition:
-                      activeClipDrag?.target.kind === 'v1-start' ||
-                      activeClipDrag?.target.kind === 'v1-end'
-                        ? 'none'
-                        : EASED_TRANSITION,
-                  }}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onSelectItem({ kind: 'video01' });
-                  }}
-                  className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden cursor-pointer ${
-                    selectedItem.kind === 'video01'
-                      ? 'bg-[#172B46] border-white/90 ring-1 ring-[#0A84FF]/70'
-                      : 'bg-[#142238]/85 border-[#0A84FF]/35 hover:border-[#0A84FF]/65'
-                  }`}
-                >
-                  {/* Instant 0ms Left Trim Handle (v1.trimStart) */}
-                  <div
-                    id="timeline-v1-trim-start-handle"
-                    onPointerDown={(e) =>
-                      handleEdgePointerDown(e, {
-                        kind: 'v1-start',
-                        origTrimEnd: config.video01.trimEnd,
-                        origTrimStart: config.video01.trimStart,
-                        origSpeed: config.video01.speed,
-                        origDuration: config.video01.duration,
-                      })
-                    }
-                    title="Kéo cạnh đầu (0ms) để cắt bỏ phần thừa đầu Video 01 (Q cắt tại Playhead · Chuột phải bỏ bắt dính)"
-                    className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize"
-                  >
-                    <span className="w-[2px] h-3.5 rounded-full bg-[#0A84FF]" />
-                  </div>
+                {v1Clips.map((clip, idx) => {
+                  const { isDragging, isHolding, effStart, effEnd } = getMediaClipDisplayState(
+                    'video01',
+                    clip
+                  );
+                  const isSel = isMediaClipSelected('video01', clip, idx);
+                  const clipDur = Math.max(0.2, effEnd - effStart);
+                  const clipSpd = clip.speed ?? config.video01.speed;
 
-                  <span className="text-[11px] font-medium text-white/90 truncate pointer-events-none tabular-nums pl-1">
-                    {config.video01.fileName} ({config.video01.trimStart.toFixed(1)}s–
-                    {config.video01.trimEnd.toFixed(1)}s · {config.video01.speed.toFixed(2)}×)
-                  </span>
+                  return (
+                    <div
+                      key={clip.id}
+                      data-track-clip={`video01:${clip.id}`}
+                      style={{
+                        left: `${effStart * pxPerSec}px`,
+                        width: `${Math.max(24, clipDur * pxPerSec)}px`,
+                        opacity: isDragging ? 0.55 : 1,
+                        transition: isDragging ? 'none' : EASED_TRANSITION,
+                        zIndex: isDragging ? 15 : isSel ? 10 : 5,
+                      }}
+                      onPointerDown={(e) => handleMediaClipPointerDown(e, 'video01', clip)}
+                      title="Nhấn để chỉnh Video 01 · Giữ 0.2s hoặc Chuột phải kéo để di chuyển · Ctrl+B tách tại Playhead"
+                      className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden touch-none ${
+                        isDragging
+                          ? 'cursor-grabbing bg-[#1F3A60] border-white ring-2 ring-[#0A84FF] shadow-xl'
+                          : isHolding
+                            ? 'cursor-grab bg-[#1B3457] border-white/85 ring-1 ring-[#0A84FF]'
+                            : isSel
+                              ? 'cursor-pointer bg-[#172B46] border-white/90 ring-1 ring-[#0A84FF]/70 shadow-md'
+                              : 'cursor-pointer bg-[#142238]/85 border-[#0A84FF]/35 hover:border-[#0A84FF]/65'
+                      }`}
+                    >
+                      {/* Instant 0ms Left Trim Handle */}
+                      <div
+                        id={idx === 0 ? 'timeline-v1-trim-start-handle' : undefined}
+                        onPointerDown={(e) => {
+                          const bounds = computeMediaEdgeBounds('video01', clip);
+                          handleEdgePointerDown(e, {
+                            kind: 'media-start',
+                            track: 'video01',
+                            clipId: clip.id,
+                            origStart: clip.timelineStart,
+                            origEnd: clip.timelineEnd,
+                            minBound: bounds.minBound,
+                            maxBound: bounds.maxBound,
+                          });
+                        }}
+                        title="Kéo cạnh đầu (0ms) để cắt bỏ phần thừa đầu Video 01 (Q cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                        className="absolute left-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize"
+                      >
+                        <span className="w-[2px] h-3.5 rounded-full bg-[#0A84FF]" />
+                      </div>
 
-                  <span className="text-[10px] font-mono tabular-nums text-[#5AC8FA] pointer-events-none shrink-0 pr-1">
-                    {v1EffDur.toFixed(1)}s
-                  </span>
+                      <span className="text-[11px] font-medium text-white/90 truncate pointer-events-none tabular-nums pl-1">
+                        {v1Clips.length > 1 ? `V1 #${idx + 1} · ` : ''}
+                        {config.video01.fileName} ({clip.sourceStart.toFixed(1)}s–
+                        {clip.sourceEnd.toFixed(1)}s · {clipSpd.toFixed(2)}×)
+                      </span>
 
-                  {/* Instant 0ms Right Trim Handle (v1.trimEnd) */}
-                  <div
-                    id="timeline-v1-trim-end-handle"
-                    onPointerDown={(e) =>
-                      handleEdgePointerDown(e, {
-                        kind: 'v1-end',
-                        origTrimEnd: config.video01.trimEnd,
-                        origTrimStart: config.video01.trimStart,
-                        origSpeed: config.video01.speed,
-                        origDuration: config.video01.duration,
-                      })
-                    }
-                    title="Kéo cạnh cuối (0ms) để cắt bỏ phần thừa cuối Video 01 (W cắt tại Playhead · Chuột phải bỏ bắt dính)"
-                    className="absolute right-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize"
-                  >
-                    <span className="w-[2px] h-3.5 rounded-full bg-[#0A84FF]" />
-                  </div>
-                </div>
+                      <span className="text-[10px] font-mono tabular-nums text-[#5AC8FA] pointer-events-none shrink-0 pr-1">
+                        {clipDur.toFixed(1)}s
+                      </span>
 
-                {v1EffDur < lastObjectEnd - 0.05 && (
-                  <div
-                    style={{
-                      left: `${v1EffDur * pxPerSec}px`,
-                      width: `${(lastObjectEnd - v1EffDur) * pxPerSec}px`,
-                    }}
-                    className="absolute top-1.5 bottom-1.5 rounded-r-[6px] border border-dashed border-white/[0.12] bg-white/[0.02] px-2 flex items-center overflow-hidden pointer-events-none"
-                  >
-                    <span className="text-[10px] text-white/40 truncate">Giữ khung cuối</span>
-                  </div>
-                )}
+                      {/* Instant 0ms Right Trim Handle */}
+                      <div
+                        id={idx === 0 ? 'timeline-v1-trim-end-handle' : undefined}
+                        onPointerDown={(e) => {
+                          const bounds = computeMediaEdgeBounds('video01', clip);
+                          handleEdgePointerDown(e, {
+                            kind: 'media-end',
+                            track: 'video01',
+                            clipId: clip.id,
+                            origStart: clip.timelineStart,
+                            origEnd: clip.timelineEnd,
+                            minBound: bounds.minBound,
+                            maxBound: bounds.maxBound,
+                          });
+                        }}
+                        title="Kéo cạnh cuối (0ms) để cắt bỏ phần thừa cuối Video 01 (W cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                        className="absolute right-0 top-0 bottom-0 w-3 z-10 flex items-center justify-center hover:bg-[#0A84FF]/50 cursor-ew-resize"
+                      >
+                        <span className="w-[2px] h-3.5 rounded-full bg-[#0A84FF]" />
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {!Array.isArray(config.video01.clips) &&
+                  v1Clips.length === 1 &&
+                  v1Clips[0].timelineEnd < lastObjectEnd - 0.05 && (
+                    <div
+                      style={{
+                        left: `${v1Clips[0].timelineEnd * pxPerSec}px`,
+                        width: `${(lastObjectEnd - v1Clips[0].timelineEnd) * pxPerSec}px`,
+                      }}
+                      className="absolute top-1.5 bottom-1.5 rounded-r-[6px] border border-dashed border-white/[0.12] bg-white/[0.02] px-2 flex items-center overflow-hidden pointer-events-none"
+                    >
+                      <span className="text-[10px] text-white/40 truncate">Giữ khung cuối</span>
+                    </div>
+                  )}
               </div>
             )}
 
-            {/* Track 4: Nhạc nền BGM — High-Detail Waveform for Beat-Drop T0 Alignment */}
+            {/* Track 4: Nhạc nền BGM — Multi-Clip Freely Movable, Trimmable & Splittable with Per-Clip Sliced Waveform */}
             {trackVisibility.bgm && (
               <div
                 onPointerDown={(e) => {
@@ -2441,67 +2545,125 @@ export default function TimelinePanel({
                 }}
                 className={`${hasLyricsWorkspace ? 'h-12' : 'h-14'} relative shrink-0`}
               >
-                <div
-                  style={{
-                    left: '0px',
-                    width: `${Math.max(20, bgmEffDur * pxPerSec)}px`,
-                    opacity: activeClipDrag?.target.kind === 'bgm-end' ? 0.55 : 1,
-                    transition:
-                      activeClipDrag?.target.kind === 'bgm-end' ? 'none' : EASED_TRANSITION,
-                  }}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    onSelectItem({ kind: 'bgm' });
-                  }}
-                  className={`absolute top-1 bottom-1 rounded-[8px] border px-2.5 flex flex-col justify-between overflow-hidden cursor-pointer ${
-                    selectedItem.kind === 'bgm'
-                      ? 'bg-[#132C3D] border-white/90 ring-1 ring-[#0A84FF]/70'
-                      : 'bg-[#102330]/90 border-[#0A84FF]/30 hover:border-[#0A84FF]/60'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[10px] text-white/80 z-10 pointer-events-none pt-0.5 tabular-nums">
-                    <span className="truncate font-medium">
-                      {config.bgm.fileName} ({config.bgm.speed.toFixed(2)}× ·{' '}
-                      {Math.round(config.bgm.volume * 100)}%)
-                    </span>
-                    <span className="font-mono text-white/55">{bgmEffDur.toFixed(2)}s</span>
-                  </div>
+                {bgmClips.map((clip, idx) => {
+                  const { isDragging, isHolding, effStart, effEnd } = getMediaClipDisplayState(
+                    'bgm',
+                    clip
+                  );
+                  const isSel = isMediaClipSelected('bgm', clip, idx);
+                  const clipDur = Math.max(0.2, effEnd - effStart);
+                  const clipSpd = clip.speed ?? config.bgm.speed;
+                  const clipVol = clip.volume ?? config.bgm.volume;
+                  const totalBgmSrc = Math.max(0.2, config.bgm.duration || clip.sourceEnd || 1);
+                  const startIdx = Math.floor(
+                    clamp(clip.sourceStart / totalBgmSrc, 0, 0.98) * waveformPeaks.length
+                  );
+                  const endIdx = Math.max(
+                    startIdx + 4,
+                    Math.ceil(clamp(clip.sourceEnd / totalBgmSrc, 0.02, 1) * waveformPeaks.length)
+                  );
+                  const slicedPeaks = waveformPeaks.slice(
+                    startIdx,
+                    Math.min(waveformPeaks.length, endIdx)
+                  );
 
-                  <div
-                    className={`${
-                      hasLyricsWorkspace ? 'h-5' : 'h-7'
-                    } w-full flex items-end gap-[1px] pb-0.5 pointer-events-none`}
-                  >
-                    {waveformPeaks.map((peak, idx) => {
-                      const isBeatPeak = peak >= 0.72;
-                      return (
-                        <div
-                          key={idx}
-                          style={{ height: `${Math.max(8, Math.round(peak * 100))}%` }}
-                          className={`flex-1 min-w-[1px] rounded-t-[1px] ${
-                            isBeatPeak ? 'bg-[#5AC8FA]/95' : 'bg-[#0A84FF]/65'
-                          }`}
-                        />
-                      );
-                    })}
-                  </div>
+                  return (
+                    <div
+                      key={clip.id}
+                      data-track-clip={`bgm:${clip.id}`}
+                      style={{
+                        left: `${effStart * pxPerSec}px`,
+                        width: `${Math.max(24, clipDur * pxPerSec)}px`,
+                        opacity: isDragging ? 0.55 : 1,
+                        transition: isDragging ? 'none' : EASED_TRANSITION,
+                        zIndex: isDragging ? 15 : isSel ? 10 : 5,
+                      }}
+                      onPointerDown={(e) => handleMediaClipPointerDown(e, 'bgm', clip)}
+                      title="Nhấn để chỉnh Nhạc nền BGM · Giữ 0.2s hoặc Chuột phải kéo để di chuyển · Ctrl+B tách tại Playhead"
+                      className={`absolute top-1 bottom-1 rounded-[8px] border px-2.5 flex flex-col justify-between overflow-hidden touch-none ${
+                        isDragging
+                          ? 'cursor-grabbing bg-[#1B3E57] border-white ring-2 ring-[#0A84FF] shadow-xl'
+                          : isHolding
+                            ? 'cursor-grab bg-[#17364B] border-white/85 ring-1 ring-[#0A84FF]'
+                            : isSel
+                              ? 'cursor-pointer bg-[#132C3D] border-white/90 ring-1 ring-[#0A84FF]/70 shadow-md'
+                              : 'cursor-pointer bg-[#102330]/90 border-[#0A84FF]/30 hover:border-[#0A84FF]/60'
+                      }`}
+                    >
+                      {/* Instant 0ms Left Trim Handle */}
+                      <div
+                        id={idx === 0 ? 'timeline-bgm-trim-start-handle' : undefined}
+                        onPointerDown={(e) => {
+                          const bounds = computeMediaEdgeBounds('bgm', clip);
+                          handleEdgePointerDown(e, {
+                            kind: 'media-start',
+                            track: 'bgm',
+                            clipId: clip.id,
+                            origStart: clip.timelineStart,
+                            origEnd: clip.timelineEnd,
+                            minBound: bounds.minBound,
+                            maxBound: bounds.maxBound,
+                          });
+                        }}
+                        title="Kéo cạnh đầu (0ms) để cắt phần đầu BGM (Q cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                        className="absolute left-0 top-0 bottom-0 w-2.5 hover:bg-[#0A84FF]/50 flex items-center justify-center cursor-ew-resize z-20"
+                      >
+                        <span className="w-[2px] h-4 rounded-full bg-white/60" />
+                      </div>
 
-                  <div
-                    onPointerDown={(e) =>
-                      handleEdgePointerDown(e, {
-                        kind: 'bgm-end',
-                        origTrimEnd: config.bgm.trimEnd,
-                        origTrimStart: config.bgm.trimStart,
-                        origSpeed: config.bgm.speed,
-                        origDuration: config.bgm.duration,
-                      })
-                    }
-                    title="Kéo để cắt điểm kết thúc BGM"
-                    className="absolute right-0 top-0 bottom-0 w-2.5 hover:bg-[#0A84FF]/50 flex items-center justify-center cursor-ew-resize z-20"
-                  >
-                    <span className="w-[2px] h-4 rounded-full bg-white/60" />
-                  </div>
-                </div>
+                      <div className="flex items-center justify-between text-[10px] text-white/80 z-10 pointer-events-none pt-0.5 pl-1 pr-1 tabular-nums">
+                        <span className="truncate font-medium">
+                          {bgmClips.length > 1 ? `#${idx + 1} · ` : ''}
+                          {config.bgm.fileName} ({clipSpd.toFixed(2)}× · {Math.round(clipVol * 100)}
+                          %)
+                        </span>
+                        <span className="font-mono text-white/55 shrink-0 ml-1">
+                          {clipDur.toFixed(2)}s
+                        </span>
+                      </div>
+
+                      <div
+                        className={`${
+                          hasLyricsWorkspace ? 'h-5' : 'h-7'
+                        } w-full flex items-end gap-[1px] pb-0.5 pointer-events-none`}
+                      >
+                        {slicedPeaks.map((peak, pIdx) => {
+                          const isBeatPeak = peak >= 0.72;
+                          return (
+                            <div
+                              key={pIdx}
+                              style={{ height: `${Math.max(8, Math.round(peak * 100))}%` }}
+                              className={`flex-1 min-w-[1px] rounded-t-[1px] ${
+                                isBeatPeak ? 'bg-[#5AC8FA]/95' : 'bg-[#0A84FF]/65'
+                              }`}
+                            />
+                          );
+                        })}
+                      </div>
+
+                      {/* Instant 0ms Right Trim Handle */}
+                      <div
+                        id={idx === 0 ? 'timeline-bgm-trim-end-handle' : undefined}
+                        onPointerDown={(e) => {
+                          const bounds = computeMediaEdgeBounds('bgm', clip);
+                          handleEdgePointerDown(e, {
+                            kind: 'media-end',
+                            track: 'bgm',
+                            clipId: clip.id,
+                            origStart: clip.timelineStart,
+                            origEnd: clip.timelineEnd,
+                            minBound: bounds.minBound,
+                            maxBound: bounds.maxBound,
+                          });
+                        }}
+                        title="Kéo cạnh cuối (0ms) để cắt điểm kết thúc BGM (W cắt tại Playhead · Chuột phải bỏ bắt dính)"
+                        className="absolute right-0 top-0 bottom-0 w-2.5 hover:bg-[#0A84FF]/50 flex items-center justify-center cursor-ew-resize z-20"
+                      >
+                        <span className="w-[2px] h-4 rounded-full bg-white/60" />
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
 

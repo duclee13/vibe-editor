@@ -7,10 +7,10 @@ export type CropWorkspaceTarget = 'video01' | 'video02' | 'strip';
 
 export type SelectedTimelineItem =
   | { kind: 'lyric'; segmentId: string }
-  | { kind: 'header' }
-  | { kind: 'video02' }
-  | { kind: 'video01' }
-  | { kind: 'bgm' }
+  | { kind: 'header'; clipId?: string }
+  | { kind: 'video02'; clipId?: string }
+  | { kind: 'video01'; clipId?: string }
+  | { kind: 'bgm'; clipId?: string }
   | { kind: 'none' };
 
 export interface LoadedMediaStatus {

@@ -1,8 +1,14 @@
 import {
   LyricSegment,
+  MediaTrackKind,
   ProjectConfig,
-  getEffectiveBgmDuration,
-  getEffectiveVideoDuration,
+  TimelineMediaClip,
+  getResolvedBgmClips,
+  getResolvedHeaderClips,
+  getResolvedTrackClips,
+  getResolvedVideo01Clips,
+  getResolvedVideo02Clips,
+  syncLegacyTrackFieldsFromClips,
 } from './schema';
 import { clamp } from './easing';
 
@@ -419,6 +425,7 @@ export function collectTimelineSnapTargets(
   config: ProjectConfig,
   options?: {
     excludeSegmentIds?: string | Set<string>;
+    excludeMediaClip?: { track: MediaTrackKind; clipId: string };
     includePlayheadTime?: number | null;
     excludeV2Activate?: boolean;
     excludeV2End?: boolean;
@@ -427,22 +434,27 @@ export function collectTimelineSnapTargets(
   }
 ): number[] {
   const targets = new Set<number>([0]);
+  const exMedia = options?.excludeMediaClip;
 
-  if (!options?.excludeV2Activate) {
-    targets.add(Number(config.activeBar.activateAt.toFixed(4)));
+  if (!options?.excludeV2Activate && Number.isFinite(config.activeBar.activateAt)) {
+    targets.add(Number(Math.max(0, config.activeBar.activateAt).toFixed(4)));
   }
-  if (!options?.excludeV2End) {
-    const v2End =
-      Math.max(0, config.activeBar.activateAt || 0) +
-      getEffectiveVideoDuration(config.video02);
-    targets.add(Number(v2End.toFixed(4)));
-  }
-  if (!options?.excludeV1End) {
-    targets.add(Number(getEffectiveVideoDuration(config.video01).toFixed(4)));
-  }
-  if (!options?.excludeBgmEnd) {
-    targets.add(Number(getEffectiveBgmDuration(config.bgm).toFixed(4)));
-  }
+
+  const addClips = (track: MediaTrackKind, clips: TimelineMediaClip[]) => {
+    for (const c of clips) {
+      if (exMedia && exMedia.track === track && exMedia.clipId === c.id) continue;
+      if (track === 'video02' && options?.excludeV2End) continue;
+      if (track === 'video01' && options?.excludeV1End) continue;
+      if (track === 'bgm' && options?.excludeBgmEnd) continue;
+      targets.add(Number(Math.max(0, c.timelineStart).toFixed(4)));
+      targets.add(Number(Math.max(0, c.timelineEnd).toFixed(4)));
+    }
+  };
+
+  addClips('header', getResolvedHeaderClips(config));
+  addClips('video02', getResolvedVideo02Clips(config));
+  addClips('video01', getResolvedVideo01Clips(config));
+  addClips('bgm', getResolvedBgmClips(config));
 
   const excl = options?.excludeSegmentIds;
   for (const seg of config.lyrics) {
@@ -664,3 +676,482 @@ export function trimLyricSegmentLeft(
     }),
   };
 }
+
+// ================= UNIVERSAL MEDIA & HEADER CLIP OPERATIONS =================
+
+const MIN_MEDIA_CLIP_DUR = 0.2;
+
+function getTrackMeta(config: ProjectConfig, track: MediaTrackKind): {
+  defaultSpeed: number;
+  maxSourceDur: number | null;
+  allowsLoopExtend: boolean;
+} {
+  if (track === 'bgm') {
+    return {
+      defaultSpeed: Math.max(0.25, Math.min(4, config.bgm.speed || 1)),
+      maxSourceDur: Math.max(0.2, config.bgm.duration || 10),
+      allowsLoopExtend: false,
+    };
+  }
+  if (track === 'video01') {
+    return {
+      defaultSpeed: Math.max(0.25, Math.min(4, config.video01.speed || 1)),
+      maxSourceDur: Math.max(0.2, config.video01.duration || 10),
+      allowsLoopExtend: false,
+    };
+  }
+  if (track === 'video02') {
+    return {
+      defaultSpeed: Math.max(0.25, Math.min(4, config.video02.speed || 1)),
+      maxSourceDur: Math.max(0.2, config.video02.duration || 10),
+      allowsLoopExtend: true,
+    };
+  }
+  return {
+    defaultSpeed: 1,
+    maxSourceDur: null,
+    allowsLoopExtend: true,
+  };
+}
+
+/**
+ * Resolves single-row track overlaps by keeping `priorityClipId` strictly at its dropped
+ * `[timelineStart, timelineEnd]` position and gently pushing colliding clips to the right.
+ */
+export function resolveMediaTrackOverlap(
+  clips: TimelineMediaClip[],
+  priorityClipId?: string
+): TimelineMediaClip[] {
+  if (clips.length <= 1) {
+    return clips.map((c) => ({ ...c }));
+  }
+
+  const priority = priorityClipId ? clips.find((c) => c.id === priorityClipId) : undefined;
+  const others = clips
+    .filter((c) => !priority || c.id !== priority.id)
+    .map((c) => ({ ...c }))
+    .sort((a, b) => a.timelineStart - b.timelineStart);
+
+  if (!priority) {
+    const out: TimelineMediaClip[] = [];
+    for (const c of others) {
+      const prev = out[out.length - 1];
+      const dur = Math.max(MIN_MEDIA_CLIP_DUR, c.timelineEnd - c.timelineStart);
+      if (prev && c.timelineStart < prev.timelineEnd - OVERLAP_EPSILON) {
+        const nextStart = Number(prev.timelineEnd.toFixed(3));
+        out.push({
+          ...c,
+          timelineStart: nextStart,
+          timelineEnd: Number((nextStart + dur).toFixed(3)),
+        });
+      } else {
+        out.push(c);
+      }
+    }
+    return out;
+  }
+
+  const placed: TimelineMediaClip[] = [{ ...priority }];
+  const sortedAll = [...others].sort((a, b) => a.timelineStart - b.timelineStart);
+
+  for (const clip of sortedAll) {
+    const dur = Math.max(MIN_MEDIA_CLIP_DUR, clip.timelineEnd - clip.timelineStart);
+    let candStart = Math.max(0, clip.timelineStart);
+    let candEnd = candStart + dur;
+
+    // Push past any already-placed clip it overlaps with (cascading cleanly rightward)
+    let adjusted = true;
+    let guard = 0;
+    while (adjusted && guard < placed.length + 4) {
+      adjusted = false;
+      guard++;
+      const sortedPlaced = [...placed].sort((a, b) => a.timelineStart - b.timelineStart);
+      for (const existing of sortedPlaced) {
+        if (intervalsOverlap(candStart, candEnd, existing.timelineStart, existing.timelineEnd)) {
+          candStart = Number(existing.timelineEnd.toFixed(3));
+          candEnd = Number((candStart + dur).toFixed(3));
+          adjusted = true;
+          break;
+        }
+      }
+    }
+
+    placed.push({
+      ...clip,
+      timelineStart: Number(candStart.toFixed(3)),
+      timelineEnd: Number(candEnd.toFixed(3)),
+    });
+  }
+
+  return placed.sort((a, b) => a.timelineStart - b.timelineStart || a.timelineEnd - b.timelineEnd);
+}
+
+/**
+ * Computes hard non-overlapping `[minStart, maxEnd]` neighbor bounds for resizing a media/header clip.
+ */
+export function getMediaClipSameTrackBounds(
+  clips: TimelineMediaClip[],
+  clipId: string,
+  timelineLimit: number
+): { minStart: number; maxEnd: number } {
+  const target = clips.find((c) => c.id === clipId);
+  if (!target) {
+    return { minStart: 0, maxEnd: timelineLimit };
+  }
+
+  let minStart = 0;
+  let maxEnd = timelineLimit;
+  for (const other of clips) {
+    if (other.id === clipId) continue;
+    if (other.timelineEnd <= target.timelineStart + 0.005) {
+      minStart = Math.max(minStart, other.timelineEnd);
+    } else if (other.timelineStart >= target.timelineEnd - 0.005) {
+      maxEnd = Math.min(maxEnd, other.timelineStart);
+    }
+  }
+
+  return {
+    minStart: Number(Math.max(0, minStart).toFixed(3)),
+    maxEnd: Number(Math.max(minStart + MIN_MEDIA_CLIP_DUR, maxEnd).toFixed(3)),
+  };
+}
+
+export function moveMediaTrackClip(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  clipId: string,
+  newTimelineStart: number,
+  timelineLimit: number
+): ProjectConfig {
+  const clips = getResolvedTrackClips(config, track);
+  const target = clips.find((c) => c.id === clipId);
+  if (!target) return config;
+
+  const dur = Math.max(MIN_MEDIA_CLIP_DUR, target.timelineEnd - target.timelineStart);
+  const clampedStart = Number(
+    clamp(newTimelineStart, 0, Math.max(0, timelineLimit - dur)).toFixed(3)
+  );
+  const clampedEnd = Number((clampedStart + dur).toFixed(3));
+
+  const nextClips = resolveMediaTrackOverlap(
+    clips.map((c) =>
+      c.id === clipId
+        ? { ...c, timelineStart: clampedStart, timelineEnd: clampedEnd }
+        : c
+    ),
+    clipId
+  );
+
+  return syncLegacyTrackFieldsFromClips(config, track, nextClips);
+}
+
+export function trimMediaTrackClipLeft(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  clipId: string,
+  newTimelineStart: number,
+  timelineLimit: number
+): ProjectConfig {
+  const clips = getResolvedTrackClips(config, track);
+  const target = clips.find((c) => c.id === clipId);
+  if (!target) return config;
+
+  const meta = getTrackMeta(config, track);
+  const speed = Math.max(0.25, Math.min(4, target.speed ?? meta.defaultSpeed));
+  const bounds = getMediaClipSameTrackBounds(clips, clipId, timelineLimit);
+
+  const origTlDur = Math.max(MIN_MEDIA_CLIP_DUR, target.timelineEnd - target.timelineStart);
+  const origSrcSpan = Math.max(0.05, target.sourceEnd - target.sourceStart);
+  const maxStart = Math.max(bounds.minStart, target.timelineEnd - MIN_MEDIA_CLIP_DUR);
+
+  let minAllowedStart = bounds.minStart;
+  if (!meta.allowsLoopExtend) {
+    // Cannot extend left past sourceStart = 0
+    const maxExtendLeftSec = target.sourceStart / speed;
+    minAllowedStart = Math.max(bounds.minStart, target.timelineStart - maxExtendLeftSec);
+  }
+
+  const clampedStart = Number(clamp(newTimelineStart, minAllowedStart, maxStart).toFixed(3));
+  const delta = clampedStart - target.timelineStart;
+
+  let nextSourceStart = target.sourceStart;
+  let nextSourceEnd = target.sourceEnd;
+
+  if (track === 'header') {
+    nextSourceStart = Number(Math.max(0, target.sourceStart + delta).toFixed(3));
+    nextSourceEnd = Number(
+      Math.max(nextSourceStart + MIN_MEDIA_CLIP_DUR, nextSourceStart + (target.timelineEnd - clampedStart)).toFixed(3)
+    );
+  } else if (!meta.allowsLoopExtend) {
+    nextSourceStart = Number(
+      clamp(target.sourceStart + delta * speed, 0, Math.max(0, target.sourceEnd - 0.1)).toFixed(3)
+    );
+  } else {
+    // Video 02: update sourceStart when inside non-looping range; otherwise keep valid loop window
+    const isNonLooped = origTlDur <= origSrcSpan / speed + 0.08;
+    if (isNonLooped) {
+      const candSrcStart = target.sourceStart + delta * speed;
+      if (candSrcStart >= 0 && candSrcStart <= target.sourceEnd - 0.1) {
+        nextSourceStart = Number(candSrcStart.toFixed(3));
+      }
+    }
+  }
+
+  const nextClips = clips.map((c) =>
+    c.id === clipId
+      ? {
+          ...c,
+          timelineStart: clampedStart,
+          sourceStart: nextSourceStart,
+          sourceEnd: nextSourceEnd,
+        }
+      : c
+  );
+
+  return syncLegacyTrackFieldsFromClips(config, track, nextClips);
+}
+
+export function trimMediaTrackClipRight(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  clipId: string,
+  newTimelineEnd: number,
+  timelineLimit: number
+): ProjectConfig {
+  const clips = getResolvedTrackClips(config, track);
+  const target = clips.find((c) => c.id === clipId);
+  if (!target) return config;
+
+  const meta = getTrackMeta(config, track);
+  const speed = Math.max(0.25, Math.min(4, target.speed ?? meta.defaultSpeed));
+  const bounds = getMediaClipSameTrackBounds(clips, clipId, timelineLimit);
+
+  const minEnd = Math.min(bounds.maxEnd, target.timelineStart + MIN_MEDIA_CLIP_DUR);
+  let maxAllowedEnd = bounds.maxEnd;
+  if (!meta.allowsLoopExtend && meta.maxSourceDur !== null) {
+    const maxEffDur = Math.max(MIN_MEDIA_CLIP_DUR, (meta.maxSourceDur - target.sourceStart) / speed);
+    maxAllowedEnd = Math.min(bounds.maxEnd, target.timelineStart + maxEffDur);
+  }
+
+  const clampedEnd = Number(clamp(newTimelineEnd, minEnd, Math.max(minEnd, maxAllowedEnd)).toFixed(3));
+  const nextTlDur = Math.max(MIN_MEDIA_CLIP_DUR, clampedEnd - target.timelineStart);
+
+  let nextSourceEnd = target.sourceEnd;
+  if (track === 'header') {
+    nextSourceEnd = Number((target.sourceStart + nextTlDur).toFixed(3));
+  } else if (!meta.allowsLoopExtend && meta.maxSourceDur !== null) {
+    nextSourceEnd = Number(
+      clamp(target.sourceStart + nextTlDur * speed, target.sourceStart + 0.1, meta.maxSourceDur).toFixed(3)
+    );
+  } else if (meta.maxSourceDur !== null) {
+    // Video 02: if shortened inside source range, keep sourceEnd matched; if extended beyond source, keep full sourceEnd & loop seamlessly
+    const origTlDur = Math.max(MIN_MEDIA_CLIP_DUR, target.timelineEnd - target.timelineStart);
+    const origSrcSpan = Math.max(0.05, target.sourceEnd - target.sourceStart);
+    const wasNonLooped = origTlDur <= origSrcSpan / speed + 0.08;
+    const neededSrcEnd = target.sourceStart + nextTlDur * speed;
+    if (wasNonLooped && neededSrcEnd <= meta.maxSourceDur + 0.01) {
+      nextSourceEnd = Number(
+        clamp(neededSrcEnd, target.sourceStart + 0.1, meta.maxSourceDur).toFixed(3)
+      );
+    }
+  }
+
+  const nextClips = clips.map((c) =>
+    c.id === clipId
+      ? {
+          ...c,
+          timelineEnd: clampedEnd,
+          sourceEnd: nextSourceEnd,
+        }
+      : c
+  );
+
+  return syncLegacyTrackFieldsFromClips(config, track, nextClips);
+}
+
+export function splitMediaTrackClipAtTime(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  clipId: string,
+  splitTime: number
+): { config: ProjectConfig; rightClipId: string | null } {
+  const clips = getResolvedTrackClips(config, track);
+  const target = clips.find((c) => c.id === clipId);
+  if (!target) {
+    return { config, rightClipId: null };
+  }
+
+  const safeSplit = Number(splitTime.toFixed(3));
+  if (
+    safeSplit <= target.timelineStart + 0.15 ||
+    safeSplit >= target.timelineEnd - 0.15
+  ) {
+    return { config, rightClipId: null };
+  }
+
+  const meta = getTrackMeta(config, track);
+  const speed = Math.max(0.25, Math.min(4, target.speed ?? meta.defaultSpeed));
+  const leftDur = safeSplit - target.timelineStart;
+  const totalDur = target.timelineEnd - target.timelineStart;
+  const srcSpan = Math.max(0.05, target.sourceEnd - target.sourceStart);
+
+  const rightId = `${track}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+  let leftClip: TimelineMediaClip;
+  let rightClip: TimelineMediaClip;
+
+  if (track === 'header') {
+    const midSrc = Number((target.sourceStart + leftDur).toFixed(3));
+    leftClip = {
+      ...target,
+      timelineEnd: safeSplit,
+      sourceEnd: midSrc,
+    };
+    rightClip = {
+      ...target,
+      id: rightId,
+      timelineStart: safeSplit,
+      sourceStart: midSrc,
+      sourceEnd: Number((target.sourceStart + totalDur).toFixed(3)),
+    };
+  } else if (!meta.allowsLoopExtend) {
+    const midSrc = Number(
+      clamp(
+        target.sourceStart + leftDur * speed,
+        target.sourceStart + 0.05,
+        Math.max(target.sourceStart + 0.05, target.sourceEnd - 0.05)
+      ).toFixed(3)
+    );
+    leftClip = {
+      ...target,
+      timelineEnd: safeSplit,
+      sourceEnd: midSrc,
+    };
+    rightClip = {
+      ...target,
+      id: rightId,
+      timelineStart: safeSplit,
+      sourceStart: midSrc,
+    };
+  } else {
+    // Video 02: partition source cleanly when non-looped; keep loop window when looped
+    const isNonLooped = totalDur * speed <= srcSpan + 0.08;
+    if (isNonLooped && target.sourceEnd - target.sourceStart > 0.12) {
+      const midSrc = Number(
+        clamp(
+          target.sourceStart + leftDur * speed,
+          target.sourceStart + 0.05,
+          Math.max(target.sourceStart + 0.05, target.sourceEnd - 0.05)
+        ).toFixed(3)
+      );
+      leftClip = {
+        ...target,
+        timelineEnd: safeSplit,
+        sourceEnd: midSrc,
+      };
+      rightClip = {
+        ...target,
+        id: rightId,
+        timelineStart: safeSplit,
+        sourceStart: midSrc,
+      };
+    } else {
+      leftClip = {
+        ...target,
+        timelineEnd: safeSplit,
+      };
+      rightClip = {
+        ...target,
+        id: rightId,
+        timelineStart: safeSplit,
+      };
+    }
+  }
+
+  const nextClips = clips.flatMap((c) => (c.id === clipId ? [leftClip, rightClip] : [c]));
+  return {
+    config: syncLegacyTrackFieldsFromClips(config, track, nextClips),
+    rightClipId: rightId,
+  };
+}
+
+export function duplicateMediaTrackClip(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  clipId: string,
+  timelineLimit: number
+): { config: ProjectConfig; newClipId: string | null } {
+  const clips = getResolvedTrackClips(config, track);
+  const target = clips.find((c) => c.id === clipId);
+  if (!target) return { config, newClipId: null };
+
+  const dur = Math.max(MIN_MEDIA_CLIP_DUR, target.timelineEnd - target.timelineStart);
+  const newId = `${track}-dup-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+  const startCand =
+    target.timelineEnd + dur <= timelineLimit
+      ? target.timelineEnd
+      : Math.max(0, target.timelineEnd);
+
+  const cloned: TimelineMediaClip = {
+    ...target,
+    id: newId,
+    timelineStart: Number(startCand.toFixed(3)),
+    timelineEnd: Number((startCand + dur).toFixed(3)),
+  };
+
+  const nextClips = resolveMediaTrackOverlap([...clips, cloned], newId);
+  return {
+    config: syncLegacyTrackFieldsFromClips(config, track, nextClips),
+    newClipId: newId,
+  };
+}
+
+export function pasteMediaTrackClipAtTime(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  sourceClip: TimelineMediaClip,
+  playheadTime: number,
+  timelineLimit: number
+): { config: ProjectConfig; newClipId: string } {
+  const clips = getResolvedTrackClips(config, track);
+  const dur = Math.max(MIN_MEDIA_CLIP_DUR, sourceClip.timelineEnd - sourceClip.timelineStart);
+  const anchorStart =
+    playheadTime + dur > timelineLimit
+      ? Math.max(0, playheadTime - dur)
+      : Math.max(0, playheadTime);
+  const newId = `${track}-paste-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+  const cloned: TimelineMediaClip = {
+    ...sourceClip,
+    id: newId,
+    timelineStart: Number(anchorStart.toFixed(3)),
+    timelineEnd: Number((anchorStart + dur).toFixed(3)),
+  };
+
+  const nextClips = resolveMediaTrackOverlap([...clips, cloned], newId);
+  return {
+    config: syncLegacyTrackFieldsFromClips(config, track, nextClips),
+    newClipId: newId,
+  };
+}
+
+export function deleteMediaTrackClip(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  clipId: string
+): { config: ProjectConfig; nextSelectedClipId: string | null } {
+  const clips = getResolvedTrackClips(config, track);
+  const idx = clips.findIndex((c) => c.id === clipId);
+  if (idx === -1) {
+    return { config, nextSelectedClipId: clips[0]?.id ?? null };
+  }
+
+  const remaining = clips.filter((c) => c.id !== clipId);
+  const nextSel = remaining[Math.min(idx, remaining.length - 1)]?.id ?? null;
+
+  return {
+    config: syncLegacyTrackFieldsFromClips(config, track, remaining),
+    nextSelectedClipId: nextSel,
+  };
+}
+

@@ -24,9 +24,23 @@ import {
   createDefaultLyricLine,
   createDefaultLyricStyle,
   createDefaultProjectConfig,
+  findActiveClipAtTime,
   getProgramDuration,
+  getResolvedBgmClips,
+  getResolvedHeaderClips,
+  getResolvedVideo01Clips,
+  getResolvedVideo02Clips,
   parseEditorialHeaderFromFilename,
 } from '../../shared/schema';
+import {
+  deleteMediaTrackClip,
+  duplicateMediaTrackClip,
+  moveMediaTrackClip,
+  pasteMediaTrackClipAtTime,
+  splitMediaTrackClipAtTime,
+  trimMediaTrackClipLeft,
+  trimMediaTrackClipRight,
+} from '../../shared/timeline-utils';
 import {
   OverlayCanvasContext,
   computeActiveBarRect,
@@ -201,6 +215,7 @@ async function runSmokeTest(): Promise<void> {
   }
   if (
     !defaultProjCheck.musicBarShadow?.enabled ||
+    defaultProjCheck.musicBarShadow.opacity !== 0.85 ||
     defaultProjCheck.musicBarShadow.opacity !== DEFAULT_MUSIC_BAR_SHADOW.opacity ||
     defaultProjCheck.musicBarShadow.spread !== DEFAULT_MUSIC_BAR_SHADOW.spread
   ) {
@@ -212,7 +227,7 @@ async function runSmokeTest(): Promise<void> {
     !defaultProjCheck.musicBarGlow?.enabled ||
     defaultProjCheck.musicBarGlow.color !== '#FFFFFF' ||
     defaultProjCheck.musicBarGlow.intensity !== 75 ||
-    defaultProjCheck.musicBarGlow.spread !== 40 ||
+    defaultProjCheck.musicBarGlow.spread !== 20 ||
     defaultProjCheck.musicBarGlow.color !== DEFAULT_MUSIC_BAR_GLOW.color ||
     defaultProjCheck.musicBarGlow.intensity !== DEFAULT_MUSIC_BAR_GLOW.intensity ||
     defaultProjCheck.musicBarGlow.spread !== DEFAULT_MUSIC_BAR_GLOW.spread
@@ -632,11 +647,11 @@ async function runSmokeTest(): Promise<void> {
       `[smoke-test] Row 2 Music Bar outer shadow check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
     );
 
-    // 3) Dedicated Procedural Pure-White Dual-Bar 3-Layer Glow check (#FFFFFF, intensity=75, spread=40, source-over)
+    // 3) Dedicated Procedural Pure-White Dual-Bar 3-Layer Glow check (#FFFFFF, intensity=75, spread=20, source-over)
     const glowOnlyCfg: ProjectConfig = {
       ...barProbeCfg,
       musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
-      musicBarGlow: { enabled: true, color: '#FFFFFF', intensity: 75, spread: 40 },
+      musicBarGlow: { enabled: true, color: '#FFFFFF', intensity: 75, spread: 20 },
       fadeOut: { enabled: true, duration: 1.0, fadeVideo: true, fadeAudio: true },
     };
 
@@ -662,35 +677,42 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg
     );
     const gCtx = cGlowAct.getContext('2d');
+    // At cw=540 (s=0.5, spread=20): coreH=1px, innerHalf=2.25px, outerHalf=9px
     const topCorePx = gCtx.getImageData(cw >> 1, barTop, 1, 1).data;
-    const topCoronaPx = gCtx.getImageData(cw >> 1, barTop - 3, 1, 1).data;
-    const topOuterPx = gCtx.getImageData(cw >> 1, barTop - 10, 1, 1).data;
+    const topCoronaPx = gCtx.getImageData(cw >> 1, barTop - 2, 1, 1).data;
+    const topOuterPx = gCtx.getImageData(cw >> 1, barTop - 6, 1, 1).data;
+    const topClearPx = gCtx.getImageData(cw >> 1, barTop - 12, 1, 1).data;
     const botCorePx = gCtx.getImageData(cw >> 1, barBottom, 1, 1).data;
-    const botOuterPx = gCtx.getImageData(cw >> 1, barBottom + 10, 1, 1).data;
+    const botOuterPx = gCtx.getImageData(cw >> 1, barBottom + 6, 1, 1).data;
+    const botClearPx = gCtx.getImageData(cw >> 1, barBottom + 12, 1, 1).data;
 
     if (
       !(
         topCorePx[0] >= 250 &&
         topCorePx[1] >= 250 &&
         topCorePx[2] >= 250 &&
-        topCorePx[3] >= 190 &&
+        topCorePx[3] >= 165 &&
         topCorePx[3] > topCoronaPx[3] &&
         topCoronaPx[3] > topOuterPx[3] &&
         topOuterPx[3] > 2 &&
+        topClearPx[3] === 0 &&
         botCorePx[0] >= 250 &&
         botCorePx[1] >= 250 &&
         botCorePx[2] >= 250 &&
-        botCorePx[3] >= 190 &&
+        botCorePx[3] >= 165 &&
         botCorePx[3] > botOuterPx[3] &&
-        botOuterPx[3] > 2
+        botOuterPx[3] > 2 &&
+        botClearPx[3] === 0
       )
     ) {
       throw new Error(
-        `Pure-white 3-layer dual-bar glow pixel check failed: topCore=${Array.from(
+        `Pure-white razor-sharp dual-bar glow pixel check failed: topCore=${Array.from(
           topCorePx
         )}, topCorona=${Array.from(topCoronaPx)}, topOuter=${Array.from(
           topOuterPx
-        )}, botCore=${Array.from(botCorePx)}, botOuter=${Array.from(botOuterPx)}`
+        )}, topClear=${Array.from(topClearPx)}, botCore=${Array.from(
+          botCorePx
+        )}, botOuter=${Array.from(botOuterPx)}, botClear=${Array.from(botClearPx)}`
       );
     }
 
@@ -709,7 +731,7 @@ async function runSmokeTest(): Promise<void> {
       throw new Error(`End fade-out did not fade white bars to pure black: ${Array.from(endPx)}`);
     }
     console.log(
-      `[smoke-test] Row 2 Pure-White 3-Layer Dual-Bar Glow (#FFFFFF, intensity=75, spread=40, source-over) PASSED (topCoreAlpha=${topCorePx[3]}, corona=${topCoronaPx[3]}, outer=${topOuterPx[3]}, botCoreAlpha=${botCorePx[3]}, endBlack=[0,0,0,255]).`
+      `[smoke-test] Row 2 Razor-Sharp Pure-White Dual-Bar Glow (#FFFFFF, intensity=75, spread=20, source-over) PASSED (topCoreAlpha=${topCorePx[3]}, corona=${topCoronaPx[3]}, outer=${topOuterPx[3]}, clearBeyond9px=0, botCoreAlpha=${botCorePx[3]}, endBlack=[0,0,0,255]).`
     );
   }
 
@@ -1039,8 +1061,162 @@ async function runSmokeTest(): Promise<void> {
     frameActivePath,
   ]);
 
+  // 4. Verify Universal Multi-Clip Editing (BGM, Video 01, Video 02, Header) + Multi-Clip FFmpeg Pipeline Parity
+  console.log('[smoke-test] 4. Verifying universal multi-clip editing (split/move/trim/duplicate/paste/delete) & FFmpeg multi-clip render...');
+  {
+    let mc: ProjectConfig = JSON.parse(JSON.stringify(testConfig)) as ProjectConfig;
+    const tlLimit = 40;
+
+    // Split ALL 4 tracks independently
+    const bgmInit = getResolvedBgmClips(mc)[0];
+    const bgmSplit = splitMediaTrackClipAtTime(mc, 'bgm', bgmInit.id, 1.5);
+    mc = bgmSplit.config;
+    const bgmClipsAfterSplit = getResolvedBgmClips(mc);
+    if (!bgmSplit.rightClipId || bgmClipsAfterSplit.length !== 2) {
+      throw new Error(`BGM split failed: ${JSON.stringify(bgmClipsAfterSplit)}`);
+    }
+    // Move second BGM clip to create a 0.35s silence gap [1.50, 1.85]
+    mc = moveMediaTrackClip(mc, 'bgm', bgmSplit.rightClipId, 1.85, tlLimit);
+    mc = trimMediaTrackClipRight(mc, 'bgm', bgmSplit.rightClipId, 2.8, tlLimit);
+
+    const v1Init = getResolvedVideo01Clips(mc)[0];
+    const v1Split = splitMediaTrackClipAtTime(mc, 'video01', v1Init.id, 1.2);
+    mc = v1Split.config;
+    if (!v1Split.rightClipId || getResolvedVideo01Clips(mc).length !== 2) {
+      throw new Error('Video 01 split failed');
+    }
+    mc = moveMediaTrackClip(mc, 'video01', v1Split.rightClipId, 1.5, tlLimit);
+    mc = trimMediaTrackClipRight(mc, 'video01', v1Split.rightClipId, 2.6, tlLimit);
+
+    const v2Init = getResolvedVideo02Clips(mc)[0];
+    const v2Split = splitMediaTrackClipAtTime(mc, 'video02', v2Init.id, 1.6);
+    mc = v2Split.config;
+    if (!v2Split.rightClipId || getResolvedVideo02Clips(mc).length !== 2) {
+      throw new Error('Video 02 split failed');
+    }
+    // Seamless continuity across adjacent split cut (no re-fade blink at t=1.62s)
+    const envAdjacentV2 = computeTimelineEnvelope(1.62, mc);
+    if (Math.abs(envAdjacentV2.video02Alpha - 1) > 1e-4) {
+      throw new Error(`Expected seamless video02Alpha=1 across adjacent split seam, got ${envAdjacentV2.video02Alpha}`);
+    }
+    // Now move right V2 clip to create a gap [1.60, 1.95] -> video02Alpha MUST be 0 inside gap!
+    mc = moveMediaTrackClip(mc, 'video02', v2Split.rightClipId, 1.95, tlLimit);
+    mc = trimMediaTrackClipRight(mc, 'video02', v2Split.rightClipId, 2.75, tlLimit);
+    const envGapV2 = computeTimelineEnvelope(1.75, mc);
+    if (envGapV2.video02Alpha !== 0 || envGapV2.activeLayerAlpha !== 0) {
+      throw new Error(`Expected V2/blur off inside gap, got ${JSON.stringify(envGapV2)}`);
+    }
+
+    const hdrInit = getResolvedHeaderClips(mc)[0];
+    const hdrSplit = splitMediaTrackClipAtTime(mc, 'header', hdrInit.id, 1.7);
+    mc = hdrSplit.config;
+    if (!hdrSplit.rightClipId || getResolvedHeaderClips(mc).length !== 2) {
+      throw new Error('Header split failed');
+    }
+    mc = moveMediaTrackClip(mc, 'header', hdrSplit.rightClipId, 2.05, tlLimit);
+    mc = trimMediaTrackClipLeft(mc, 'header', hdrSplit.rightClipId, 2.1, tlLimit);
+    mc = trimMediaTrackClipRight(mc, 'header', hdrSplit.rightClipId, 2.75, tlLimit);
+
+    // Verify Header hides cleanly during gap [1.70, 2.10]
+    const hdrGapCanvas = createCanvas(360, 270);
+    renderOverlayFrame(
+      hdrGapCanvas.getContext('2d') as unknown as OverlayCanvasContext,
+      360,
+      270,
+      1.9,
+      {
+        ...mc,
+        musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
+        musicBarGlow: { enabled: false, color: '#FFFFFF', intensity: 0, spread: 20 },
+        fadeOut: { enabled: false, duration: 1, fadeVideo: false, fadeAudio: false },
+      }
+    );
+    const gapPixels = hdrGapCanvas.getContext('2d').getImageData(0, 0, 360, 270).data;
+    let gapLit = 0;
+    for (let i = 3; i < gapPixels.length; i += 4) if (gapPixels[i] > 10) gapLit++;
+    if (gapLit !== 0) {
+      throw new Error(`Header leaked ${gapLit} pixels inside split gap [1.70, 2.10]`);
+    }
+
+    // Verify Duplicate, Paste, and Delete on a scratch copy
+    const dupRes = duplicateMediaTrackClip(mc, 'header', hdrInit.id, tlLimit);
+    if (!dupRes.newClipId || getResolvedHeaderClips(dupRes.config).length !== 3) {
+      throw new Error('Header duplicateMediaTrackClip failed');
+    }
+    const pastedRes = pasteMediaTrackClipAtTime(
+      dupRes.config,
+      'header',
+      getResolvedHeaderClips(dupRes.config)[0],
+      5.0,
+      tlLimit
+    );
+    if (getResolvedHeaderClips(pastedRes.config).length !== 4) {
+      throw new Error('Header pasteMediaTrackClipAtTime failed');
+    }
+    const delRes = deleteMediaTrackClip(pastedRes.config, 'header', pastedRes.newClipId);
+    if (getResolvedHeaderClips(delRes.config).length !== 3) {
+      throw new Error('Header deleteMediaTrackClip failed');
+    }
+    // Deleting ALL clips on a track leaves explicit empty clips=[] (does NOT resurrect legacy clip!)
+    let clearedCfg = mc;
+    for (const c of getResolvedHeaderClips(mc)) {
+      clearedCfg = deleteMediaTrackClip(clearedCfg, 'header', c.id).config;
+    }
+    if (getResolvedHeaderClips(clearedCfg).length !== 0 || findActiveClipAtTime(getResolvedHeaderClips(clearedCfg), 1.0) !== null) {
+      throw new Error('Deleting all header clips failed to leave empty clips=[]');
+    }
+
+    // Run real multi-clip FFmpeg + Skia render at 1080p @ 30fps (fast verification of complex filtergraph)
+    const multiClipOutPath = path.join(workDir, 'smoke-output-multiclip-1080p.mp4');
+    const mcRenderCfg: ProjectConfig = {
+      ...mc,
+      render: {
+        ...mc.render,
+        resolution: '1080p',
+        fps: 30,
+      },
+      fadeOut: { enabled: true, duration: 0.4, fadeVideo: true, fadeAudio: true },
+    };
+
+    const mcResult = await runHybridRenderPipeline({
+      config: mcRenderCfg,
+      video01Path: v1Path,
+      video02Path: v2Path,
+      bgmPath,
+      outputPath: multiClipOutPath,
+      fontsDir,
+      x264Preset: 'ultrafast',
+    });
+
+    const mcProbeRaw = execFileSync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'stream=codec_type,codec_name,width,height:format=duration',
+        '-of',
+        'json',
+        mcResult.outputPath,
+      ],
+      { encoding: 'utf8' }
+    );
+    const mcProbe = JSON.parse(mcProbeRaw) as {
+      streams: Array<{ codec_type: string; codec_name: string; width?: number; height?: number }>;
+      format: { duration: string };
+    };
+    const mcV = mcProbe.streams.find((s) => s.codec_type === 'video');
+    const mcA = mcProbe.streams.find((s) => s.codec_type === 'audio');
+    if (!mcV || mcV.codec_name !== 'h264' || !mcA || mcA.codec_name !== 'aac') {
+      throw new Error(`Multi-clip FFmpeg output stream invalid: ${mcProbeRaw}`);
+    }
+    console.log(
+      `[smoke-test] Universal Multi-Clip (BGM + V1 + V2 + Header split/move/trim/gap) PASSED (dur=${Number(mcProbe.format.duration).toFixed(2)}s, ${mcV.width}x${mcV.height} H.264 + AAC).`
+    );
+  }
+
   console.log(
-    '[smoke-test] SUCCESS! All 0-lyrics 4K 60fps master assertions passed (lyrics=[], 3-line Editorial Header, T0 drop choreography, Backlit Glow, High-Contrast Color Grade & End Fade-Out verified via ffprobe H.264 + AAC).'
+    '[smoke-test] SUCCESS! All 4K 60fps & Universal Multi-Clip assertions passed (razor-sharp white dual-bar glow spread=20, 3-line Editorial Header, T0 drop choreography, multi-clip BGM/V1/V2/Header verified via ffprobe H.264 + AAC).'
   );
   console.log(`  - Pre-blur frame  : ${framePrePath}`);
   console.log(`  - Active 4K frame : ${frameActivePath}`);

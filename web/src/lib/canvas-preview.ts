@@ -2,8 +2,12 @@ import {
   CropRect,
   ProjectConfig,
   VideoColorGradeConfig,
+  computeClipSourceTime,
   computeVideo02SourceTime,
+  findActiveClipAtTime,
   getOutputDimensions,
+  getResolvedVideo01Clips,
+  getResolvedVideo02Clips,
   getUsableSourceWidth,
   resolveColorGrade,
 } from '../../../shared/schema';
@@ -382,6 +386,20 @@ export function drawVideo01Cropped(
   config: ProjectConfig,
   media: PreviewMediaSources
 ): void {
+  const hasExplicitV1Clips = Array.isArray(config.video01.clips);
+  const activeV1Clip = hasExplicitV1Clips
+    ? findActiveClipAtTime(getResolvedVideo01Clips(config), timeSec)
+    : null;
+  if (hasExplicitV1Clips && !activeV1Clip) {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+
+  const effectiveV1Time = activeV1Clip
+    ? computeClipSourceTime(activeV1Clip, timeSec, config.video01.speed, false)
+    : timeSec;
+
   withCanvasColorGrade(ctx, 0, 0, width, height, config, () => {
     if (media.hasVideo01 && media.video01El && media.video01El.readyState >= 2) {
       const v1 = media.video01El;
@@ -396,7 +414,7 @@ export function drawVideo01Cropped(
       );
       ctx.drawImage(v1, sx, sy, sw, sh, 0, 0, width, height);
     } else {
-      drawSyntheticSpotifyFrame(ctx, width, height, timeSec, config, false);
+      drawSyntheticSpotifyFrame(ctx, width, height, effectiveV1Time, config, false);
     }
   });
 }
@@ -431,7 +449,15 @@ export function drawVideo02Cropped(
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(v2, sx, sy, sw, sh, offsetXPx, offsetYPx, width, height);
     } else {
-      const v2EffectiveTime = computeVideo02SourceTime(timeSec, config.video02, config.activeBar);
+      let v2EffectiveTime: number;
+      if (Array.isArray(config.video02.clips)) {
+        const activeV2 = findActiveClipAtTime(getResolvedVideo02Clips(config), timeSec);
+        v2EffectiveTime = activeV2
+          ? computeClipSourceTime(activeV2, timeSec, config.video02.speed, true)
+          : timeSec;
+      } else {
+        v2EffectiveTime = computeVideo02SourceTime(timeSec, config.video02, config.activeBar);
+      }
       drawSyntheticSpotifyFrame(ctx, width, height, v2EffectiveTime, config, true, offsetXPx, offsetYPx);
     }
   });
