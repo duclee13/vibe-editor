@@ -127,14 +127,14 @@ export function computeTimelineEnvelope(
       ? 0
       : clamp((timeSec - activateAt) / VIDEO02_CROSSFADE_DURATION, 0, 1);
 
-  // 2. Snappy 0.30s Background Blur + Dim + Row 2 Shadow ease-out ramp over [T0 + 0.12s, T0 + 0.12s + blurRamp]
+  // 2. Smooth linear 0.30s Background Blur + Dim + Row 2 Shadow/Glow ramp over [T0 + 0.12s, T0 + 0.12s + blurRamp]
+  //    Matches FFmpeg `fade=t=in:st=blurStartAt:d=blurRamp:alpha=1` 1:1 with zero frame lag!
   let blurEntryFactor = 0;
   if (timeSec >= blurRampStart) {
     if (blurRamp <= 0.005) {
       blurEntryFactor = 1;
     } else {
-      const rawRamp = clamp((timeSec - blurRampStart) / blurRamp, 0, 1);
-      blurEntryFactor = 1 - Math.pow(1 - rawRamp, 2);
+      blurEntryFactor = clamp((timeSec - blurRampStart) / blurRamp, 0, 1);
     }
   }
 
@@ -429,11 +429,9 @@ export function drawMusicBarOuterShadow(
 }
 
 /**
- * Draws subtle backlit top & bottom soft rim glow halos strictly outside the Row 2 Music Bar:
- * - Synced to the exact `0.30s` beat-drop ramp (`activeLayerAlpha` over `[T0 + 0.12s, T0 + 0.42s]`)
- *   so ZERO glow appears before the beat drop.
- * - Uses `globalCompositeOperation = 'screen'` (restored cleanly via `ctx.save()`/`ctx.restore()`)
- *   for soft luminous backlit sheen + a razor-thin `1px` edge highlight strictly outside Row 2.
+ * Draws 2 procedural pure-white horizontal glowing light bars strictly at Row 2 top (20%)
+ * and Row 2 bottom (40%) using 3 concentric layers + standard `source-over` compositing
+ * so Browser Canvas Preview and transparent-RGBA 4K Skia -> FFmpeg `overlay=0:0` are 100% identical.
  */
 export function drawMusicBarBacklitGlow(
   ctx: OverlayCanvasContext,
@@ -446,127 +444,61 @@ export function drawMusicBarBacklitGlow(
   const glow = resolveMusicBarGlow(config.musicBarGlow);
   if (!glow.enabled) return;
 
-  const normIntensity = clamp(glow.intensity / 100, 0, 1);
-  if (normIntensity <= 0.002) return;
+  const k = clamp(glow.intensity / 100, 0, 1) * clamp(activeLayerAlpha, 0, 1);
+  if (k <= 0.002) return;
 
-  const rampAlpha = clamp(activeLayerAlpha, 0, 1);
-  if (rampAlpha <= 0.002) return;
-
-  // Calibrated subtle backlit sheen (default intensity 22 -> ~0.158 peak screen alpha, never harsh neon)
-  const peakAlpha = clamp(normIntensity * 0.72, 0, 0.78) * rampAlpha;
-  if (peakAlpha <= 0.002) return;
-
-  const spreadPx = clamp(glow.spread, 8, 100) * scale1080;
+  const s = scale1080;
+  const spreadPx = clamp(glow.spread, 8, 100) * s;
   if (spreadPx <= 0.5) return;
 
   const barRect = computeActiveBarRect(width, height, config.activeBar);
   const barTop = barRect.y;
   const barBottom = barRect.y + barRect.height;
-  const rgb = hexToRgb(glow.color || '#7EF2A8');
-  const hairlinePx = Math.max(1, 1.15 * scale1080);
+  const rgb = hexToRgb(glow.color || '#FFFFFF');
 
-  const addBacklitStops = (grad: CanvasGradient): void => {
-    grad.addColorStop(0, rgbString(rgb, peakAlpha));
-    grad.addColorStop(0.15, rgbString(rgb, peakAlpha * 0.62));
-    grad.addColorStop(0.35, rgbString(rgb, peakAlpha * 0.35));
-    grad.addColorStop(0.65, rgbString(rgb, peakAlpha * 0.11));
-    grad.addColorStop(1, rgbString(rgb, 0));
-  };
+  const outerHalf = spreadPx;
+  const innerHalf = Math.max(1, spreadPx * 0.24);
+  const coreH = Math.max(1, 2.5 * s);
 
   ctx.save();
   ctx.globalAlpha = 1;
   if ('globalCompositeOperation' in ctx) {
-    ctx.globalCompositeOperation = 'screen';
+    ctx.globalCompositeOperation = 'source-over';
   }
   ctx.shadowColor = 'rgba(0, 0, 0, 0)';
   ctx.shadowBlur = 0;
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 
-  // 1. Top Backlit Halo: strictly y in [barTop - spreadPx, barTop) + 1px soft highlight right along barTop
-  const topStart = Math.max(0, barTop - spreadPx);
-  const topH = barTop - topStart;
-  if (topH > 0.5) {
-    const topGrad = ctx.createLinearGradient(0, barTop, 0, barTop - spreadPx);
-    addBacklitStops(topGrad);
-    ctx.fillStyle = topGrad;
-    ctx.fillRect(0, topStart, width, topH);
+  for (const yCenter of [barTop, barBottom]) {
+    // Layer 1: Wide Soft Atmospheric Glow (yCenter - spread*s -> yCenter + spread*s)
+    const outerTop = yCenter - outerHalf;
+    const outerGrad = ctx.createLinearGradient(0, outerTop, 0, yCenter + outerHalf);
+    outerGrad.addColorStop(0.0, rgbString(rgb, 0));
+    outerGrad.addColorStop(0.2, rgbString(rgb, 0.05 * k));
+    outerGrad.addColorStop(0.38, rgbString(rgb, 0.16 * k));
+    outerGrad.addColorStop(0.5, rgbString(rgb, 0.34 * k));
+    outerGrad.addColorStop(0.62, rgbString(rgb, 0.16 * k));
+    outerGrad.addColorStop(0.8, rgbString(rgb, 0.05 * k));
+    outerGrad.addColorStop(1.0, rgbString(rgb, 0));
+    ctx.fillStyle = outerGrad;
+    ctx.fillRect(0, outerTop, width, outerHalf * 2);
 
-    const topLineY = Math.max(0, barTop - hairlinePx);
-    const topLineH = barTop - topLineY;
-    if (topLineH > 0.2) {
-      ctx.fillStyle = rgbString(rgb, peakAlpha * 0.65);
-      ctx.fillRect(0, topLineY, width, topLineH);
-    }
+    // Layer 2: Tight Bright Inner Corona (yCenter - spread*0.24*s -> yCenter + spread*0.24*s)
+    const innerTop = yCenter - innerHalf;
+    const innerGrad = ctx.createLinearGradient(0, innerTop, 0, yCenter + innerHalf);
+    innerGrad.addColorStop(0.0, rgbString(rgb, 0));
+    innerGrad.addColorStop(0.3, rgbString(rgb, 0.35 * k));
+    innerGrad.addColorStop(0.5, rgbString(rgb, 0.85 * k));
+    innerGrad.addColorStop(0.7, rgbString(rgb, 0.35 * k));
+    innerGrad.addColorStop(1.0, rgbString(rgb, 0));
+    ctx.fillStyle = innerGrad;
+    ctx.fillRect(0, innerTop, width, innerHalf * 2);
+
+    // Layer 3: Crisp Pure-White Core Line (height 2.5*s px, alpha 0.96*k)
+    ctx.fillStyle = rgbString(rgb, 0.96 * k);
+    ctx.fillRect(0, yCenter - coreH / 2, width, coreH);
   }
-
-  // 2. Bottom Backlit Halo: strictly y in [barBottom, barBottom + spreadPx] + 1px soft highlight right along barBottom
-  const bottomEnd = Math.min(height, barBottom + spreadPx);
-  const bottomH = bottomEnd - barBottom;
-  if (bottomH > 0.5) {
-    const bottomGrad = ctx.createLinearGradient(0, barBottom, 0, barBottom + spreadPx);
-    addBacklitStops(bottomGrad);
-    ctx.fillStyle = bottomGrad;
-    ctx.fillRect(0, barBottom, width, bottomH);
-
-    const botLineH = Math.min(hairlinePx, height - barBottom);
-    if (botLineH > 0.2) {
-      ctx.fillStyle = rgbString(rgb, peakAlpha * 0.65);
-      ctx.fillRect(0, barBottom, width, botLineH);
-    }
-  }
-
-  ctx.restore();
-}
-
-function drawLightSlash(
-  ctx: OverlayCanvasContext,
-  width: number,
-  height: number,
-  scale1080: number,
-  timeSec: number,
-  config: ProjectConfig
-): void {
-  const { lightSlashEnabled, lightSlashTime, lightSlashDuration } = config.atmosphere;
-  if (!lightSlashEnabled) return;
-  const dur = Math.max(0.1, lightSlashDuration || 0.55);
-  const local = (timeSec - lightSlashTime) / dur;
-  if (local <= 0 || local >= 1) return;
-
-  const eased = solveCubicBezier(local, config.render.entryBezier);
-  const envelope = Math.sin(Math.PI * clamp(local, 0, 1));
-
-  const cx = width * (1.12 - 1.24 * eased);
-  const cy = height * (-0.08 + 1.16 * eased);
-  const length = Math.hypot(width, height) * 0.72;
-  const thickness = 18 * scale1080;
-
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(-Math.PI * 0.23);
-  ctx.globalAlpha = clamp(envelope * 0.85, 0, 1);
-
-  const outerGrad = ctx.createLinearGradient(-length / 2, 0, length / 2, 0);
-  outerGrad.addColorStop(0, 'rgba(29, 185, 84, 0)');
-  outerGrad.addColorStop(0.35, 'rgba(56, 189, 248, 0.24)');
-  outerGrad.addColorStop(0.5, 'rgba(209, 250, 229, 0.62)');
-  outerGrad.addColorStop(0.65, 'rgba(56, 189, 248, 0.24)');
-  outerGrad.addColorStop(1, 'rgba(29, 185, 84, 0)');
-
-  ctx.fillStyle = outerGrad;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, length / 2, thickness * 1.4, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const coreGrad = ctx.createLinearGradient(-length * 0.36, 0, length * 0.36, 0);
-  coreGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-  coreGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.94)');
-  coreGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-
-  ctx.fillStyle = coreGrad;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, length * 0.36, Math.max(1.5, 3.2 * scale1080), 0, 0, Math.PI * 2);
-  ctx.fill();
 
   ctx.restore();
 }
@@ -789,30 +721,15 @@ function strokeEditorialCornerBrackets(
   ctx.stroke();
 }
 
-function tryApplyCanvasBlurFilter(ctx: OverlayCanvasContext, blurPx: number): boolean {
-  if (!('filter' in ctx)) return false;
-  try {
-    const filterVal = `blur(${blurPx.toFixed(2)}px)`;
-    ctx.filter = filterVal;
-    return typeof ctx.filter === 'string' && ctx.filter.includes('blur');
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Exact 4-Object Staggered Beat-Drop Header Choreography (`Title -> [subtitle] -> ★ -> - CREDIT -`):
+ * Exact 4-Object Staggered Pure Fade-In Editorial Header Choreography (`Title -> 『subtitle』 -> ★ -> — CREDIT —`):
  * Let `T0 = config.activeBar.activateAt`:
- * 1. Object 1 — Title (`T0 + 0.17s`, dur `0.33s`, `cubic-bezier(0.16, 1, 0.3, 1)`):
- *    `opacity: 0 -> 1`, wide-to-normal letter-spacing collapse (`3.2x -> 1.0x`), subtle `scale: 1.05 -> 1.0`,
- *    and rising soft white Auto-Glow + crisp diacritic drop shadow.
- * 2. Object 2 — Subtitle `[ remix ]` (`T0 + 0.50s`, dur `0.25s`, 3-Line Mode only):
- *    `opacity: 0 -> 1` at calm `82%` white (`rgba(255, 255, 255, 0.82)`).
+ * 1. Object 1 — Title (`T0 + 0.17s`, dur `0.33s`): Pure smooth `Fade-In` (`opacity: 0 -> 1`), verbatim user casing.
+ * 2. Object 2 — Subtitle `『 ... 』` (`T0 + 0.50s`, dur `0.25s`, 3-Line Mode only): Pure `Fade-In` (`opacity: 0 -> 1`), verbatim user casing.
  * 3. Object 3 — 5-Point Star `★` (`T0 + 0.67s` in 3-Line / `T0 + 0.50s` in 2-Line, dur `0.17s`):
- *    Enters BEFORE Credit Line with `opacity: 0 -> 1`, soft white glow, and continuous `-36°/sec`
- *    counter-clockwise rotation (`10s` per `360°` revolution).
- * 4. Object 4 — Credit Line `-  G U R B A N E  -` (`T0 + 0.83s` in 3-Line / `T0 + 0.65s` in 2-Line, dur `0.17s`):
- *    Enters LAST with Blur-to-Sharp Focus-In (`10px * (width / 1080) -> 0px`) + `opacity: 0 -> 1`.
+ *    Pure `Fade-In` (`opacity: 0 -> 1`) + continuous `-36°/sec` counter-clockwise rotation.
+ * 4. Object 4 — Credit Line `—  ...  —` (`T0 + 0.83s` in 3-Line / `T0 + 0.65s` in 2-Line, dur `0.17s`):
+ *    Pure `Fade-In` (`opacity: 0 -> 1`), verbatim user casing, `#CFCFCF` at alpha `0.75`.
  */
 function drawHeaderAndStar(
   ctx: OverlayCanvasContext,
@@ -876,7 +793,7 @@ function drawHeaderAndStar(
 
   const HEADER_BEZIER: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
-  // ================= OBJECT 1: TITLE (T0 + 0.17s, dur 0.33s — Tracking-In Collapse + Fade-In) =================
+  // ================= OBJECT 1: TITLE (T0 + 0.17s, dur 0.33s — Pure Smooth Fade-In, Verbatim Casing) =================
   const titleStart = t0 + 0.17;
   if (rawTitle.length > 0 && timeSec >= titleStart) {
     const pTitle = clamp((timeSec - titleStart) / 0.33, 0, 1);
@@ -884,49 +801,33 @@ function drawHeaderAndStar(
     const titleAlpha = clamp(eTitle * overlayOutroFactor, 0, 1);
 
     if (titleAlpha > 0.002) {
-      const upperTitle = rawTitle.toLocaleUpperCase('vi-VN');
-      const finalTracking = headerCfg.letterSpacing * scale1080;
-      const titleScale = 1.05 - 0.05 * eTitle;
-      const titleMidY = titleY + titleSize * 0.5;
+      const titleTracking = headerCfg.letterSpacing * scale1080;
 
       ctx.save();
       ctx.globalAlpha = titleAlpha;
       ctx.textBaseline = 'top';
-      if (Math.abs(titleScale - 1) > 0.001) {
-        ctx.translate(centerX, titleMidY);
-        ctx.scale(titleScale, titleScale);
-        ctx.translate(-centerX, -titleMidY);
-      }
       ctx.font = titleFontCss;
 
-      // Wide-to-normal letter-spacing collapse: total horizontal span starts ~3.2x wider
-      // from center toward the edges (without stretching glyph shapes) and pulls inward to 1.0x
-      const baseMeasured = measureTrackedText(ctx, upperTitle, finalTracking);
-      const gapCount = Math.max(1, baseMeasured.chars.length - 1);
-      const extraSpan =
-        baseMeasured.chars.length > 1 ? 2.2 * (1 - eTitle) * baseMeasured.totalWidth : 0;
-      const titleTracking = finalTracking + extraSpan / gapCount;
-
-      // Pass A: Crisp drop shadow so Vietnamese diacritics (À, Ô, Ư...) stay razor-sharp
+      // Pass A: Crisp drop shadow so Vietnamese diacritics stay razor-sharp
       ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
-      ctx.shadowColor = `rgba(0, 0, 0, ${(0.8 * eTitle).toFixed(3)})`;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
       ctx.shadowBlur = 11 * scale1080;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 3 * scale1080;
-      drawTrackedTextCentered(ctx, upperTitle, centerX, titleY, titleTracking);
+      drawTrackedTextCentered(ctx, rawTitle, centerX, titleY, titleTracking);
 
-      // Pass B: Soft white Auto-Glow rising smoothly with eTitle + pure white glyph core
+      // Pass B: Soft white Auto-Glow + pure white glyph core
       ctx.fillStyle = '#FFFFFF';
-      ctx.shadowColor = `rgba(255, 250, 244, ${(glowAlphaPeak * eTitle).toFixed(3)})`;
-      ctx.shadowBlur = (9 + 8 * eTitle) * scale1080;
+      ctx.shadowColor = `rgba(255, 250, 244, ${glowAlphaPeak.toFixed(3)})`;
+      ctx.shadowBlur = 17 * scale1080;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 0;
-      drawTrackedTextCentered(ctx, upperTitle, centerX, titleY, titleTracking);
+      drawTrackedTextCentered(ctx, rawTitle, centerX, titleY, titleTracking);
       ctx.restore();
     }
   }
 
-  // ================= OBJECT 2: SUBTITLE `『 remix 』` (T0 + 0.50s, dur 0.25s — 3-Line Mode Only) =================
+  // ================= OBJECT 2: SUBTITLE `『 ... 』` (T0 + 0.50s, dur 0.25s — Pure Fade-In, Verbatim Casing) =================
   const subStart = t0 + 0.5;
   if (hasSubtitle && timeSec >= subStart) {
     const pSub = clamp((timeSec - subStart) / 0.25, 0, 1);
@@ -934,7 +835,6 @@ function drawHeaderAndStar(
     const subAlpha = clamp(eSub * overlayOutroFactor, 0, 1);
 
     if (subAlpha > 0.002) {
-      const cleanSub = rawSubtitle.toLocaleLowerCase('vi-VN');
       const subTracking = Math.max(0.5, headerCfg.letterSpacing * 0.297) * scale1080;
 
       ctx.save();
@@ -942,7 +842,7 @@ function drawHeaderAndStar(
       ctx.textBaseline = 'top';
       ctx.font = subtitleFontCss;
 
-      const measuredSub = measureTrackedText(ctx, cleanSub, subTracking);
+      const measuredSub = measureTrackedText(ctx, rawSubtitle, subTracking);
 
       // Pass A: Crisp drop shadow for subtitle text + procedural vector 『 』 corner brackets
       ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
@@ -951,7 +851,7 @@ function drawHeaderAndStar(
       ctx.shadowBlur = 8 * scale1080;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 2 * scale1080;
-      drawTrackedTextCentered(ctx, cleanSub, centerX, subtitleY, subTracking);
+      drawTrackedTextCentered(ctx, rawSubtitle, centerX, subtitleY, subTracking);
       strokeEditorialCornerBrackets(
         ctx,
         centerX,
@@ -961,13 +861,13 @@ function drawHeaderAndStar(
       );
 
       // Pass B: Subtle matched soft glow + clean 82% white core
-      const subGlowAlpha = glowAlphaPeak * 0.42 * eSub;
+      const subGlowAlpha = glowAlphaPeak * 0.42;
       if (subGlowAlpha > 0.005) {
         ctx.shadowColor = `rgba(255, 250, 244, ${subGlowAlpha.toFixed(3)})`;
         ctx.shadowBlur = 7 * scale1080;
         ctx.shadowOffsetX = 0;
         ctx.shadowOffsetY = 0;
-        drawTrackedTextCentered(ctx, cleanSub, centerX, subtitleY, subTracking);
+        drawTrackedTextCentered(ctx, rawSubtitle, centerX, subtitleY, subTracking);
         strokeEditorialCornerBrackets(
           ctx,
           centerX,
@@ -980,7 +880,7 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 3: 5-POINT STAR `★` (Enters BEFORE Credit + -36°/s Counter-Clockwise) =================
+  // ================= OBJECT 3: 5-POINT STAR `★` (Pure Fade-In + Continuous -36°/s Counter-Clockwise) =================
   const starStart = t0 + (hasSubtitle ? 0.67 : 0.5);
   if (headerCfg.showStar && timeSec >= starStart) {
     const pStar = clamp((timeSec - starStart) / 0.17, 0, 1);
@@ -1014,7 +914,7 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 4: CREDIT LINE `- GURBANE -` (Enters LAST — Blur-to-Sharp Focus-In) =================
+  // ================= OBJECT 4: CREDIT LINE `—  ...  —` (Pure Fade-In, #CFCFCF @ 0.75, Verbatim Casing) =================
   const creditStart = t0 + (hasSubtitle ? 0.83 : 0.65);
   if (rawCredit.length > 0 && timeSec >= creditStart) {
     const pCredit = clamp((timeSec - creditStart) / 0.17, 0, 1);
@@ -1022,59 +922,19 @@ function drawHeaderAndStar(
     const creditAlpha = clamp(eCredit * overlayOutroFactor, 0, 1);
 
     if (creditAlpha > 0.002) {
-      const upperCredit = rawCredit.toLocaleUpperCase('vi-VN');
-      const formattedCredit = useFlankingDashes ? `-  ${upperCredit}  -` : upperCredit;
+      const formattedCredit = useFlankingDashes ? `\u2014  ${rawCredit}  \u2014` : rawCredit;
       const creditTracking = Math.max(1, headerCfg.letterSpacing * 0.676) * scale1080;
-      const blurRadiusPx = (1 - eCredit) * 10 * scale1080;
 
       ctx.save();
       ctx.globalAlpha = creditAlpha;
       ctx.textBaseline = 'top';
       ctx.font = creditFontCss;
-
-      if (blurRadiusPx <= 0.35) {
-        // Fully focused razor-sharp Credit line
-        ctx.fillStyle = 'rgba(226, 231, 240, 0.85)';
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
-        ctx.shadowBlur = 8.5 * scale1080;
-        ctx.shadowOffsetX = 0;
-        ctx.shadowOffsetY = 2.2 * scale1080;
-        drawTrackedTextCentered(ctx, formattedCredit, centerX, creditY, creditTracking);
-      } else if (tryApplyCanvasBlurFilter(ctx, blurRadiusPx)) {
-        // Native Gaussian Blur-to-Sharp filter (4K Skia + Chrome/Edge/Firefox/Safari 17.2+)
-        ctx.fillStyle = 'rgba(226, 231, 240, 0.85)';
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
-        ctx.shadowBlur = 8.5 * scale1080;
-        ctx.shadowOffsetX = 0;
-        ctx.shadowOffsetY = 2.2 * scale1080;
-        drawTrackedTextCentered(ctx, formattedCredit, centerX, creditY, creditTracking);
-        ctx.filter = 'none';
-      } else {
-        // Multi-pass pure soft-shadow Gaussian fallback where ctx.filter is unsupported
-        const offShift = Math.max(width, height) + 512;
-        const softBlur = Math.max(1.5, blurRadiusPx * 2.1);
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.shadowColor = 'rgba(226, 231, 240, 0.86)';
-        ctx.shadowBlur = softBlur;
-        ctx.shadowOffsetX = -offShift;
-        ctx.shadowOffsetY = 0;
-        ctx.globalAlpha = clamp(creditAlpha * 0.78, 0, 1);
-        drawTrackedTextCentered(ctx, formattedCredit, centerX + offShift, creditY, creditTracking);
-        drawTrackedTextCentered(ctx, formattedCredit, centerX + offShift, creditY, creditTracking);
-
-        const coreBlend = Math.pow(eCredit, 2.5);
-        if (coreBlend > 0.02) {
-          ctx.globalAlpha = clamp(creditAlpha * coreBlend, 0, 1);
-          ctx.fillStyle = 'rgba(226, 231, 240, 0.85)';
-          ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
-          ctx.shadowBlur = 8.5 * scale1080;
-          ctx.shadowOffsetX = 0;
-          ctx.shadowOffsetY = 2.2 * scale1080;
-          drawTrackedTextCentered(ctx, formattedCredit, centerX, creditY, creditTracking);
-        }
-      }
-
+      ctx.fillStyle = 'rgba(207, 207, 207, 0.75)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
+      ctx.shadowBlur = 8.5 * scale1080;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 2.2 * scale1080;
+      drawTrackedTextCentered(ctx, formattedCredit, centerX, creditY, creditTracking);
       ctx.restore();
     }
   }
@@ -2161,7 +2021,7 @@ export function renderOverlayFrame(
     config
   );
 
-  // Subtle Backlit Top & Bottom Soft Rim Glow strictly outside Row 2 Music Bar (synced to 0.30s ramp)
+  // Pure-White 3-Layer Procedural Dual Light Bars at Row 2 top (20%) & bottom (40%) (source-over 4K parity)
   drawMusicBarBacklitGlow(
     ctx,
     width,
@@ -2171,10 +2031,7 @@ export function renderOverlayFrame(
     config
   );
 
-  // Intro Light Slash (just before blur activates)
-  drawLightSlash(ctx, width, height, scale1080, timeSec, config);
-
-  // Editorial 2-Line / 3-Line Header + Staggered Beat-Drop Intro + Slow Rotating 5-point Star
+  // Editorial 2-Line / 3-Line Header + Pure Fade-In Intro + Slow Rotating 5-point Star
   drawHeaderAndStar(
     ctx,
     width,

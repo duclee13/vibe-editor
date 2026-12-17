@@ -888,7 +888,7 @@ export default function LeftPanel({
                   <div className="flex items-center justify-between">
                     <label className="block text-[11px] text-white/50">Credit / Kênh</label>
                     <AppleSwitch
-                      label="Gạch -  -"
+                      label="Gạch —  —"
                       color="blue"
                       checked={config.header.flankingDashes !== false}
                       onChange={(next) =>
@@ -998,68 +998,11 @@ export default function LeftPanel({
             </DisclosureSection>
 
             <DisclosureSection
-              title="Ánh sáng Intro & Kết bài"
+              title="Kết thúc (Fade Out)"
               icon={<Sparkles className="w-3.5 h-3.5" />}
               defaultOpen={false}
             >
-              <div className="flex items-center justify-between">
-                <span className="text-[12px] text-white/80">Tia sáng chéo Intro</span>
-                <AppleSwitch
-                  checked={config.atmosphere.lightSlashEnabled}
-                  onChange={(checked) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      atmosphere: { ...prev.atmosphere, lightSlashEnabled: checked },
-                    }))
-                  }
-                />
-              </div>
-
-              {config.atmosphere.lightSlashEnabled && (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[11px] text-white/50 mb-1">Mốc quét (s)</label>
-                    <input
-                      type="number"
-                      step={0.05}
-                      min={0}
-                      value={config.atmosphere.lightSlashTime}
-                      onChange={(e) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          atmosphere: {
-                            ...prev.atmosphere,
-                            lightSlashTime: Math.max(0, Number(e.target.value)),
-                          },
-                        }))
-                      }
-                      className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-white/50 mb-1">Thời lượng (s)</label>
-                    <input
-                      type="number"
-                      step={0.05}
-                      min={0.15}
-                      max={2.5}
-                      value={config.atmosphere.lightSlashDuration}
-                      onChange={(e) =>
-                        onUpdateConfig((prev) => ({
-                          ...prev,
-                          atmosphere: {
-                            ...prev.atmosphere,
-                            lightSlashDuration: Math.max(0.15, Number(e.target.value)),
-                          },
-                        }))
-                      }
-                      className="w-full h-7 px-2 text-xs font-mono tabular-nums apple-input"
-                    />
-                  </div>
-                </div>
-              )}
-
-              <div className="pt-2 border-t border-white/[0.06] space-y-2.5">
+              <div className="space-y-2.5">
                 {(() => {
                   const fo = resolveEndFadeOut(config.fadeOut);
                   return (

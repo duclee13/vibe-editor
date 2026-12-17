@@ -332,12 +332,17 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const distinctV2Url =
+        body.video02Url &&
+        body.video02Url.trim() !== (body.video01Url?.trim() || '')
+          ? body.video02Url
+          : undefined;
+
       await dispatchRenderWorkflow(env, {
         jobTag: body.jobTag,
         projectUrl: body.projectUrl,
         video01Url: body.video01Url,
-        video02Url:
-          body.video02Url || (!body.video02Separate ? body.video01Url : undefined),
+        video02Url: distinctV2Url,
         bgmUrl: body.bgmUrl,
         fontUrlsJson: body.fontUrlsJson,
         resolution: body.resolution,
@@ -377,11 +382,17 @@ export async function POST(req: NextRequest) {
       const jobTag = body.jobTag || `job-${shortId}`;
       const releaseInfo = await createJobReleaseWithProjectJson(env, jobTag, body.project);
 
+      const distinctOneClickV2Url =
+        body.video02Url &&
+        body.video02Url.trim() !== (body.video01Url?.trim() || '')
+          ? body.video02Url
+          : undefined;
+
       await dispatchRenderWorkflow(env, {
         jobTag,
         projectUrl: body.projectUrl,
         video01Url: body.video01Url,
-        video02Url: body.video02Url || body.video01Url,
+        video02Url: distinctOneClickV2Url,
         bgmUrl: body.bgmUrl,
         fontUrlsJson: body.fontUrlsJson,
         resolution: body.resolution,

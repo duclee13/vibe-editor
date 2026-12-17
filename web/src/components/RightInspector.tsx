@@ -653,10 +653,6 @@ export default function RightInspector({
         ...prev.activeBar,
         activateAt: lockedT0,
       },
-      atmosphere: {
-        ...prev.atmosphere,
-        lightSlashTime: Math.max(0, Number((lockedT0 - 0.25).toFixed(2))),
-      },
     }));
     setT0LockedFlash(true);
     window.setTimeout(() => setT0LockedFlash(false), 1400);
@@ -974,7 +970,7 @@ export default function RightInspector({
                     />
                     <div className="shrink-0 rounded-lg bg-white/[0.035] border border-white/[0.06] h-8 px-2 flex items-center">
                       <AppleSwitch
-                        label="- -"
+                        label="— —"
                         color="blue"
                         checked={resolvedHeader.flankingDashes}
                         onChange={(next) =>
@@ -983,7 +979,7 @@ export default function RightInspector({
                             header: { ...prev.header, flankingDashes: next },
                           }))
                         }
-                        title="Thêm gạch ngang hai bên dòng Credit (-  G U R B A N E  -)"
+                        title="Thêm dấu gạch dài hai bên dòng Credit (—  GURBANE  —)"
                       />
                     </div>
                   </div>
@@ -1066,14 +1062,14 @@ export default function RightInspector({
                           type="number"
                           step={0.5}
                           min={14}
-                          max={72}
+                          max={96}
                           value={resolvedHeader.titleSize}
                           onChange={(e) =>
                             onUpdateConfig((prev) => ({
                               ...prev,
                               header: {
                                 ...prev.header,
-                                titleSize: clamp(Number(e.target.value), 14, 72),
+                                titleSize: clamp(Number(e.target.value), 14, 96),
                               },
                             }))
                           }
@@ -1110,14 +1106,14 @@ export default function RightInspector({
                           type="number"
                           step={0.5}
                           min={8}
-                          max={36}
+                          max={48}
                           value={resolvedHeader.creditSize}
                           onChange={(e) =>
                             onUpdateConfig((prev) => ({
                               ...prev,
                               header: {
                                 ...prev.header,
-                                creditSize: clamp(Number(e.target.value), 8, 36),
+                                creditSize: clamp(Number(e.target.value), 8, 48),
                               },
                             }))
                           }
@@ -1132,14 +1128,14 @@ export default function RightInspector({
                           type="number"
                           step={0.5}
                           min={4}
-                          max={28}
+                          max={36}
                           value={resolvedHeader.starSize}
                           onChange={(e) =>
                             onUpdateConfig((prev) => ({
                               ...prev,
                               header: {
                                 ...prev.header,
-                                starSize: clamp(Number(e.target.value), 4, 28),
+                                starSize: clamp(Number(e.target.value), 4, 36),
                               },
                             }))
                           }
@@ -1342,10 +1338,6 @@ export default function RightInspector({
                         activeBar: {
                           ...prev.activeBar,
                           activateAt: nextT0,
-                        },
-                        atmosphere: {
-                          ...prev.atmosphere,
-                          lightSlashTime: Math.max(0, Number((nextT0 - 0.25).toFixed(2))),
                         },
                       }));
                     }}

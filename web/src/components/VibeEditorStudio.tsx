@@ -1255,10 +1255,6 @@ export default function VibeEditorStudio() {
           ...prev.activeBar,
           activateAt: nextT0,
         },
-        atmosphere: {
-          ...prev.atmosphere,
-          lightSlashTime: Math.max(0, Number((nextT0 - 0.25).toFixed(2))),
-        },
       }));
       return;
     }
@@ -1333,10 +1329,6 @@ export default function VibeEditorStudio() {
       updateConfig((prev) => ({
         ...prev,
         activeBar: { ...prev.activeBar, activateAt: t },
-        atmosphere: {
-          ...prev.atmosphere,
-          lightSlashTime: Math.max(0, Number((t - 0.25).toFixed(2))),
-        },
       }));
     } else if (selectedItem.kind === 'video02') {
       updateConfig((prev) => {

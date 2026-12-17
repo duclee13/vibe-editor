@@ -987,10 +987,6 @@ export default function TimelinePanel({
             ...prev.activeBar,
             activateAt: nextT0,
           },
-          atmosphere: {
-            ...prev.atmosphere,
-            lightSlashTime: Math.max(0, Number((nextT0 - 0.25).toFixed(2))),
-          },
         }));
         return;
       }
@@ -1359,13 +1355,11 @@ export default function TimelinePanel({
   );
   const headerClipSummary = useMemo(() => {
     if (!resolvedHeader.enabled) return 'Tiêu đề & Ngôi sao (Đang tắt)';
-    const titlePart = (resolvedHeader.songTitle || 'TIÊU ĐỀ').trim().toLocaleUpperCase('vi-VN');
-    const subPart = cleanHeaderSubtitle
-      ? ` · 『 ${cleanHeaderSubtitle.toLocaleLowerCase('vi-VN')} 』`
-      : '';
+    const titlePart = (resolvedHeader.songTitle || 'Tiêu đề').trim();
+    const subPart = cleanHeaderSubtitle ? ` · 『 ${cleanHeaderSubtitle} 』` : '';
     const rawCred = (resolvedHeader.artistName || '').replace(/^[-–—\s]+|[-–—\s]+$/g, '').trim();
     const credPart = rawCred
-      ? ` · ${resolvedHeader.flankingDashes ? `- ${rawCred.toLocaleUpperCase('vi-VN')} -` : rawCred.toLocaleUpperCase('vi-VN')}`
+      ? ` · ${resolvedHeader.flankingDashes ? `— ${rawCred} —` : rawCred}`
       : '';
     const starPart = resolvedHeader.showStar ? ' ★' : '';
     return `${titlePart}${subPart}${credPart}${starPart}`;
@@ -1378,10 +1372,6 @@ export default function TimelinePanel({
       activeBar: {
         ...prev.activeBar,
         activateAt: nextT0,
-      },
-      atmosphere: {
-        ...prev.atmosphere,
-        lightSlashTime: Math.max(0, Number((nextT0 - 0.25).toFixed(2))),
       },
     }));
   }, [currentTime, onUpdateConfig, timelineLimit]);

@@ -32,8 +32,8 @@ interface VideoPolishControlsProps {
 }
 
 const BACKLIT_GLOW_SWATCHES = [
-  { hex: '#7EF2A8', label: 'Xanh bạc hà Spotify (Mặc định)' },
-  { hex: '#FFFFFF', label: 'Trắng tinh khiết' },
+  { hex: '#FFFFFF', label: 'Trắng tinh khiết (Mặc định)' },
+  { hex: '#7EF2A8', label: 'Xanh bạc hà Spotify' },
   { hex: '#67E8F9', label: 'Xanh băng dịu' },
   { hex: '#FDE68A', label: 'Trắng ngọc ấm' },
 ];
@@ -172,7 +172,7 @@ export default function VideoPolishControls({
                 <div className="flex items-center justify-between">
                   <label className="text-[11px] text-white/55">Credit / Kênh</label>
                   <AppleSwitch
-                    label="Gạch -  -"
+                    label="Gạch —  —"
                     color="blue"
                     checked={flankingDashes}
                     onChange={(next) =>
@@ -181,7 +181,7 @@ export default function VideoPolishControls({
                         header: { ...prev.header, flankingDashes: next },
                       }))
                     }
-                    title="Bọc dòng Credit bằng dấu gạch hai bên (VD: -  G U R B A N E  -)"
+                    title="Bọc dòng Credit bằng dấu gạch dài hai bên (VD: —  GURBANE  —)"
                   />
                 </div>
                 <input

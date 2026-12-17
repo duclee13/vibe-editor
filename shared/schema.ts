@@ -205,11 +205,11 @@ export interface MusicBarShadowConfig {
 
 export interface MusicBarGlowConfig {
   enabled: boolean;
-  /** Default '#7EF2A8' (soft pale Spotify-green-tinted white) */
+  /** Default '#FFFFFF' (pure white 3-layer procedural dual light bars at Row 2 top/bottom) */
   color: string;
-  /** Default 22 (0..100 subtle backlit sheen — never harsh neon) */
+  /** Default 75 (0..100 glow intensity) */
   intensity: number;
-  /** Default 38 (1080p-normalized px, scaled by width / 1080), range 8..100 */
+  /** Default 40 (1080p-normalized px, scaled by width / 1080), range 8..100 */
   spread: number;
 }
 
@@ -228,9 +228,9 @@ export const DEFAULT_MUSIC_BAR_SHADOW: MusicBarShadowConfig = {
 
 export const DEFAULT_MUSIC_BAR_GLOW: MusicBarGlowConfig = {
   enabled: true,
-  color: '#7EF2A8',
-  intensity: 22,
-  spread: 38,
+  color: '#FFFFFF',
+  intensity: 75,
+  spread: 40,
 };
 
 export const VIDEO02_CROSSFADE_DURATION = 0.25;
@@ -242,10 +242,10 @@ export const DEFAULT_HEADER_TITLE_FONT = 'UTM Neutra';
 export const DEFAULT_HEADER_SUBTITLE_FONT = 'Arno Pro';
 export const DEFAULT_HEADER_CREDIT_FONT = 'UTM Neutra';
 export const DEFAULT_HEADER_FONT_FAMILY = DEFAULT_HEADER_TITLE_FONT;
-export const DEFAULT_HEADER_TITLE_SIZE = 29;
-export const DEFAULT_HEADER_SUBTITLE_SIZE = 13;
-export const DEFAULT_HEADER_CREDIT_SIZE = 12.5;
-export const DEFAULT_HEADER_STAR_SIZE = 10.2;
+export const DEFAULT_HEADER_TITLE_SIZE = 44;
+export const DEFAULT_HEADER_SUBTITLE_SIZE = 16;
+export const DEFAULT_HEADER_CREDIT_SIZE = 25;
+export const DEFAULT_HEADER_STAR_SIZE = 16;
 export const DEFAULT_HEADER_LETTER_SPACING = 7.4;
 export const DEFAULT_HEADER_GLOW_INTENSITY = 46;
 
@@ -313,14 +313,14 @@ export function resolveHeaderConfig(
     titleFontFamily,
     subtitleFontFamily,
     creditFontFamily,
-    titleSize: Number(clampNum(raw?.titleSize, DEFAULT_HEADER_TITLE_SIZE, 14, 72).toFixed(2)),
+    titleSize: Number(clampNum(raw?.titleSize, DEFAULT_HEADER_TITLE_SIZE, 14, 96).toFixed(2)),
     subtitleSize: Number(
       clampNum(raw?.subtitleSize, DEFAULT_HEADER_SUBTITLE_SIZE, 8, 40).toFixed(2)
     ),
     creditSize: Number(
-      clampNum(raw?.creditSize, DEFAULT_HEADER_CREDIT_SIZE, 8, 36).toFixed(2)
+      clampNum(raw?.creditSize, DEFAULT_HEADER_CREDIT_SIZE, 8, 48).toFixed(2)
     ),
-    starSize: Number(clampNum(raw?.starSize, DEFAULT_HEADER_STAR_SIZE, 4, 28).toFixed(2)),
+    starSize: Number(clampNum(raw?.starSize, DEFAULT_HEADER_STAR_SIZE, 4, 36).toFixed(2)),
     letterSpacing: Number(
       clampNum(raw?.letterSpacing, DEFAULT_HEADER_LETTER_SPACING, 0, 24).toFixed(2)
     ),
@@ -464,17 +464,15 @@ export function parseEditorialHeaderFromFilename(fileName: string): {
   const cleanSubtitle = versionChunks
     .map((s) => s.replace(/^[\[\]『』「」()\-–—\s]+|[\[\]『』「」()\-–—\s]+$/g, '').trim())
     .filter(Boolean)
-    .join(' · ')
-    .toLocaleLowerCase('vi-VN');
+    .join(' · ');
 
   const cleanTitle = workTitle
     .replace(/^[\[\]『』「」()\-–—\s]+|[\[\]『』「」()\-–—\s]+$/g, '')
     .replace(/\s+/g, ' ')
-    .trim()
-    .toLocaleUpperCase('vi-VN');
+    .trim();
 
   return {
-    songTitle: cleanTitle || base.toLocaleUpperCase('vi-VN'),
+    songTitle: cleanTitle || base,
     subtitle: cleanSubtitle,
     isModifiedTrack: cleanSubtitle.length > 0,
   };
@@ -607,7 +605,7 @@ export interface ProjectConfig {
     /** Optional Remix/Mashup/Cover version tag; empty = 2-line Original mode, non-empty = 3-line `[ subtitle ]` mode */
     subtitle?: string;
     artistName: string;
-    /** Wrap credit/artist line with flanking dashes `-  CREDIT  -` (default true) */
+    /** Wrap credit/artist line with flanking em-dashes `—  CREDIT  —` (default true) */
     flankingDashes?: boolean;
     showStar: boolean;
     /** Smooth star rotation speed in deg/sec (default -36°/s counter-clockwise = 10s / revolution) */
@@ -617,17 +615,17 @@ export interface ProjectConfig {
     fontFamily?: string;
     /** Font family for Title line (default 'UTM Neutra') */
     titleFontFamily?: string;
-    /** Font family for Subtitle `[ remix ]` line (default 'Arno Pro') */
+    /** Font family for Subtitle `『 remix 』` line (default 'Arno Pro') */
     subtitleFontFamily?: string;
-    /** Font family for Credit `- GURBANE -` line (default 'UTM Neutra') */
+    /** Font family for Credit `— GURBANE —` line (default 'UTM Neutra') */
     creditFontFamily?: string;
-    /** Title font size in 1080p-normalized px (default 29, range 14..72) */
+    /** Title font size in 1080p-normalized px (default 44, range 14..96) */
     titleSize?: number;
-    /** Subtitle `[ remix ]` font size in 1080p-normalized px (default 13, range 8..40) */
+    /** Subtitle `『 remix 』` font size in 1080p-normalized px (default 16, range 8..40) */
     subtitleSize?: number;
-    /** Credit `- GURBANE -` font size in 1080p-normalized px (default 12.5, range 8..36) */
+    /** Credit `— GURBANE —` font size in 1080p-normalized px (default 25, range 8..48) */
     creditSize?: number;
-    /** 5-point star outer radius in 1080p-normalized px (default 10.2, range 4..28) */
+    /** 5-point star outer radius in 1080p-normalized px (default 16, range 4..36) */
     starSize?: number;
     /** Title base letter-spacing in 1080p-normalized px (default 7.4, range 0..24) */
     letterSpacing?: number;
@@ -635,9 +633,6 @@ export interface ProjectConfig {
     glowIntensity?: number;
   };
   atmosphere: {
-    lightSlashEnabled: boolean;
-    lightSlashTime: number;
-    lightSlashDuration: number;
     outroMode: 'unblur-then-fade' | 'fade-to-black';
     outroDuration: number;
   };
@@ -647,7 +642,7 @@ export interface ProjectConfig {
   colorGrade?: VideoColorGradeConfig;
   /** Soft outer top & bottom radiating shadow elevating the Row 2 Music Bar */
   musicBarShadow?: MusicBarShadowConfig;
-  /** Subtle backlit top & bottom soft rim glow halos outside the Row 2 Music Bar */
+  /** Pure-white 3-layer procedural dual light bars at Row 2 top & bottom seams */
   musicBarGlow?: MusicBarGlowConfig;
   lyrics: Array<LyricSegment>;
   render: {
@@ -1077,7 +1072,7 @@ export function createDefaultLyricStyle(
     underline: partial?.underline ?? false,
     letterSpacing: Number.isFinite(partial?.letterSpacing) ? Number(partial!.letterSpacing) : 0,
     lineHeight: Number.isFinite(partial?.lineHeight) ? Number(partial!.lineHeight) : 1.48,
-    textCase: partial?.textCase ?? 'uppercase',
+    textCase: partial?.textCase ?? 'normal',
     glowEnabled: partial?.glowEnabled ?? true,
     autoGlow:
       partial?.autoGlow !== undefined
@@ -1521,9 +1516,6 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
     },
     header: resolvedHeader,
     atmosphere: {
-      lightSlashEnabled: Boolean(raw.atmosphere?.lightSlashEnabled ?? true),
-      lightSlashTime: Number(raw.atmosphere?.lightSlashTime ?? 2.95),
-      lightSlashDuration: Number(raw.atmosphere?.lightSlashDuration ?? 0.55),
       outroMode:
         raw.atmosphere?.outroMode === 'unblur-then-fade' ? 'unblur-then-fade' : 'fade-to-black',
       outroDuration: Number(raw.atmosphere?.outroDuration ?? 1.8),
@@ -1660,9 +1652,6 @@ export function createDefaultProjectConfig(projectName = 'Thành Đô - Vibe Cut
       yNormalized: null,
     }),
     atmosphere: {
-      lightSlashEnabled: true,
-      lightSlashTime: 2.95,
-      lightSlashDuration: 0.55,
       outroMode: 'fade-to-black',
       outroDuration: 1.8,
     },

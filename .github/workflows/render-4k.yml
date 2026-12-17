@@ -138,7 +138,12 @@ jobs:
 
           download_direct_url "${PROJECT_URL}" "./workspace/project.json" "project.json"
           download_direct_url "${V1_URL}" "./workspace/video01.mp4" "Video 01"
-          download_direct_url "${V2_URL}" "./workspace/video02.mp4" "Video 02"
+          if [ -n "${V2_URL}" ] && [ "${V2_URL}" != "${V1_URL}" ]; then
+            download_direct_url "${V2_URL}" "./workspace/video02.mp4" "Video 02"
+          elif [ -n "${V1_URL}" ] && [ -s "./workspace/video01.mp4" ] && [ ! -s "./workspace/video02.mp4" ]; then
+            echo "Video 02 reuses Video 01 — copying ./workspace/video01.mp4 -> ./workspace/video02.mp4 locally (zero duplicate download)."
+            cp -f "./workspace/video01.mp4" "./workspace/video02.mp4"
+          fi
           download_direct_url "${BGM_URL}" "./workspace/bgm.mp3" "BGM"
 
           if [ -n "${FONT_URLS_JSON}" ] && [ "${FONT_URLS_JSON}" != "[]" ]; then

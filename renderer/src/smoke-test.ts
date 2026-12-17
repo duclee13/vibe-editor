@@ -9,8 +9,12 @@ import {
   DEFAULT_COLOR_GRADE,
   DEFAULT_END_FADE_OUT,
   DEFAULT_HEADER_CREDIT_FONT,
+  DEFAULT_HEADER_CREDIT_SIZE,
+  DEFAULT_HEADER_STAR_SIZE,
   DEFAULT_HEADER_SUBTITLE_FONT,
+  DEFAULT_HEADER_SUBTITLE_SIZE,
   DEFAULT_HEADER_TITLE_FONT,
+  DEFAULT_HEADER_TITLE_SIZE,
   DEFAULT_MUSIC_BAR_GLOW,
   DEFAULT_MUSIC_BAR_SHADOW,
   DEFAULT_STAR_ROTATION_SPEED,
@@ -161,6 +165,23 @@ async function runSmokeTest(): Promise<void> {
     );
   }
   if (
+    defaultProjCheck.header.titleSize !== 44 ||
+    defaultProjCheck.header.subtitleSize !== 16 ||
+    defaultProjCheck.header.creditSize !== 25 ||
+    defaultProjCheck.header.starSize !== 16 ||
+    DEFAULT_HEADER_TITLE_SIZE !== 44 ||
+    DEFAULT_HEADER_SUBTITLE_SIZE !== 16 ||
+    DEFAULT_HEADER_CREDIT_SIZE !== 25 ||
+    DEFAULT_HEADER_STAR_SIZE !== 16
+  ) {
+    throw new Error(
+      `Unexpected default header sizes (expected 44/16/25/16): ${JSON.stringify(defaultProjCheck.header)}`
+    );
+  }
+  if (createDefaultLyricStyle().textCase !== 'normal') {
+    throw new Error(`Expected default lyric textCase='normal', got '${createDefaultLyricStyle().textCase}'`);
+  }
+  if (
     defaultProjCheck.lyrics.length !== 0 ||
     (defaultProjCheck.lyricLaneCount ?? 0) !== 0
   ) {
@@ -189,6 +210,9 @@ async function runSmokeTest(): Promise<void> {
   }
   if (
     !defaultProjCheck.musicBarGlow?.enabled ||
+    defaultProjCheck.musicBarGlow.color !== '#FFFFFF' ||
+    defaultProjCheck.musicBarGlow.intensity !== 75 ||
+    defaultProjCheck.musicBarGlow.spread !== 40 ||
     defaultProjCheck.musicBarGlow.color !== DEFAULT_MUSIC_BAR_GLOW.color ||
     defaultProjCheck.musicBarGlow.intensity !== DEFAULT_MUSIC_BAR_GLOW.intensity ||
     defaultProjCheck.musicBarGlow.spread !== DEFAULT_MUSIC_BAR_GLOW.spread
@@ -227,18 +251,18 @@ async function runSmokeTest(): Promise<void> {
     throw new Error(`Unexpected default fadeOut: ${JSON.stringify(defaultProjCheck.fadeOut)}`);
   }
 
-  // Verify smart BGM filename parser for 3-line Remix/Mashup vs 2-line Original mode
-  const parsedRemix = parseEditorialHeaderFromFilename('Thành Đô (duyviet x hanhan remix).mp3');
+  // Verify smart BGM filename parser preserves exact user casing for 3-line Remix vs 2-line Original
+  const parsedRemix = parseEditorialHeaderFromFilename('Thành Đô (DuyViet x HanHan Remix).mp3');
   if (
-    parsedRemix.songTitle !== 'THÀNH ĐÔ' ||
-    parsedRemix.subtitle !== 'duyviet x hanhan remix' ||
+    parsedRemix.songTitle !== 'Thành Đô' ||
+    parsedRemix.subtitle !== 'DuyViet x HanHan Remix' ||
     !parsedRemix.isModifiedTrack
   ) {
     throw new Error(`3-line filename parse failed: ${JSON.stringify(parsedRemix)}`);
   }
   const parsedOrig = parseEditorialHeaderFromFilename('Thành Đô (Official Audio).mp3');
   if (
-    parsedOrig.songTitle !== 'THÀNH ĐÔ' ||
+    parsedOrig.songTitle !== 'Thành Đô' ||
     parsedOrig.subtitle !== '' ||
     parsedOrig.isModifiedTrack
   ) {
@@ -249,7 +273,7 @@ async function runSmokeTest(): Promise<void> {
     'Thành Đô 『duyviet x hanhan remix』.mp3'
   );
   if (
-    parsedCorner.songTitle !== 'THÀNH ĐÔ' ||
+    parsedCorner.songTitle !== 'Thành Đô' ||
     parsedCorner.subtitle !== 'duyviet x hanhan remix' ||
     !parsedCorner.isModifiedTrack
   ) {
@@ -400,17 +424,14 @@ async function runSmokeTest(): Promise<void> {
       titleFontFamily: 'UTM Neutra',
       subtitleFontFamily: 'Arno Pro',
       creditFontFamily: 'UTM Neutra',
-      titleSize: 29,
-      subtitleSize: 13,
-      creditSize: 12.5,
-      starSize: 10.2,
+      titleSize: 44,
+      subtitleSize: 16,
+      creditSize: 25,
+      starSize: 16,
       letterSpacing: 7.4,
       glowIntensity: 46,
     },
     atmosphere: {
-      lightSlashEnabled: true,
-      lightSlashTime: 0.6,
-      lightSlashDuration: 0.4,
       outroMode: 'fade-to-black',
       outroDuration: 1.0,
     },
@@ -457,7 +478,9 @@ async function runSmokeTest(): Promise<void> {
     const shadowCfgBase: ProjectConfig = {
       ...testConfig,
       header: { ...testConfig.header, enabled: false },
-      atmosphere: { ...testConfig.atmosphere, lightSlashEnabled: false, outroDuration: 0 },
+      atmosphere: { ...testConfig.atmosphere, outroDuration: 0 },
+      musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
+      musicBarGlow: { enabled: false, color: '#FFFFFF', intensity: 0, spread: 40 },
       lyrics: [
         {
           id: 'shadow-probe',
@@ -544,16 +567,17 @@ async function runSmokeTest(): Promise<void> {
     console.log(`[smoke-test] Skia Drop Shadow pixel check PASSED (+${extraShadowPixels} shadow pixels).`);
   }
 
-  // Pixel-level Skia Row 2 Music Bar Outer Shadow check (strictly outside Row 2 & synced to activateAt)
+  // Pixel-level Skia Row 2 Music Bar Outer Shadow + Pure-White 3-Layer Dual Light Bars check
   {
     const cw = 540;
     const ch = 402;
     const barProbeCfg: ProjectConfig = {
       ...testConfig,
       header: { ...testConfig.header, enabled: false },
-      atmosphere: { ...testConfig.atmosphere, lightSlashEnabled: false, outroDuration: 0 },
+      atmosphere: { ...testConfig.atmosphere, outroDuration: 0 },
       lyrics: [],
       musicBarShadow: { enabled: true, opacity: 0.82, spread: 48 },
+      musicBarGlow: { enabled: false, color: '#FFFFFF', intensity: 0, spread: 40 },
     };
     const barRect = computeActiveBarRect(cw, ch, barProbeCfg.activeBar);
     const barTop = barRect.y;
@@ -573,7 +597,7 @@ async function runSmokeTest(): Promise<void> {
       throw new Error(`Music bar shadow rendered before activateAt: alpha=${preData[3]}`);
     }
 
-    // 2) Active (2.0s >= 0.85s + 1.0s ramp): top & bottom outer shadows radiate strictly outside [barTop, barBottom)
+    // 2) Shadow-only active (2.0s): top & bottom outer shadows radiate strictly outside [barTop, barBottom)
     const cActive = createCanvas(cw, ch);
     renderOverlayFrame(
       cActive.getContext('2d') as unknown as OverlayCanvasContext,
@@ -605,14 +629,14 @@ async function runSmokeTest(): Promise<void> {
       );
     }
     console.log(
-      `[smoke-test] Row 2 Music Bar outer shadow + backlit glow combined check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
+      `[smoke-test] Row 2 Music Bar outer shadow check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
     );
 
-    // 3) Dedicated Backlit Rim Glow check (#7EF2A8 mint halo strictly outside Row 2, 0 before beat drop, fades cleanly to black at end)
+    // 3) Dedicated Procedural Pure-White Dual-Bar 3-Layer Glow check (#FFFFFF, intensity=75, spread=40, source-over)
     const glowOnlyCfg: ProjectConfig = {
       ...barProbeCfg,
       musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
-      musicBarGlow: { enabled: true, color: '#7EF2A8', intensity: 22, spread: 38 },
+      musicBarGlow: { enabled: true, color: '#FFFFFF', intensity: 75, spread: 40 },
       fadeOut: { enabled: true, duration: 1.0, fadeVideo: true, fadeAudio: true },
     };
 
@@ -624,9 +648,9 @@ async function runSmokeTest(): Promise<void> {
       0.9, // < T0 + 0.12s (0.85 + 0.12 = 0.97s) -> must be ZERO glow before beat drop ramp!
       glowOnlyCfg
     );
-    const preGlowPx = cGlowPre.getContext('2d').getImageData(cw >> 1, barTop - 1, 1, 1).data;
+    const preGlowPx = cGlowPre.getContext('2d').getImageData(cw >> 1, barTop, 1, 1).data;
     if (preGlowPx[3] !== 0) {
-      throw new Error(`Backlit glow appeared before T0+0.12s ramp: alpha=${preGlowPx[3]}`);
+      throw new Error(`Dual-bar white glow appeared before T0+0.12s ramp: alpha=${preGlowPx[3]}`);
     }
 
     const cGlowAct = createCanvas(cw, ch);
@@ -638,29 +662,39 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg
     );
     const gCtx = cGlowAct.getContext('2d');
-    const topRimPx = gCtx.getImageData(cw >> 1, barTop - 1, 1, 1).data;
-    const topHaloMidPx = gCtx.getImageData(cw >> 1, barTop - 7, 1, 1).data;
-    const botRimPx = gCtx.getImageData(cw >> 1, barBottom, 1, 1).data;
-    const glowInteriorPx = gCtx.getImageData(cw >> 1, barTop + 2, 1, 1).data;
+    const topCorePx = gCtx.getImageData(cw >> 1, barTop, 1, 1).data;
+    const topCoronaPx = gCtx.getImageData(cw >> 1, barTop - 3, 1, 1).data;
+    const topOuterPx = gCtx.getImageData(cw >> 1, barTop - 10, 1, 1).data;
+    const botCorePx = gCtx.getImageData(cw >> 1, barBottom, 1, 1).data;
+    const botOuterPx = gCtx.getImageData(cw >> 1, barBottom + 10, 1, 1).data;
 
     if (
       !(
-        topRimPx[1] > topRimPx[0] &&
-        topRimPx[3] > topHaloMidPx[3] &&
-        topHaloMidPx[3] > 2 &&
-        botRimPx[1] > botRimPx[0] &&
-        botRimPx[3] > 25 &&
-        glowInteriorPx[3] === 0
+        topCorePx[0] >= 250 &&
+        topCorePx[1] >= 250 &&
+        topCorePx[2] >= 250 &&
+        topCorePx[3] >= 190 &&
+        topCorePx[3] > topCoronaPx[3] &&
+        topCoronaPx[3] > topOuterPx[3] &&
+        topOuterPx[3] > 2 &&
+        botCorePx[0] >= 250 &&
+        botCorePx[1] >= 250 &&
+        botCorePx[2] >= 250 &&
+        botCorePx[3] >= 190 &&
+        botCorePx[3] > botOuterPx[3] &&
+        botOuterPx[3] > 2
       )
     ) {
       throw new Error(
-        `Backlit glow pixel check failed: topRim=${Array.from(topRimPx)}, mid=${Array.from(
-          topHaloMidPx
-        )}, botRim=${Array.from(botRimPx)}, interiorAlpha=${glowInteriorPx[3]}`
+        `Pure-white 3-layer dual-bar glow pixel check failed: topCore=${Array.from(
+          topCorePx
+        )}, topCorona=${Array.from(topCoronaPx)}, topOuter=${Array.from(
+          topOuterPx
+        )}, botCore=${Array.from(botCorePx)}, botOuter=${Array.from(botOuterPx)}`
       );
     }
 
-    // End Fade Out cleanly fades backlit glow to pure black (#000000)
+    // End Fade Out cleanly fades white light bars to pure black (#000000)
     const cGlowEnd = createCanvas(cw, ch);
     renderOverlayFrame(
       cGlowEnd.getContext('2d') as unknown as OverlayCanvasContext,
@@ -670,22 +704,22 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg,
       { applyBlackFadeInCanvas: true }
     );
-    const endPx = cGlowEnd.getContext('2d').getImageData(cw >> 1, barTop - 1, 1, 1).data;
+    const endPx = cGlowEnd.getContext('2d').getImageData(cw >> 1, barTop, 1, 1).data;
     if (endPx[0] !== 0 || endPx[1] !== 0 || endPx[2] !== 0 || endPx[3] !== 255) {
-      throw new Error(`End fade-out did not fade backlit glow to pure black: ${Array.from(endPx)}`);
+      throw new Error(`End fade-out did not fade white bars to pure black: ${Array.from(endPx)}`);
     }
     console.log(
-      `[smoke-test] Row 2 Backlit Rim Glow (#7EF2A8, intensity=22, spread=38) check PASSED (topRimAlpha=${topRimPx[3]}, botRimAlpha=${botRimPx[3]}, interiorAlpha=0, endBlack=[0,0,0,255]).`
+      `[smoke-test] Row 2 Pure-White 3-Layer Dual-Bar Glow (#FFFFFF, intensity=75, spread=40, source-over) PASSED (topCoreAlpha=${topCorePx[3]}, corona=${topCoronaPx[3]}, outer=${topOuterPx[3]}, botCoreAlpha=${botCorePx[3]}, endBlack=[0,0,0,255]).`
     );
   }
 
-  // Verify 0.25s Video 02 dissolve, snappy 0.30s delayed blur ramp, master fadeOut, and 4-Object Staggered Header Choreography
+  // Verify 0.25s Video 02 dissolve, matched linear 0.30s delayed blur ramp, master fadeOut, and Pure Fade-In 4-Object Header Choreography
   {
     const t0 = testConfig.activeBar.activateAt; // 0.85s
     const envBeforeT0 = computeTimelineEnvelope(t0 - 0.05, testConfig);
     const envMidV2PreBlur = computeTimelineEnvelope(t0 + 0.1, testConfig); // inside [T0, T0+0.12] pre-blur dissolve!
     const envEndV2 = computeTimelineEnvelope(t0 + 0.25, testConfig);
-    const envMidBlurRamp = computeTimelineEnvelope(t0 + 0.12 + 0.15, testConfig); // midpoint of 0.30s blur ramp
+    const envMidBlurRamp = computeTimelineEnvelope(t0 + 0.12 + 0.15, testConfig); // midpoint of linear 0.30s blur ramp = 0.50
     const envFullBlurRamp = computeTimelineEnvelope(t0 + 0.43, testConfig); // >= T0 + 0.42s
     const envMidFadeOut = computeTimelineEnvelope(3.5, testConfig);
     const envEnd = computeTimelineEnvelope(4.0, testConfig);
@@ -701,11 +735,11 @@ async function runSmokeTest(): Promise<void> {
     }
     if (
       envMidV2PreBlur.activeLayerAlpha !== 0 ||
-      !(envMidBlurRamp.activeLayerAlpha > 0.7 && envMidBlurRamp.activeLayerAlpha < 0.8) ||
+      Math.abs(envMidBlurRamp.activeLayerAlpha - 0.5) > 0.02 ||
       Math.abs(envFullBlurRamp.activeLayerAlpha - 1) > 1e-4
     ) {
       throw new Error(
-        `0.30s delayed ease-out blur ramp mismatch: t+0.10=${envMidV2PreBlur.activeLayerAlpha}, t+0.27=${envMidBlurRamp.activeLayerAlpha}, t+0.43=${envFullBlurRamp.activeLayerAlpha}`
+        `0.30s linear blur ramp mismatch (expected 0.50 at midpoint for FFmpeg 1:1 parity): t+0.10=${envMidV2PreBlur.activeLayerAlpha}, t+0.27=${envMidBlurRamp.activeLayerAlpha}, t+0.43=${envFullBlurRamp.activeLayerAlpha}`
       );
     }
     if (
@@ -717,14 +751,13 @@ async function runSmokeTest(): Promise<void> {
       );
     }
 
-    // Skia 4-Object Staggered Header Choreography checks (`Title -> [subtitle] -> ★ -> - CREDIT -`)
+    // Skia Pure Fade-In 4-Object Staggered Header Choreography checks (`Title -> 『subtitle』 -> ★ -> — CREDIT —`)
     const hw = 720;
     const hh = 540;
     const baseHeaderCfg: ProjectConfig = {
       ...testConfig,
-      atmosphere: { ...testConfig.atmosphere, lightSlashEnabled: false },
       musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
-      musicBarGlow: { enabled: false, color: '#7EF2A8', intensity: 0, spread: 38 },
+      musicBarGlow: { enabled: false, color: '#FFFFFF', intensity: 0, spread: 40 },
       fadeOut: { enabled: false, duration: 1.8, fadeVideo: false, fadeAudio: false },
       lyrics: [],
     };
@@ -764,13 +797,13 @@ async function runSmokeTest(): Promise<void> {
       return { litCount, minX, maxX, maxY, maxAlpha, data: d };
     };
 
-    // 1) Before Title start (T0 + 0.12s < T0 + 0.17s): zero header pixels
+    // 1) Before Title start (T0 + 0.12s < T0 + 0.17s): zero header pixels (also confirms zero shooting-star pixels!)
     const preTitle = inspectFrame(baseHeaderCfg, t0 + 0.12);
     if (preTitle.litCount !== 0) {
-      throw new Error(`Expected 0 header pixels before T0+0.17s, got ${preTitle.litCount}`);
+      throw new Error(`Expected 0 header/shooting-star pixels before T0+0.17s, got ${preTitle.litCount}`);
     }
 
-    // 2) Object 1 Title Tracking-In Collapse (wide ~3.2x -> normal 1.0x over [T0+0.17s, T0+0.50s])
+    // 2) Object 1 Title Pure Smooth Fade-In (NO letter-spacing collapse or scale shrink; opacity rises monotonically)
     const titleOnlyCfg: ProjectConfig = {
       ...baseHeaderCfg,
       header: { ...baseHeaderCfg.header, subtitle: '', artistName: '', showStar: false },
@@ -779,9 +812,15 @@ async function runSmokeTest(): Promise<void> {
     const titleSettled = inspectFrame(titleOnlyCfg, t0 + 0.52, 10);
     const earlySpanX = titleEarly.maxX - titleEarly.minX;
     const settledSpanX = titleSettled.maxX - titleSettled.minX;
-    if (!(titleEarly.litCount > 0 && earlySpanX > settledSpanX * 1.5)) {
+    if (
+      !(
+        titleEarly.litCount > 0 &&
+        titleSettled.maxAlpha > titleEarly.maxAlpha &&
+        Math.abs(earlySpanX - settledSpanX) <= 12
+      )
+    ) {
       throw new Error(
-        `Title Tracking-In collapse check failed: earlySpanX=${earlySpanX}, settledSpanX=${settledSpanX}`
+        `Title Pure Fade-In check failed: earlySpanX=${earlySpanX}, settledSpanX=${settledSpanX}, earlyMaxA=${titleEarly.maxAlpha}, settledMaxA=${titleSettled.maxAlpha}`
       );
     }
 
@@ -795,7 +834,6 @@ async function runSmokeTest(): Promise<void> {
       },
       t0 + 1.15
     );
-    // Star is already at the bottom (maxY matches settled3Line.maxY within 3px), while total litCount grows once Credit enters at T0+0.83s!
     if (
       !(
         Math.abs(atStarBeforeCredit.maxY - settled3Line.maxY) <= 4 &&
@@ -814,7 +852,7 @@ async function runSmokeTest(): Promise<void> {
       );
     }
 
-    // 4) Object 4 Credit Line Blur-to-Sharp Focus-In ([T0+0.83s, T0+1.00s])
+    // 4) Object 4 Credit Line Pure Fade-In ([T0+0.83s, T0+1.00s]) + #CFCFCF (0.75) + procedural 『 ... 』
     const creditOnlyCfg: ProjectConfig = {
       ...baseHeaderCfg,
       header: {
@@ -838,7 +876,7 @@ async function runSmokeTest(): Promise<void> {
       const mCanvas = createCanvas(320, 64);
       const mCtx = mCanvas.getContext('2d');
       const scaleProbe = hw / 1080;
-      const subPx = Math.round((creditOnlyCfg.header.subtitleSize ?? 13) * scaleProbe);
+      const subPx = Math.round((creditOnlyCfg.header.subtitleSize ?? 16) * scaleProbe);
       mCtx.font = `400 ${subPx}px "Arno Pro"`;
       const plainSubWidth = mCtx.measureText('duyviet x hanhan remix').width;
       const centerX = hw / 2;
@@ -863,17 +901,28 @@ async function runSmokeTest(): Promise<void> {
         }px vs text=${plainSubWidth.toFixed(1)}px).`
       );
     }
-    const creditBlurEarly = inspectFrame(creditOnlyCfg, t0 + 0.86, 4);
-    const creditSharpSettled = inspectFrame(creditOnlyCfg, t0 + 1.1, 4);
+
+    const pureCreditCfg: ProjectConfig = {
+      ...baseHeaderCfg,
+      header: {
+        ...baseHeaderCfg.header,
+        songTitle: '',
+        subtitle: '',
+        artistName: 'Gurbane',
+        showStar: false,
+      },
+    };
+    const creditEarly = inspectFrame(pureCreditCfg, t0 + 0.67, 4);
+    const creditSettled = inspectFrame(pureCreditCfg, t0 + 1.0, 4);
     if (
       !(
-        creditBlurEarly.litCount > subOnlySettled.litCount &&
-        creditSharpSettled.litCount > 0 &&
-        creditBlurEarly.maxY >= creditSharpSettled.maxY
+        creditEarly.litCount > 0 &&
+        creditSettled.maxAlpha > creditEarly.maxAlpha &&
+        Math.abs((creditEarly.maxX - creditEarly.minX) - (creditSettled.maxX - creditSettled.minX)) <= 12
       )
     ) {
       throw new Error(
-        `Credit Blur-to-Sharp focus-in check failed: subOnly=${subOnlySettled.litCount}, blurEarly=${creditBlurEarly.litCount} (maxY=${creditBlurEarly.maxY}), sharp=${creditSharpSettled.litCount} (maxY=${creditSharpSettled.maxY})`
+        `Credit Pure Fade-In check failed: earlyMaxA=${creditEarly.maxAlpha}, settledMaxA=${creditSettled.maxAlpha}`
       );
     }
 
@@ -895,7 +944,7 @@ async function runSmokeTest(): Promise<void> {
     }
 
     console.log(
-      `[smoke-test] Beat-Drop Choreography PASSED (V2 0.25s dissolve, 0.30s blur ramp, Title tracking-in ${earlySpanX}px->${settledSpanX}px, Star -36°/s before Credit, Credit blur-to-sharp).`
+      `[smoke-test] Beat-Drop Choreography PASSED (V2 0.25s dissolve, linear 0.30s blur ramp, Pure Fade-In Title & — Credit —, Star -36°/s, ZERO shooting-star).`
     );
   }
 
