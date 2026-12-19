@@ -558,29 +558,19 @@ export function drawVideo02Cropped(
         ? resolveDrawableVideoFrame('video01', media.video01El)
         : null;
     const activeFrame = v2Frame ?? fallbackV1Frame;
-    const usingV1Fallback = !v2Frame && Boolean(fallbackV1Frame);
 
     if (activeFrame) {
-      const cropSource =
-        !usingV1Fallback && config.video02.crop && config.video02.crop.width > 0
-          ? config.video02.crop
-          : config.video01.crop;
-      const cfgRefW = usingV1Fallback
-        ? config.video01.sourceWidth
-        : config.video02.sourceWidth || config.video01.sourceWidth;
-      const cfgRefH = usingV1Fallback
-        ? config.video01.sourceHeight
-        : config.video02.sourceHeight || config.video01.sourceHeight;
+      // Silently and permanently lock Video 02 crop & 1.58% right pre-crop identically to Video 01
       const { sx, sy, sw, sh } = resolveBrowserCrop(
-        cropSource,
-        cfgRefW,
-        cfgRefH,
+        config.video01.crop,
+        config.video01.sourceWidth,
+        config.video01.sourceHeight,
         activeFrame.width,
         activeFrame.height
       );
       ctx.fillStyle = '#121212';
       ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(activeFrame.source, sx, sy, sw, sh, offsetXPx, offsetYPx, width, height);
+      ctx.drawImage(activeFrame.source, sx, sy, sw, sh, 0, 0, width, height);
     } else if (media.hasVideo01 || media.hasVideo02 || media.isSyntheticDemo === false) {
       // Real video exists (still decoding initial frame) or non-demo project: NEVER flash fake green Spotify card
       ctx.fillStyle = '#121212';
@@ -1085,11 +1075,17 @@ export function renderLiveCompositePreview(
 
   baseCtx.clearRect(0, 0, width, height);
   drawVideo01Cropped(baseCtx, width, height, timeSec, config, media);
+  if (envelope.video01Alpha < 0.999) {
+    baseCtx.save();
+    baseCtx.fillStyle = `rgba(0, 0, 0, ${clamp(1 - envelope.video01Alpha, 0, 1).toFixed(4)})`;
+    baseCtx.fillRect(0, 0, width, height);
+    baseCtx.restore();
+  }
 
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(baseCanvas, 0, 0);
 
-  // 1. Background Blur + Dim ramp over [T0 + 0.12s, T0 + 0.12s + blurRampDuration]
+  // 1. Background Blur + Dim ramp (fadeIn default 0.35s, fadeOut default 1.50s)
   if (envelope.activeLayerAlpha > 0.002) {
     drawBlurredDimmedBackground(
       ctx,
@@ -1123,11 +1119,9 @@ export function renderLiveCompositePreview(
     );
   }
 
-  // 2. Smooth 0.25s Video 02 Row 2 dissolve over [T0, T0 + 0.25s] cleanly ON TOP of the backlit glow
+  // 2. Smooth Video 02 Row 2 fadeIn/fadeOut cleanly ON TOP of the backlit glow (zero pixel offset, locked 1:1 to V1 crop)
   if (envelope.video02Alpha > 0.002) {
     const barRect = computeActiveBarRect(width, height, config.activeBar);
-    const offsetXPx = (config.activeBar.video2OffsetX || 0) * scale1080;
-    const offsetYPx = (config.activeBar.video2OffsetY || 0) * scale1080;
 
     const v2BarCanvas = getOffscreenV2Bar(barRect.width, barRect.height);
     const v2BarCtx = v2BarCanvas.getContext('2d');
@@ -1135,7 +1129,7 @@ export function renderLiveCompositePreview(
       v2BarCtx.save();
       v2BarCtx.clearRect(0, 0, barRect.width, barRect.height);
       v2BarCtx.translate(-barRect.x, -barRect.y);
-      drawVideo02Cropped(v2BarCtx, width, height, timeSec, config, media, offsetXPx, offsetYPx);
+      drawVideo02Cropped(v2BarCtx, width, height, timeSec, config, media, 0, 0);
       v2BarCtx.restore();
 
       ctx.save();
@@ -1148,7 +1142,7 @@ export function renderLiveCompositePreview(
       ctx.beginPath();
       ctx.rect(barRect.x, barRect.y, barRect.width, barRect.height);
       ctx.clip();
-      drawVideo02Cropped(ctx, width, height, timeSec, config, media, offsetXPx, offsetYPx);
+      drawVideo02Cropped(ctx, width, height, timeSec, config, media, 0, 0);
       ctx.restore();
     }
   }

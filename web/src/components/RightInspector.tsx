@@ -5,10 +5,6 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
   Bold,
   Check,
   ChevronRight,
@@ -19,7 +15,6 @@ import {
   Film,
   Italic,
   Layers,
-  Lock,
   Mic2,
   Moon,
   Music,
@@ -33,21 +28,35 @@ import {
   Trash2,
   Type,
   Underline,
-  Unlock,
   Upload,
   Video,
 } from 'lucide-react';
 import {
   BUILT_IN_FONTS,
-  DEFAULT_BLUR_RAMP_DURATION,
+  DEFAULT_BGM_FADE_IN,
+  DEFAULT_BGM_FADE_OUT,
+  DEFAULT_CUSTOM_TEXT_FADE_IN,
+  DEFAULT_CUSTOM_TEXT_FADE_OUT,
   DEFAULT_END_FADE_OUT,
+  DEFAULT_HEADER_CREDIT_FADE_IN,
+  DEFAULT_HEADER_CREDIT_FADE_OUT,
   DEFAULT_HEADER_CREDIT_SIZE,
   DEFAULT_HEADER_GLOW_INTENSITY,
   DEFAULT_HEADER_LETTER_SPACING,
+  DEFAULT_HEADER_STAR_FADE_IN,
+  DEFAULT_HEADER_STAR_FADE_OUT,
   DEFAULT_HEADER_STAR_SIZE,
+  DEFAULT_HEADER_SUBTITLE_FADE_IN,
+  DEFAULT_HEADER_SUBTITLE_FADE_OUT,
   DEFAULT_HEADER_SUBTITLE_SIZE,
+  DEFAULT_HEADER_TITLE_FADE_IN,
+  DEFAULT_HEADER_TITLE_FADE_OUT,
   DEFAULT_HEADER_TITLE_SIZE,
+  DEFAULT_MUSIC_BAR_FADE_IN,
+  DEFAULT_MUSIC_BAR_FADE_OUT,
   DEFAULT_STAR_ROTATION_SPEED,
+  DEFAULT_VIDEO01_FADE_IN,
+  DEFAULT_VIDEO01_FADE_OUT,
   EasingPreset,
   EntryDirection,
   LyricSegment,
@@ -67,13 +76,15 @@ import {
   getEffectiveBgmDuration,
   getEffectiveVideoDuration,
   getOutputDimensions,
+  getResolvedHeaderClips,
   getResolvedTrackClips,
   getTrackClipById,
   joinLinesToUnifiedSpans,
-  mirrorCropBetweenSources,
-  resolveBlurRampDuration,
+  resolveBgmFade,
   resolveEndFadeOut,
   resolveHeaderConfig,
+  resolveMusicBarFade,
+  resolveVideo01Fade,
   splitUnifiedSpansToLines,
   syncLegacyTrackFieldsFromClips,
   syncLineTextAndWordsFromSpans,
@@ -96,9 +107,9 @@ import {
 } from '@/lib/studio-types';
 import RichTextEditor, { ActiveTextSelection } from './RichTextEditor';
 import VideoPolishControls from './VideoPolishControls';
+import AnimationDurationBar from './ui/AnimationDurationBar';
 import AppleSlider from './ui/AppleSlider';
 import AppleSwitch from './ui/AppleSwitch';
-import DualRangeSlider from './ui/DualRangeSlider';
 import SegmentedControl from './ui/SegmentedControl';
 
 interface RightInspectorProps {
@@ -306,9 +317,7 @@ export default function RightInspector({
   >(null);
   const [advAnimOpen, setAdvAnimOpen] = useState(false);
   const [wordGridOpen, setWordGridOpen] = useState(false);
-
-  // Video 02 Red Safety Lock — ALWAYS defaults to LOCKED and auto-relocks whenever selection changes
-  const [isV2Unlocked, setIsV2Unlocked] = useState<boolean>(false);
+  const [headerAnimOpen, setHeaderAnimOpen] = useState(true);
 
   const fontInputRef = useRef<HTMLInputElement | null>(null);
   const bgmQuickInputRef = useRef<HTMLInputElement | null>(null);
@@ -320,10 +329,6 @@ export default function RightInspector({
       setSupportsEyeDropper(true);
     }
   }, []);
-
-  useEffect(() => {
-    setIsV2Unlocked(false);
-  }, [selectedItem]);
 
   const effectiveBgmDur = getEffectiveBgmDuration(config.bgm);
   const effectiveV1Dur = getEffectiveVideoDuration(config.video01);
@@ -658,7 +663,23 @@ export default function RightInspector({
   const isThreeLineHeader = cleanHeaderSub.length > 0;
   const autoHeaderYNorm = isThreeLineHeader ? 0.442 : 0.452;
   const resolvedFadeOut = resolveEndFadeOut(config.fadeOut);
-  const resolvedBlurRamp = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
+  const resolvedMusicBarFade = resolveMusicBarFade(
+    config.video02,
+    config.activeBar,
+    config.blurRampDuration
+  );
+  const headerClips = getResolvedHeaderClips(config);
+  const primaryHeaderClip = headerClips[0] ?? null;
+  const headerClipDuration = Math.max(
+    0.5,
+    primaryHeaderClip
+      ? primaryHeaderClip.timelineEnd - primaryHeaderClip.timelineStart
+      : Math.max(0.5, programDuration - Math.max(0, config.activeBar.activateAt || 0))
+  );
+  const musicBarTotalDuration = Math.max(
+    0.5,
+    programDuration - Math.max(0, config.activeBar.activateAt || 0)
+  );
   const effectiveTimelineLimit = timelineLimit ?? Math.max(programDuration + 30, 30);
 
   const selectedMediaTrack: MediaTrackKind | null =
@@ -1550,6 +1571,115 @@ export default function RightInspector({
                     />
                   </div>
                 </div>
+
+                {/* CapCut-Style Per-Element Fade-In / Fade-Out Controls (Title · Subtitle · Credit · Star) */}
+                <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setHeaderAnimOpen((v) => !v)}
+                    className="w-full flex items-center justify-between text-[11.5px] font-semibold text-white/85 hover:text-white transition-colors"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[#0A84FF]" />
+                      <span>Hiệu ứng Vào / Ra từng thành phần</span>
+                    </span>
+                    <ChevronRight
+                      className={`w-3.5 h-3.5 text-white/45 transition-transform ${
+                        headerAnimOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {headerAnimOpen && (
+                    <div className="space-y-2">
+                      <AnimationDurationBar
+                        compact
+                        label="Tiêu đề chính"
+                        clipDuration={Math.max(0.5, headerClipDuration - 0.17)}
+                        fadeIn={resolvedHeader.titleFadeIn}
+                        fadeOut={resolvedHeader.titleFadeOut}
+                        defaultFadeIn={DEFAULT_HEADER_TITLE_FADE_IN}
+                        defaultFadeOut={DEFAULT_HEADER_TITLE_FADE_OUT}
+                        onChange={({ fadeIn, fadeOut }) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: {
+                              ...prev.header,
+                              titleFadeIn: fadeIn,
+                              titleFadeOut: fadeOut,
+                            },
+                          }))
+                        }
+                      />
+
+                      <AnimationDurationBar
+                        compact
+                        label="Phụ đề 『 ... 』"
+                        clipDuration={Math.max(0.5, headerClipDuration - 0.5)}
+                        fadeIn={resolvedHeader.subtitleFadeIn}
+                        fadeOut={resolvedHeader.subtitleFadeOut}
+                        defaultFadeIn={DEFAULT_HEADER_SUBTITLE_FADE_IN}
+                        defaultFadeOut={DEFAULT_HEADER_SUBTITLE_FADE_OUT}
+                        onChange={({ fadeIn, fadeOut }) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: {
+                              ...prev.header,
+                              subtitleFadeIn: fadeIn,
+                              subtitleFadeOut: fadeOut,
+                            },
+                          }))
+                        }
+                      />
+
+                      <AnimationDurationBar
+                        compact
+                        label="Credit — ... —"
+                        clipDuration={Math.max(
+                          0.5,
+                          headerClipDuration - (isThreeLineHeader ? 0.83 : 0.65)
+                        )}
+                        fadeIn={resolvedHeader.creditFadeIn}
+                        fadeOut={resolvedHeader.creditFadeOut}
+                        defaultFadeIn={DEFAULT_HEADER_CREDIT_FADE_IN}
+                        defaultFadeOut={DEFAULT_HEADER_CREDIT_FADE_OUT}
+                        onChange={({ fadeIn, fadeOut }) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: {
+                              ...prev.header,
+                              creditFadeIn: fadeIn,
+                              creditFadeOut: fadeOut,
+                            },
+                          }))
+                        }
+                      />
+
+                      <AnimationDurationBar
+                        compact
+                        label="Ngôi sao ★"
+                        clipDuration={Math.max(
+                          0.5,
+                          headerClipDuration - (isThreeLineHeader ? 0.67 : 0.5)
+                        )}
+                        fadeIn={resolvedHeader.starFadeIn}
+                        fadeOut={resolvedHeader.starFadeOut}
+                        defaultFadeIn={DEFAULT_HEADER_STAR_FADE_IN}
+                        defaultFadeOut={DEFAULT_HEADER_STAR_FADE_OUT}
+                        onChange={({ fadeIn, fadeOut }) =>
+                          onUpdateConfig((prev) => ({
+                            ...prev,
+                            header: {
+                              ...prev.header,
+                              starFadeIn: fadeIn,
+                              starFadeOut: fadeOut,
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1621,7 +1751,7 @@ export default function RightInspector({
                 </div>
               </div>
 
-              {/* Blur, Dim & 0.30s Ramp Sliders */}
+              {/* Blur, Dim & Music Bar Fade-In / Fade-Out */}
               <div className="pt-1 border-t border-white/[0.06] space-y-2.5">
                 <AppleSlider
                   label="Độ mờ nền (Blur)"
@@ -1655,26 +1785,32 @@ export default function RightInspector({
                   }
                 />
 
-                <AppleSlider
-                  label="Thời gian chuyển mờ"
-                  min={0}
-                  max={2.5}
-                  step={0.05}
-                  defaultValue={DEFAULT_BLUR_RAMP_DURATION}
-                  value={resolvedBlurRamp}
-                  formatValue={(v) => `${v.toFixed(2)}s`}
-                  onChange={(val) => {
-                    const nextRamp = Number(val.toFixed(2));
+                <AnimationDurationBar
+                  compact
+                  label="Thanh nhạc & Mờ nền"
+                  clipDuration={musicBarTotalDuration}
+                  fadeIn={resolvedMusicBarFade.fadeIn}
+                  fadeOut={resolvedMusicBarFade.fadeOut}
+                  defaultFadeIn={DEFAULT_MUSIC_BAR_FADE_IN}
+                  defaultFadeOut={DEFAULT_MUSIC_BAR_FADE_OUT}
+                  onChange={({ fadeIn, fadeOut }) =>
                     onUpdateConfig((prev) => ({
                       ...prev,
-                      blurRampDuration: nextRamp,
+                      blurRampDuration: fadeIn,
+                      video02: {
+                        ...prev.video02,
+                        fadeIn,
+                        fadeOut,
+                      },
                       activeBar: {
                         ...prev.activeBar,
-                        blurRampDuration: nextRamp,
-                        blurTransitionDuration: nextRamp,
+                        blurRampDuration: fadeIn,
+                        blurTransitionDuration: fadeIn,
+                        fadeInDuration: fadeIn,
+                        fadeOutDuration: fadeOut,
                       },
-                    }));
-                  }}
+                    }))
+                  }
                 />
               </div>
 
@@ -2110,47 +2246,43 @@ export default function RightInspector({
                 }}
               />
 
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Fade In (s)</label>
-                  <input
-                    type="number"
-                    step={0.1}
-                    min={0}
-                    max={5}
-                    value={config.bgm.fadeIn}
-                    onChange={(e) =>
+              {(() => {
+                const bgmFade = resolveBgmFade(config.bgm, activeMediaClip);
+                const bgmClipDur = Math.max(
+                  0.2,
+                  activeMediaClip
+                    ? activeMediaClip.timelineEnd - activeMediaClip.timelineStart
+                    : effectiveBgmDur
+                );
+                return (
+                  <AnimationDurationBar
+                    label="Hiệu ứng Vào / Ra (BGM)"
+                    clipDuration={bgmClipDur}
+                    fadeIn={bgmFade.fadeIn}
+                    fadeOut={bgmFade.fadeOut}
+                    defaultFadeIn={DEFAULT_BGM_FADE_IN}
+                    defaultFadeOut={DEFAULT_BGM_FADE_OUT}
+                    onChange={({ fadeIn, fadeOut }) => {
+                      if (activeMediaClip && Array.isArray(config.bgm.clips)) {
+                        updateSelectedMediaClip('bgm', (clip) => ({
+                          ...clip,
+                          fadeIn,
+                          fadeOut,
+                        }));
+                      }
                       onUpdateConfig((prev) => ({
                         ...prev,
-                        bgm: { ...prev.bgm, fadeIn: clamp(Number(e.target.value), 0, 5) },
-                      }))
-                    }
-                    className="w-full h-8 px-2.5 text-xs font-mono tabular-nums apple-input"
+                        bgm: { ...prev.bgm, fadeIn, fadeOut },
+                      }));
+                    }}
                   />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-white/50 mb-1">Fade Out (s)</label>
-                  <input
-                    type="number"
-                    step={0.1}
-                    min={0}
-                    max={5}
-                    value={config.bgm.fadeOut}
-                    onChange={(e) =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        bgm: { ...prev.bgm, fadeOut: clamp(Number(e.target.value), 0, 5) },
-                      }))
-                    }
-                    className="w-full h-8 px-2.5 text-xs font-mono tabular-nums apple-input"
-                  />
-                </div>
-              </div>
+                );
+              })()}
             </div>
           </div>
         )}
 
-        {/* ================= CONTEXT 2: VIDEO 01 INSPECTOR (TRIM + CROP + POLISH) ================= */}
+        {/* ================= CONTEXT 2: VIDEO 01 INSPECTOR (TRIM + CROP + FADE + POLISH) ================= */}
         {inspectKind === 'video01' && (
           <div className="space-y-2.5">
             {renderMediaClipBar('video01', '#0A84FF')}
@@ -2335,6 +2467,39 @@ export default function RightInspector({
                   </button>
                 </div>
               </div>
+
+              {(() => {
+                const v1Fade = resolveVideo01Fade(config.video01, activeMediaClip);
+                const v1ClipDur = Math.max(
+                  0.2,
+                  activeMediaClip
+                    ? activeMediaClip.timelineEnd - activeMediaClip.timelineStart
+                    : effectiveV1Dur
+                );
+                return (
+                  <AnimationDurationBar
+                    label="Hiệu ứng Vào / Ra (Video 01)"
+                    clipDuration={v1ClipDur}
+                    fadeIn={v1Fade.fadeIn}
+                    fadeOut={v1Fade.fadeOut}
+                    defaultFadeIn={DEFAULT_VIDEO01_FADE_IN}
+                    defaultFadeOut={DEFAULT_VIDEO01_FADE_OUT}
+                    onChange={({ fadeIn, fadeOut }) => {
+                      if (activeMediaClip && Array.isArray(config.video01.clips)) {
+                        updateSelectedMediaClip('video01', (clip) => ({
+                          ...clip,
+                          fadeIn,
+                          fadeOut,
+                        }));
+                      }
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        video01: { ...prev.video01, fadeIn, fadeOut },
+                      }));
+                    }}
+                  />
+                );
+              })()}
 
               <button
                 type="button"
@@ -2542,27 +2707,55 @@ export default function RightInspector({
                 onChange={(val) => applyActivateAtChange(Number(val.toFixed(2)), false)}
               />
 
-            <AppleSlider
-              label="Chuyển mờ nền (Blur Ramp)"
-              min={0}
-              max={2.5}
-              step={0.05}
-              defaultValue={0.3}
-              value={resolveBlurRampDuration(config.activeBar, config.blurRampDuration)}
-              formatValue={(v) => `${v.toFixed(2)}s`}
-              onChange={(val) => {
-                const nextRamp = Number(val.toFixed(2));
-                onUpdateConfig((prev) => ({
-                  ...prev,
-                  blurRampDuration: nextRamp,
-                  activeBar: {
-                    ...prev.activeBar,
-                    blurRampDuration: nextRamp,
-                    blurTransitionDuration: nextRamp,
-                  },
-                }));
-              }}
-            />
+              {(() => {
+                const v2Fade = resolveMusicBarFade(
+                  config.video02,
+                  config.activeBar,
+                  config.blurRampDuration,
+                  activeMediaClip
+                );
+                const v2ClipDur = Math.max(
+                  0.2,
+                  activeMediaClip
+                    ? activeMediaClip.timelineEnd - activeMediaClip.timelineStart
+                    : musicBarTotalDuration
+                );
+                return (
+                  <AnimationDurationBar
+                    label="Hiệu ứng Vào / Ra (Thanh nhạc & Mờ nền)"
+                    clipDuration={v2ClipDur}
+                    fadeIn={v2Fade.fadeIn}
+                    fadeOut={v2Fade.fadeOut}
+                    defaultFadeIn={DEFAULT_MUSIC_BAR_FADE_IN}
+                    defaultFadeOut={DEFAULT_MUSIC_BAR_FADE_OUT}
+                    onChange={({ fadeIn, fadeOut }) => {
+                      if (activeMediaClip && Array.isArray(config.video02.clips)) {
+                        updateSelectedMediaClip('video02', (clip) => ({
+                          ...clip,
+                          fadeIn,
+                          fadeOut,
+                        }));
+                      }
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        blurRampDuration: fadeIn,
+                        video02: {
+                          ...prev.video02,
+                          fadeIn,
+                          fadeOut,
+                        },
+                        activeBar: {
+                          ...prev.activeBar,
+                          blurRampDuration: fadeIn,
+                          blurTransitionDuration: fadeIn,
+                          fadeInDuration: fadeIn,
+                          fadeOutDuration: fadeOut,
+                        },
+                      }));
+                    }}
+                  />
+                );
+              })()}
 
             <AppleSlider
               label="Độ mờ nền (Gaussian σ)"
@@ -2595,173 +2788,6 @@ export default function RightInspector({
                 }))
               }
             />
-
-            {/* PROMINENT RED SAFETY LOCK FOR VIDEO 02 */}
-            <div className="rounded-xl bg-[#FF453A]/[0.08] border border-[#FF453A]/35 p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12px] font-semibold text-white">
-                  Khóa an toàn Video 02
-                </span>
-                <button
-                  id="inspector-v2-red-safety-lock-btn"
-                  type="button"
-                  onClick={() => setIsV2Unlocked((v) => !v)}
-                  className={`h-7 px-2.5 rounded-full font-semibold text-[11px] flex items-center gap-1 transition-all ${
-                    isV2Unlocked
-                      ? 'bg-[#FF453A] hover:bg-[#FF5B52] text-white'
-                      : 'bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] border border-[#FF453A]/55'
-                  }`}
-                >
-                  {isV2Unlocked ? (
-                    <>
-                      <Unlock className="w-3.5 h-3.5" />
-                      <span>Mở khóa</span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Khóa theo V1</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <p className="text-[11px] text-white/60 leading-relaxed">
-                {isV2Unlocked
-                  ? 'Đã mở khóa tạm thời để vi chỉnh ΔX / ΔY. Sẽ tự khóa lại khi chuyển mục.'
-                  : 'Video 02 tự động khớp 100% khung 145:108 của Video 01. Bấm nút đỏ nếu cần vi chỉnh lệch pixel.'}
-              </p>
-            </div>
-
-            <div className={`space-y-3 ${isV2Unlocked ? '' : 'opacity-40 pointer-events-none'}`}>
-              <AppleSlider
-                label="Dịch ngang ΔX"
-                disabled={!isV2Unlocked}
-                min={-80}
-                max={80}
-                step={0.5}
-                defaultValue={0}
-                value={config.activeBar.video2OffsetX}
-                formatValue={(v) => `${v > 0 ? '+' : ''}${v}px`}
-                onChange={(val) =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    activeBar: { ...prev.activeBar, video2OffsetX: val },
-                  }))
-                }
-              />
-
-              <AppleSlider
-                label="Dịch dọc ΔY"
-                disabled={!isV2Unlocked}
-                min={-80}
-                max={80}
-                step={0.5}
-                defaultValue={0}
-                value={config.activeBar.video2OffsetY}
-                formatValue={(v) => `${v > 0 ? '+' : ''}${v}px`}
-                onChange={(val) =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    activeBar: { ...prev.activeBar, video2OffsetY: val },
-                  }))
-                }
-              />
-
-              <div className="grid grid-cols-5 gap-1">
-                <button
-                  type="button"
-                  disabled={!isV2Unlocked}
-                  onClick={() =>
-                    onUpdateConfig((p) => ({
-                      ...p,
-                      activeBar: {
-                        ...p.activeBar,
-                        video2OffsetX: Number((p.activeBar.video2OffsetX - 1).toFixed(1)),
-                      },
-                    }))
-                  }
-                  className="h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-mono text-white flex items-center justify-center gap-0.5"
-                >
-                  <ArrowLeft className="w-3 h-3" /> X
-                </button>
-                <button
-                  type="button"
-                  disabled={!isV2Unlocked}
-                  onClick={() =>
-                    onUpdateConfig((p) => ({
-                      ...p,
-                      activeBar: {
-                        ...p.activeBar,
-                        video2OffsetX: Number((p.activeBar.video2OffsetX + 1).toFixed(1)),
-                      },
-                    }))
-                  }
-                  className="h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-mono text-white flex items-center justify-center gap-0.5"
-                >
-                  X <ArrowRight className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!isV2Unlocked}
-                  onClick={() =>
-                    onUpdateConfig((p) => ({
-                      ...p,
-                      activeBar: {
-                        ...p.activeBar,
-                        video2OffsetY: Number((p.activeBar.video2OffsetY - 1).toFixed(1)),
-                      },
-                    }))
-                  }
-                  className="h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-mono text-white flex items-center justify-center gap-0.5"
-                >
-                  <ArrowUp className="w-3 h-3" /> Y
-                </button>
-                <button
-                  type="button"
-                  disabled={!isV2Unlocked}
-                  onClick={() =>
-                    onUpdateConfig((p) => ({
-                      ...p,
-                      activeBar: {
-                        ...p.activeBar,
-                        video2OffsetY: Number((p.activeBar.video2OffsetY + 1).toFixed(1)),
-                      },
-                    }))
-                  }
-                  className="h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs font-mono text-white flex items-center justify-center gap-0.5"
-                >
-                  Y <ArrowDown className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  disabled={!isV2Unlocked}
-                  onClick={() =>
-                    onUpdateConfig((p) => ({
-                      ...p,
-                      video02: {
-                        ...p.video02,
-                        crop: mirrorCropBetweenSources(
-                          p.video01.crop,
-                          p.video01.sourceWidth,
-                          p.video01.sourceHeight,
-                          p.video02.sourceWidth,
-                          p.video02.sourceHeight
-                        ),
-                      },
-                      activeBar: {
-                        ...p.activeBar,
-                        video2OffsetX: 0,
-                        video2OffsetY: 0,
-                      },
-                    }))
-                  }
-                  title="Đặt lại đồng bộ theo Video 01"
-                  className="h-7 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-xs text-white/75 flex items-center justify-center"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-              </div>
-            </div>
 
             <div className="pt-2.5 border-t border-white/[0.06] space-y-3">
               <AppleSlider
@@ -3677,57 +3703,64 @@ export default function RightInspector({
 
                 return (
                   <div className="space-y-2">
-                    {/* 1. Dual-Thumb Clip Timing Bar + Separate Per-Word In-Duration */}
+                    {/* 1. CapCut-Style Dual-Thumb Clip Timing Bar + Paired Numeric Inputs */}
                     <div className="rounded-[12px] bg-[#16161A] border border-white/[0.07] p-3 space-y-3">
-                      <DualRangeSlider
+                      <AnimationDurationBar
+                        label="Thời lượng Vào / Ra"
                         clipDuration={timing.clipDur}
-                        totalInDuration={timing.totalIn}
-                        totalOutDuration={timing.totalOut}
-                        defaultInDuration={Math.min(1.2, timing.clipDur * 0.45)}
-                        defaultOutDuration={Math.min(0.35, timing.clipDur * 0.25)}
+                        fadeIn={timing.totalIn}
+                        fadeOut={timing.totalOut}
+                        defaultFadeIn={Math.min(DEFAULT_CUSTOM_TEXT_FADE_IN, timing.clipDur * 0.45)}
+                        defaultFadeOut={Math.min(DEFAULT_CUSTOM_TEXT_FADE_OUT, timing.clipDur * 0.45)}
                         disabledIn={activeStyle.animIn.preset === 'none'}
                         disabledOut={activeStyle.animOut.preset === 'none'}
-                        onChange={({ totalInDuration, totalOutDuration }) => {
+                        onChange={({ fadeIn, fadeOut }) => {
                           updateSegmentStyle(activeSegment.id, (st) => {
                             const clampedPerWord =
-                              totalInDuration > 0
-                                ? Math.min(st.perWordInDuration, Math.max(0.05, totalInDuration))
+                              fadeIn > 0
+                                ? Math.min(st.perWordInDuration, Math.max(0.05, fadeIn))
                                 : st.perWordInDuration;
                             return {
                               ...st,
-                              totalInDuration,
-                              perWordInDuration: clampedPerWord,
-                              totalOutDuration,
-                              animIn: { ...st.animIn, duration: clampedPerWord },
-                              animOut: { ...st.animOut, duration: totalOutDuration },
+                              totalInDuration: fadeIn,
+                              perWordInDuration:
+                                st.animIn.preset === 'fade' ? Math.max(0.05, fadeIn) : clampedPerWord,
+                              totalOutDuration: fadeOut,
+                              animIn: {
+                                ...st.animIn,
+                                duration:
+                                  st.animIn.preset === 'fade' ? fadeIn : clampedPerWord,
+                              },
+                              animOut: { ...st.animOut, duration: fadeOut },
                             };
                           });
                         }}
                       />
 
-                      {activeStyle.animIn.preset !== 'none' && (
-                        <div className="pt-2 border-t border-white/[0.06]">
-                          <AppleSlider
-                            label="Thời lượng vào từng từ"
-                            min={0.05}
-                            max={maxPerWord}
-                            step={0.01}
-                            defaultValue={Math.min(0.3, maxPerWord)}
-                            value={clamp(timing.perWord, 0.05, maxPerWord)}
-                            formatValue={(v) => `${v.toFixed(2)}s`}
-                            onChange={(val) =>
-                              updateSegmentStyle(activeSegment.id, (st) => {
-                                const pw = clamp(val, 0.05, Math.max(0.05, st.totalInDuration));
-                                return {
-                                  ...st,
-                                  perWordInDuration: pw,
-                                  animIn: { ...st.animIn, duration: pw },
-                                };
-                              })
-                            }
-                          />
-                        </div>
-                      )}
+                      {activeStyle.animIn.preset !== 'none' &&
+                        activeStyle.animIn.preset !== 'fade' && (
+                          <div className="pt-2 border-t border-white/[0.06]">
+                            <AppleSlider
+                              label="Thời lượng vào từng từ"
+                              min={0.05}
+                              max={maxPerWord}
+                              step={0.01}
+                              defaultValue={Math.min(DEFAULT_CUSTOM_TEXT_FADE_IN, maxPerWord)}
+                              value={clamp(timing.perWord, 0.05, maxPerWord)}
+                              formatValue={(v) => `${v.toFixed(2)}s`}
+                              onChange={(val) =>
+                                updateSegmentStyle(activeSegment.id, (st) => {
+                                  const pw = clamp(val, 0.05, Math.max(0.05, st.totalInDuration));
+                                  return {
+                                    ...st,
+                                    perWordInDuration: pw,
+                                    animIn: { ...st.animIn, duration: pw },
+                                  };
+                                })
+                              }
+                            />
+                          </div>
+                        )}
                     </div>
 
                     {/* 2. Vào (In) Compact Effect Card */}

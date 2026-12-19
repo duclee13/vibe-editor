@@ -5,7 +5,6 @@ import {
   BLUR_RAMP_DELAY_OFFSET,
   CropRect,
   ProjectConfig,
-  VIDEO02_CROSSFADE_DURATION,
   getEffectiveBgmDuration,
   getEffectiveVideoDuration,
   getOutputDimensions,
@@ -14,11 +13,14 @@ import {
   getResolvedVideo01Clips,
   getResolvedVideo02Clips,
   getUsableSourceWidth,
+  hasAdjacentNextClip,
   hasAdjacentPreviousClip,
   normalizeProjectConfig,
-  resolveBlurRampDuration,
+  resolveBgmFade,
   resolveColorGrade,
   resolveEndFadeOut,
+  resolveMusicBarFade,
+  resolveVideo01Fade,
   resolveVideo02LoopWindow,
   roundEven,
 } from '../../shared/schema';
@@ -273,9 +275,11 @@ export async function runHybridRenderPipeline(
   const envelope = computeTimelineEnvelope(totalDur * 0.5, effectiveConfig);
   const activateAt = clamp(config.activeBar.activateAt || 0, 0, totalDur);
   const blurStartAt = clamp(activateAt + BLUR_RAMP_DELAY_OFFSET, 0, totalDur);
-  const blurRampSec = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
-  const ffmpegRampDur = Math.max(1 / fps, blurRampSec);
-  const ffmpegV2FadeDur = Math.max(1 / fps, VIDEO02_CROSSFADE_DURATION);
+  const defaultV2Fade = resolveMusicBarFade(
+    config.video02,
+    config.activeBar,
+    config.blurRampDuration
+  );
   const blurSigma = clamp((config.activeBar.blurStrength || 26) * scale1080, 0.5, 250);
   const dimOpacity = clamp(config.activeBar.dimOpacity ?? 0.28, 0, 0.85);
 
@@ -287,24 +291,19 @@ export async function runHybridRenderPipeline(
     v1Probe.height
   );
 
-  const crop2Source =
-    config.video02.crop && config.video02.crop.width > 0
-      ? config.video02.crop
-      : config.video01.crop;
+  // Silently and permanently lock Video 02 crop & 1.58% right pre-crop identically to Video 01
   const crop2 = resolveSafeCrop(
-    crop2Source,
-    config.video02.sourceWidth || config.video01.sourceWidth,
-    config.video02.sourceHeight || config.video01.sourceHeight,
+    config.video01.crop,
+    config.video01.sourceWidth,
+    config.video01.sourceHeight,
     v2Probe.width,
     v2Probe.height
   );
 
   const barRect = computeActiveBarRect(outW, outH, config.activeBar);
-  const offsetXPx = Math.round((config.activeBar.video2OffsetX || 0) * scale1080);
-  const offsetYPx = Math.round((config.activeBar.video2OffsetY || 0) * scale1080);
-  const safetyPad = Math.max(64, Math.abs(offsetXPx) + Math.abs(offsetYPx) + 32);
-  const barCropX = safetyPad - offsetXPx;
-  const barCropY = safetyPad + barRect.y - offsetYPx;
+  const safetyPad = 64;
+  const barCropX = safetyPad;
+  const barCropY = safetyPad + barRect.y;
 
   const endFade = resolveEndFadeOut(config.fadeOut);
   const hasVideoEndFade = endFade.enabled && endFade.fadeVideo && totalDur > 0.1;
@@ -320,6 +319,21 @@ export async function runHybridRenderPipeline(
   const hasExplicitV1 = Array.isArray(config.video01.clips);
   if (!hasExplicitV1) {
     const v1PadDur = Math.max(0.5, totalDur - v1EffDur + 1.0);
+    const v1Fade = resolveVideo01Fade(config.video01);
+    const effV1In = clamp(v1Fade.fadeIn, 0, totalDur);
+    const effV1Out = hasVideoEndFade
+      ? 0
+      : clamp(v1Fade.fadeOut, 0, Math.max(0, totalDur - effV1In));
+    const v1FadeClauses: string[] = [];
+    if (effV1In > 0.005) {
+      v1FadeClauses.push(`fade=t=in:st=0:d=${Math.max(1 / fps, effV1In).toFixed(4)}:color=black`);
+    }
+    if (effV1Out > 0.005) {
+      const outStart = Math.max(0, totalDur - effV1Out);
+      v1FadeClauses.push(
+        `fade=t=out:st=${outStart.toFixed(4)}:d=${Math.max(1 / fps, effV1Out).toFixed(4)}:color=black`
+      );
+    }
     filterClauses.push(
       `[0:v]trim=start=${v1Start.toFixed(4)}:end=${Math.max(v1Start + 0.05, v1End).toFixed(4)},` +
         `setpts=(PTS-STARTPTS)/${v1Speed.toFixed(5)},` +
@@ -327,11 +341,15 @@ export async function runHybridRenderPipeline(
         `scale=${outW}:${outH}:flags=lanczos,fps=${fps},format=yuv420p,` +
         `${colorGradeClause}` +
         `tpad=stop_mode=clone:stop_duration=${v1PadDur.toFixed(3)},` +
-        `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS[v1_sharp_src]`
+        `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS` +
+        (v1FadeClauses.length > 0 ? `,${v1FadeClauses.join(',')}` : '') +
+        `[v1_sharp_src]`
     );
   } else {
-    const activeV1Clips = getResolvedVideo01Clips(effectiveConfig)
-      .filter((c) => c.timelineStart < totalDur - 0.01 && c.timelineEnd > 0.01);
+    const allV1Clips = getResolvedVideo01Clips(effectiveConfig);
+    const activeV1Clips = allV1Clips.filter(
+      (c) => c.timelineStart < totalDur - 0.01 && c.timelineEnd > 0.01
+    );
 
     filterClauses.push(
       `color=c=black:s=${outW}x${outH}:r=${fps}:d=${totalDur.toFixed(4)},format=yuv420p[v1_acc_0]`
@@ -356,6 +374,27 @@ export async function runHybridRenderPipeline(
         const effSrc = Math.max(0.05, (srcE - srcS) / cSpd);
         const extraPad = clipDur > effSrc + 0.02 ? clipDur - effSrc + 0.25 : 0;
 
+        const adjacentPrev = hasAdjacentPreviousClip(allV1Clips, clip);
+        const adjacentNext = hasAdjacentNextClip(allV1Clips, clip);
+        const cFade = resolveVideo01Fade(config.video01, clip);
+        const effIn =
+          adjacentPrev && clip.fadeIn === undefined ? 0 : clamp(cFade.fadeIn, 0, clipDur);
+        const suppressEndDoubleFade = hasVideoEndFade && tlE >= totalDur - 0.05;
+        const effOut =
+          suppressEndDoubleFade || (adjacentNext && clip.fadeOut === undefined)
+            ? 0
+            : clamp(cFade.fadeOut, 0, Math.max(0, clipDur - effIn));
+        const cFadeParts: string[] = [];
+        if (effIn > 0.005) {
+          cFadeParts.push(`fade=t=in:st=0:d=${Math.max(1 / fps, effIn).toFixed(4)}:color=black`);
+        }
+        if (effOut > 0.005) {
+          const outSt = Math.max(0, clipDur - effOut);
+          cFadeParts.push(
+            `fade=t=out:st=${outSt.toFixed(4)}:d=${Math.max(1 / fps, effOut).toFixed(4)}:color=black`
+          );
+        }
+
         filterClauses.push(
           `${srcPad}trim=start=${srcS.toFixed(4)}:end=${srcE.toFixed(4)},` +
             `setpts=(PTS-STARTPTS)/${cSpd.toFixed(5)},` +
@@ -364,6 +403,7 @@ export async function runHybridRenderPipeline(
             `${colorGradeClause}` +
             (extraPad > 0 ? `tpad=stop_mode=clone:stop_duration=${extraPad.toFixed(3)},` : '') +
             `trim=duration=${clipDur.toFixed(4)},` +
+            (cFadeParts.length > 0 ? `${cFadeParts.join(',')},` : '') +
             `setpts=PTS-STARTPTS+${tlS.toFixed(4)}/TB[v1_clip_${i}]`
         );
         filterClauses.push(
@@ -390,12 +430,28 @@ export async function runHybridRenderPipeline(
       Math.max(2, Math.ceil(v2Win.effectiveLoopDuration * fps) + Math.ceil(fps))
     );
 
+    const effV2In = clamp(defaultV2Fade.fadeIn, 0, activeNeededSec);
+    const effV2Out = clamp(defaultV2Fade.fadeOut, 0, Math.max(0, activeNeededSec - effV2In));
+    const effBlurIn = clamp(defaultV2Fade.blurRampIn, 0, activeNeededSec);
+    const effBlurOut = effV2Out;
+
+    const ffmpegBlurIn = Math.max(1 / fps, effBlurIn);
+    const ffmpegV2In = Math.max(1 / fps, effV2In);
+    const blurOutClause =
+      effBlurOut > 0.005
+        ? `,fade=t=out:st=${Math.max(blurStartAt, totalDur - effBlurOut).toFixed(4)}:d=${Math.max(1 / fps, effBlurOut).toFixed(4)}:alpha=1`
+        : '';
+    const v2OutClause =
+      effV2Out > 0.005
+        ? `,fade=t=out:st=${Math.max(activateAt, totalDur - effV2Out).toFixed(4)}:d=${Math.max(1 / fps, effV2Out).toFixed(4)}:alpha=1`
+        : '';
+
     filterClauses.push(
       `[v1_sharp_src]split=2[v1_sharp][v1_blur_in]`,
       `[v1_blur_in]gblur=sigma=${blurSigma.toFixed(2)},` +
         `drawbox=x=0:y=0:w=iw:h=ih:color=black@${dimOpacity.toFixed(4)}:t=fill,` +
         `format=yuva420p,` +
-        `fade=t=in:st=${blurStartAt.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v1_blurred]`,
+        `fade=t=in:st=${blurStartAt.toFixed(4)}:d=${ffmpegBlurIn.toFixed(4)}:alpha=1${blurOutClause}[v1_blurred]`,
       `[v1_sharp][v1_blurred]overlay=0:0:format=auto:shortest=1[v1_bg]`,
       `[1:v]trim=start=${v2Win.trimStart.toFixed(4)}:end=${v2Win.trimEnd.toFixed(4)},` +
         `setpts=(PTS-STARTPTS)/${v2Win.speed.toFixed(5)},fps=${fps},` +
@@ -413,7 +469,7 @@ export async function runHybridRenderPipeline(
           : '') +
         `trim=duration=${totalDur.toFixed(4)},setpts=PTS-STARTPTS,` +
         `format=yuva420p,` +
-        `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegV2FadeDur.toFixed(4)}:alpha=1[v2_bar]`,
+        `fade=t=in:st=${activateAt.toFixed(4)}:d=${ffmpegV2In.toFixed(4)}:alpha=1${v2OutClause}[v2_bar]`,
       `[v1_bg][v2_bar]overlay=x=0:y=${barRect.y}:format=auto:shortest=1[bg_with_bar]`
     );
   } else {
@@ -444,15 +500,41 @@ export async function runHybridRenderPipeline(
         const blurInPad = activeV2Clips.length > 1 ? `[v1_blur_in_${j}]` : `[v1_blur_master]`;
         const tlS = clamp(clip.timelineStart, 0, Math.max(0, totalDur - 0.02));
         const tlE = clamp(clip.timelineEnd, tlS + 0.02, totalDur);
+        const clipDur = Math.max(1 / fps, tlE - tlS);
         const adjacentPrev = hasAdjacentPreviousClip(allV2Clips, clip);
+        const adjacentNext = hasAdjacentNextClip(allV2Clips, clip);
+        const cFade = resolveMusicBarFade(
+          config.video02,
+          config.activeBar,
+          config.blurRampDuration,
+          clip
+        );
+        const seamlessPrev =
+          adjacentPrev && (clip.fadeIn === undefined || clip.fadeIn <= 0.005);
+        const effIn = seamlessPrev ? 0 : clamp(cFade.blurRampIn, 0, clipDur);
+        const effOut =
+          adjacentNext && (clip.fadeOut === undefined || clip.fadeOut <= 0.005)
+            ? 0
+            : clamp(cFade.fadeOut, 0, Math.max(0, clipDur - effIn));
 
-        if (adjacentPrev) {
+        const blurFades: string[] = [];
+        if (!seamlessPrev) {
+          const cBlurStart = clamp(tlS + BLUR_RAMP_DELAY_OFFSET, 0, totalDur);
+          blurFades.push(
+            `fade=t=in:st=${cBlurStart.toFixed(4)}:d=${Math.max(1 / fps, effIn).toFixed(4)}:alpha=1`
+          );
+        }
+        if (effOut > 0.005) {
+          const outSt = Math.max(tlS, tlE - effOut);
+          blurFades.push(
+            `fade=t=out:st=${outSt.toFixed(4)}:d=${Math.max(1 / fps, effOut).toFixed(4)}:alpha=1`
+          );
+        }
+
+        if (blurFades.length === 0) {
           filterClauses.push(`${blurInPad}null[v1_blur_c${j}]`);
         } else {
-          const cBlurStart = clamp(tlS + BLUR_RAMP_DELAY_OFFSET, 0, totalDur);
-          filterClauses.push(
-            `${blurInPad}fade=t=in:st=${cBlurStart.toFixed(4)}:d=${ffmpegRampDur.toFixed(4)}:alpha=1[v1_blur_c${j}]`
-          );
+          filterClauses.push(`${blurInPad}${blurFades.join(',')}[v1_blur_c${j}]`);
         }
         filterClauses.push(
           `[v1_bg_${j}][v1_blur_c${j}]overlay=0:0:enable='between(t,${tlS.toFixed(4)},${tlE.toFixed(4)})':format=auto:eof_action=pass[v1_bg_${j + 1}]`
@@ -468,6 +550,19 @@ export async function runHybridRenderPipeline(
         const tlE = clamp(clip.timelineEnd, tlS + 0.02, totalDur);
         const clipDur = Math.max(1 / fps, tlE - tlS);
         const adjacentPrev = hasAdjacentPreviousClip(allV2Clips, clip);
+        const adjacentNext = hasAdjacentNextClip(allV2Clips, clip);
+        const cFade = resolveMusicBarFade(
+          config.video02,
+          config.activeBar,
+          config.blurRampDuration,
+          clip
+        );
+        const effIn =
+          adjacentPrev && clip.fadeIn === undefined ? 0 : clamp(cFade.fadeIn, 0, clipDur);
+        const effOut =
+          adjacentNext && clip.fadeOut === undefined
+            ? 0
+            : clamp(cFade.fadeOut, 0, Math.max(0, clipDur - effIn));
 
         const cSpd = clamp(clip.speed ?? config.video02.speed ?? 1, 0.25, 4.0);
         const srcS = clamp(clip.sourceStart, 0, Math.max(0, v2Probe.duration - 0.05));
@@ -479,6 +574,19 @@ export async function runHybridRenderPipeline(
           32767,
           Math.max(2, Math.ceil(effSrcLoopDur * fps) + Math.ceil(fps))
         );
+
+        const v2ClipFades: string[] = [];
+        if (effIn > 0.005) {
+          v2ClipFades.push(
+            `fade=t=in:st=0:d=${Math.max(1 / fps, effIn).toFixed(4)}:alpha=1`
+          );
+        }
+        if (effOut > 0.005) {
+          const outSt = Math.max(0, clipDur - effOut);
+          v2ClipFades.push(
+            `fade=t=out:st=${outSt.toFixed(4)}:d=${Math.max(1 / fps, effOut).toFixed(4)}:alpha=1`
+          );
+        }
 
         filterClauses.push(
           `${v2SrcPad}trim=start=${srcS.toFixed(4)}:end=${srcE.toFixed(4)},` +
@@ -493,7 +601,7 @@ export async function runHybridRenderPipeline(
             `crop=w=${barRect.width}:h=${barRect.height}:x=${barCropX}:y=${barCropY},` +
             `${colorGradeClause}` +
             `format=yuva420p,` +
-            (adjacentPrev ? '' : `fade=t=in:st=0:d=${ffmpegV2FadeDur.toFixed(4)}:alpha=1,`) +
+            (v2ClipFades.length > 0 ? `${v2ClipFades.join(',')},` : '') +
             `setpts=PTS-STARTPTS+${tlS.toFixed(4)}/TB[v2_bar_c${j}]`
         );
         filterClauses.push(
@@ -516,37 +624,40 @@ export async function runHybridRenderPipeline(
   if (!hasExplicitBgm) {
     const bgmActiveDur = Math.min(totalDur, bgmEffDur);
     const bgmVolume = clamp(config.bgm.volume ?? 1, 0, 3);
+    const bgmFade = resolveBgmFade(config.bgm);
+    const effBgmIn = clamp(bgmFade.fadeIn, 0, bgmActiveDur);
+    const effBgmOut = clamp(bgmFade.fadeOut, 0, Math.max(0, bgmActiveDur - effBgmIn));
     const audioFilters: string[] = [
       `atrim=start=${bgmTrimStart.toFixed(4)}:end=${clampedBgmEnd.toFixed(4)}`,
       'asetpts=PTS-STARTPTS',
       buildAtempoChain(bgmSpeed),
       `volume=${bgmVolume.toFixed(4)}`,
     ];
-    if ((config.bgm.fadeIn || 0) > 0.01) {
-      const fi = Math.min(bgmActiveDur, config.bgm.fadeIn);
-      audioFilters.push(`afade=t=in:st=0:d=${fi.toFixed(4)}`);
+    if (effBgmIn > 0.01) {
+      audioFilters.push(`afade=t=in:st=0:d=${effBgmIn.toFixed(4)}:curve=qsin`);
     }
-    if ((config.bgm.fadeOut || 0) > 0.01) {
-      const fo = Math.min(bgmActiveDur, config.bgm.fadeOut);
-      const foStart = Math.max(0, bgmActiveDur - fo);
-      audioFilters.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${fo.toFixed(4)}`);
+    if (effBgmOut > 0.01) {
+      const foStart = Math.max(0, bgmActiveDur - effBgmOut);
+      audioFilters.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${effBgmOut.toFixed(4)}:curve=hsin`);
     }
     if (totalDur > bgmEffDur + 0.02) {
       audioFilters.push(`apad=whole_dur=${totalDur.toFixed(4)}`);
     }
     audioFilters.push(`atrim=0:${totalDur.toFixed(4)}`, 'asetpts=PTS-STARTPTS');
-    if (endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
+    // Only apply legacy master audio fade-out when BGM clip itself has no fadeOut (zero double-fading)
+    if (effBgmOut <= 0.01 && endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
       const endAudioDur = Math.min(totalDur, clamp(endFade.duration, 0.5, 5.0));
       const endAudioStart = Math.max(0, totalDur - endAudioDur);
       if (endAudioDur > 0.02) {
         audioFilters.push(
-          `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=tri`
+          `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=hsin`
         );
       }
     }
     filterClauses.push(`[2:a]${audioFilters.join(',')}[a_out]`);
   } else {
-    const activeBgmClips = getResolvedBgmClips(effectiveConfig).filter(
+    const allBgmClips = getResolvedBgmClips(effectiveConfig);
+    const activeBgmClips = allBgmClips.filter(
       (c) => c.timelineStart < totalDur - 0.01 && c.timelineEnd > 0.01
     );
 
@@ -561,6 +672,8 @@ export async function runHybridRenderPipeline(
         );
       }
 
+      let endingClipHasOwnFadeOut = false;
+
       activeBgmClips.forEach((clip, k) => {
         const srcPad = activeBgmClips.length > 1 ? `[bgm_in_${k}]` : `[2:a]`;
         const tlS = clamp(clip.timelineStart, 0, Math.max(0, totalDur - 0.02));
@@ -572,6 +685,19 @@ export async function runHybridRenderPipeline(
         const srcE = clamp(clip.sourceEnd, srcS + 0.05, bgmProbeDur);
         const delayMs = Math.max(0, Math.round(tlS * 1000));
 
+        const adjacentPrev = hasAdjacentPreviousClip(allBgmClips, clip);
+        const adjacentNext = hasAdjacentNextClip(allBgmClips, clip);
+        const cFade = resolveBgmFade(config.bgm, clip);
+        const effIn =
+          adjacentPrev && clip.fadeIn === undefined ? 0 : clamp(cFade.fadeIn, 0, clipDur);
+        const effOut =
+          adjacentNext && clip.fadeOut === undefined
+            ? 0
+            : clamp(cFade.fadeOut, 0, Math.max(0, clipDur - effIn));
+        if (k === activeBgmClips.length - 1 && effOut > 0.01) {
+          endingClipHasOwnFadeOut = true;
+        }
+
         const parts: string[] = [
           `atrim=start=${srcS.toFixed(4)}:end=${srcE.toFixed(4)}`,
           'asetpts=PTS-STARTPTS',
@@ -580,14 +706,12 @@ export async function runHybridRenderPipeline(
           'asetpts=PTS-STARTPTS',
           `volume=${cVol.toFixed(4)}`,
         ];
-        if (k === 0 && (config.bgm.fadeIn || 0) > 0.01) {
-          const fi = Math.min(clipDur, config.bgm.fadeIn);
-          parts.push(`afade=t=in:st=0:d=${fi.toFixed(4)}`);
+        if (effIn > 0.01) {
+          parts.push(`afade=t=in:st=0:d=${effIn.toFixed(4)}:curve=qsin`);
         }
-        if (k === activeBgmClips.length - 1 && (config.bgm.fadeOut || 0) > 0.01) {
-          const fo = Math.min(clipDur, config.bgm.fadeOut);
-          const foStart = Math.max(0, clipDur - fo);
-          parts.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${fo.toFixed(4)}`);
+        if (effOut > 0.01) {
+          const foStart = Math.max(0, clipDur - effOut);
+          parts.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${effOut.toFixed(4)}:curve=hsin`);
         }
         if (delayMs > 0) {
           parts.push(`adelay=${delayMs}|${delayMs}`);
@@ -608,12 +732,12 @@ export async function runHybridRenderPipeline(
         `atrim=0:${totalDur.toFixed(4)}`,
         'asetpts=PTS-STARTPTS',
       ];
-      if (endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
+      if (!endingClipHasOwnFadeOut && endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
         const endAudioDur = Math.min(totalDur, clamp(endFade.duration, 0.5, 5.0));
         const endAudioStart = Math.max(0, totalDur - endAudioDur);
         if (endAudioDur > 0.02) {
           masterTail.push(
-            `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=tri`
+            `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=hsin`
           );
         }
       }

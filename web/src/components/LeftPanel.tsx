@@ -513,7 +513,7 @@ export default function LeftPanel({
                 </div>
               </div>
 
-              <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+              <div className="mt-2.5">
                 <button
                   id="upload-video02-btn"
                   type="button"
@@ -521,21 +521,9 @@ export default function LeftPanel({
                     e.stopPropagation();
                     v2InputRef.current?.click();
                   }}
-                  className="h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[12px] font-medium text-white/90 transition-colors"
+                  className="w-full h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[12px] font-medium text-white/90 transition-colors"
                 >
                   {mediaStatus.video02Loaded ? 'Đổi tệp' : 'Chọn tệp'}
-                </button>
-                <button
-                  id="left-v2-crop-viewport-btn"
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenCropWorkspace('video02');
-                  }}
-                  className="h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[12px] font-medium text-white/85 flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Crop className="w-3.5 h-3.5 text-[#FF453A]" />
-                  <span>Khóa V2</span>
                 </button>
               </div>
             </div>

@@ -233,10 +233,28 @@ export const DEFAULT_MUSIC_BAR_GLOW: MusicBarGlowConfig = {
   spread: 32,
 };
 
-export const VIDEO02_CROSSFADE_DURATION = 0.25;
+export const VIDEO02_CROSSFADE_DURATION = 0.35;
 export const BLUR_RAMP_DELAY_OFFSET = 0.12;
-export const DEFAULT_BLUR_RAMP_DURATION = 0.3;
+export const DEFAULT_BLUR_RAMP_DURATION = 0.35;
 export const DEFAULT_STAR_ROTATION_SPEED = -36;
+
+// Cinematic default Fade-In / Fade-Out durations (seconds)
+export const DEFAULT_MUSIC_BAR_FADE_IN = 0.35;
+export const DEFAULT_MUSIC_BAR_FADE_OUT = 1.5;
+export const DEFAULT_HEADER_TITLE_FADE_IN = 0.55;
+export const DEFAULT_HEADER_TITLE_FADE_OUT = 0.6;
+export const DEFAULT_HEADER_SUBTITLE_FADE_IN = 0.5;
+export const DEFAULT_HEADER_SUBTITLE_FADE_OUT = 0.5;
+export const DEFAULT_HEADER_CREDIT_FADE_IN = 0.6;
+export const DEFAULT_HEADER_CREDIT_FADE_OUT = 0.55;
+export const DEFAULT_HEADER_STAR_FADE_IN = 0.65;
+export const DEFAULT_HEADER_STAR_FADE_OUT = 0.55;
+export const DEFAULT_CUSTOM_TEXT_FADE_IN = 0.4;
+export const DEFAULT_CUSTOM_TEXT_FADE_OUT = 0.4;
+export const DEFAULT_VIDEO01_FADE_IN = 0.0;
+export const DEFAULT_VIDEO01_FADE_OUT = 1.8;
+export const DEFAULT_BGM_FADE_IN = 0.0;
+export const DEFAULT_BGM_FADE_OUT = 1.8;
 
 export const DEFAULT_HEADER_TITLE_FONT = 'UTM Neutra';
 export const DEFAULT_HEADER_SUBTITLE_FONT = 'Arno Pro';
@@ -270,6 +288,14 @@ export interface ResolvedHeaderConfig {
   starSize: number;
   letterSpacing: number;
   glowIntensity: number;
+  titleFadeIn: number;
+  titleFadeOut: number;
+  subtitleFadeIn: number;
+  subtitleFadeOut: number;
+  creditFadeIn: number;
+  creditFadeOut: number;
+  starFadeIn: number;
+  starFadeOut: number;
 }
 
 export function resolveHeaderConfig(
@@ -332,6 +358,30 @@ export function resolveHeaderConfig(
     glowIntensity: Number(
       clampNum(raw?.glowIntensity, DEFAULT_HEADER_GLOW_INTENSITY, 0, 100).toFixed(1)
     ),
+    titleFadeIn: Number(
+      clampNum(raw?.titleFadeIn, DEFAULT_HEADER_TITLE_FADE_IN, 0, 15).toFixed(2)
+    ),
+    titleFadeOut: Number(
+      clampNum(raw?.titleFadeOut, DEFAULT_HEADER_TITLE_FADE_OUT, 0, 15).toFixed(2)
+    ),
+    subtitleFadeIn: Number(
+      clampNum(raw?.subtitleFadeIn, DEFAULT_HEADER_SUBTITLE_FADE_IN, 0, 15).toFixed(2)
+    ),
+    subtitleFadeOut: Number(
+      clampNum(raw?.subtitleFadeOut, DEFAULT_HEADER_SUBTITLE_FADE_OUT, 0, 15).toFixed(2)
+    ),
+    creditFadeIn: Number(
+      clampNum(raw?.creditFadeIn, DEFAULT_HEADER_CREDIT_FADE_IN, 0, 15).toFixed(2)
+    ),
+    creditFadeOut: Number(
+      clampNum(raw?.creditFadeOut, DEFAULT_HEADER_CREDIT_FADE_OUT, 0, 15).toFixed(2)
+    ),
+    starFadeIn: Number(
+      clampNum(raw?.starFadeIn, DEFAULT_HEADER_STAR_FADE_IN, 0, 15).toFixed(2)
+    ),
+    starFadeOut: Number(
+      clampNum(raw?.starFadeOut, DEFAULT_HEADER_STAR_FADE_OUT, 0, 15).toFixed(2)
+    ),
   };
 }
 
@@ -346,7 +396,7 @@ export interface EndFadeOutConfig {
 }
 
 export const DEFAULT_END_FADE_OUT: EndFadeOutConfig = {
-  enabled: true,
+  enabled: false,
   duration: 1.8,
   fadeVideo: true,
   fadeAudio: true,
@@ -379,12 +429,94 @@ export function resolveBlurRampDuration(
       : typeof activeBar?.blurRampDuration === 'number' &&
           Number.isFinite(activeBar.blurRampDuration)
         ? activeBar.blurRampDuration
-        : typeof activeBar?.blurTransitionDuration === 'number' &&
-            Number.isFinite(activeBar.blurTransitionDuration) &&
-            Math.abs(activeBar.blurTransitionDuration - 0.5) > 1e-3
-          ? activeBar.blurTransitionDuration
-          : DEFAULT_BLUR_RAMP_DURATION;
-  return Number(Math.min(2.5, Math.max(0, candidate)).toFixed(3));
+        : typeof activeBar?.fadeInDuration === 'number' &&
+            Number.isFinite(activeBar.fadeInDuration)
+          ? activeBar.fadeInDuration
+          : typeof activeBar?.blurTransitionDuration === 'number' &&
+              Number.isFinite(activeBar.blurTransitionDuration) &&
+              Math.abs(activeBar.blurTransitionDuration - 0.5) > 1e-3
+            ? activeBar.blurTransitionDuration
+            : DEFAULT_BLUR_RAMP_DURATION;
+  return Number(Math.min(15, Math.max(0, candidate)).toFixed(3));
+}
+
+export function resolveMusicBarFade(
+  video02?: Partial<ProjectConfig['video02']> | null,
+  activeBar?: Partial<ProjectConfig['activeBar']> | null,
+  topLevelBlurRamp?: number,
+  clip?: TimelineMediaClip | null
+): { fadeIn: number; fadeOut: number; blurRampIn: number } {
+  const rawIn =
+    typeof clip?.fadeIn === 'number' && Number.isFinite(clip.fadeIn)
+      ? clip.fadeIn
+      : typeof video02?.fadeIn === 'number' && Number.isFinite(video02.fadeIn)
+        ? video02.fadeIn
+        : typeof activeBar?.fadeInDuration === 'number' &&
+            Number.isFinite(activeBar.fadeInDuration)
+          ? activeBar.fadeInDuration
+          : DEFAULT_MUSIC_BAR_FADE_IN;
+  const rawOut =
+    typeof clip?.fadeOut === 'number' && Number.isFinite(clip.fadeOut)
+      ? clip.fadeOut
+      : typeof video02?.fadeOut === 'number' && Number.isFinite(video02.fadeOut)
+        ? video02.fadeOut
+        : typeof activeBar?.fadeOutDuration === 'number' &&
+            Number.isFinite(activeBar.fadeOutDuration)
+          ? activeBar.fadeOutDuration
+          : DEFAULT_MUSIC_BAR_FADE_OUT;
+  const blurRampIn =
+    typeof clip?.fadeIn === 'number' && Number.isFinite(clip.fadeIn)
+      ? Number(Math.min(15, Math.max(0, clip.fadeIn)).toFixed(3))
+      : resolveBlurRampDuration(activeBar, topLevelBlurRamp);
+  return {
+    fadeIn: Number(Math.min(15, Math.max(0, rawIn)).toFixed(3)),
+    fadeOut: Number(Math.min(15, Math.max(0, rawOut)).toFixed(3)),
+    blurRampIn,
+  };
+}
+
+export function resolveVideo01Fade(
+  video01?: Partial<ProjectConfig['video01']> | null,
+  clip?: TimelineMediaClip | null
+): { fadeIn: number; fadeOut: number } {
+  const rawIn =
+    typeof clip?.fadeIn === 'number' && Number.isFinite(clip.fadeIn)
+      ? clip.fadeIn
+      : typeof video01?.fadeIn === 'number' && Number.isFinite(video01.fadeIn)
+        ? video01.fadeIn
+        : DEFAULT_VIDEO01_FADE_IN;
+  const rawOut =
+    typeof clip?.fadeOut === 'number' && Number.isFinite(clip.fadeOut)
+      ? clip.fadeOut
+      : typeof video01?.fadeOut === 'number' && Number.isFinite(video01.fadeOut)
+        ? video01.fadeOut
+        : DEFAULT_VIDEO01_FADE_OUT;
+  return {
+    fadeIn: Number(Math.min(15, Math.max(0, rawIn)).toFixed(3)),
+    fadeOut: Number(Math.min(15, Math.max(0, rawOut)).toFixed(3)),
+  };
+}
+
+export function resolveBgmFade(
+  bgm?: Partial<ProjectConfig['bgm']> | null,
+  clip?: TimelineMediaClip | null
+): { fadeIn: number; fadeOut: number } {
+  const rawIn =
+    typeof clip?.fadeIn === 'number' && Number.isFinite(clip.fadeIn)
+      ? clip.fadeIn
+      : typeof bgm?.fadeIn === 'number' && Number.isFinite(bgm.fadeIn)
+        ? bgm.fadeIn
+        : DEFAULT_BGM_FADE_IN;
+  const rawOut =
+    typeof clip?.fadeOut === 'number' && Number.isFinite(clip.fadeOut)
+      ? clip.fadeOut
+      : typeof bgm?.fadeOut === 'number' && Number.isFinite(bgm.fadeOut)
+        ? bgm.fadeOut
+        : DEFAULT_BGM_FADE_OUT;
+  return {
+    fadeIn: Number(Math.min(15, Math.max(0, rawIn)).toFixed(3)),
+    fadeOut: Number(Math.min(15, Math.max(0, rawOut)).toFixed(3)),
+  };
 }
 
 const VERSION_KEYWORD_RE =
@@ -567,6 +699,10 @@ export interface TimelineMediaClip {
   speed?: number;
   /** Optional per-clip audio volume for BGM clips (defaults to bgm.volume) */
   volume?: number;
+  /** Optional per-clip Fade-In duration in seconds (>= 0) */
+  fadeIn?: number;
+  /** Optional per-clip Fade-Out duration in seconds (>= 0) */
+  fadeOut?: number;
 }
 
 export interface ProjectConfig {
@@ -602,6 +738,10 @@ export interface ProjectConfig {
     trimEnd: number;
     speed: number;
     crop: CropRect;
+    /** Fade-In duration in seconds (default 0.00s) */
+    fadeIn?: number;
+    /** Fade-Out duration in seconds (default 1.80s) */
+    fadeOut?: number;
     /** Optional multi-clip list; when omitted/undefined, auto-migrates from [0, effectiveDur] */
     clips?: Array<TimelineMediaClip>;
   };
@@ -614,6 +754,10 @@ export interface ProjectConfig {
     trimEnd: number;
     speed: number;
     crop: CropRect;
+    /** Music Bar (Video 02 + Row 2 White Glow) Fade-In duration in seconds (default 0.35s) */
+    fadeIn?: number;
+    /** Music Bar (Video 02 + Row 2 White Glow) & Blur Fade-Out duration in seconds (default 1.50s) */
+    fadeOut?: number;
     /** Optional multi-clip list; when omitted/undefined, auto-migrates from [activateAt, programEnd] */
     clips?: Array<TimelineMediaClip>;
   };
@@ -621,13 +765,17 @@ export interface ProjectConfig {
     aspectRatio: number;            // (145/108)*5 = 6.7130 (Row 2 of 5)
     yNormalized: number;            // locked to 0.20 (top 20%)
     activateAt: number;             // giây trên timeline (blurStartTime)
-    blurTransitionDuration: number; // mirrored with blurRampDuration (default 1.0s)
-    /** Progressive blur + dim + Row 2 shadow ramp duration (default 1.0s, range 0.0..2.5s) */
+    blurTransitionDuration: number; // mirrored with blurRampDuration (default 0.35s)
+    /** Progressive blur + dim + Row 2 shadow/glow ramp duration (default 0.35s) */
     blurRampDuration?: number;
+    /** Synced Music Bar Fade-In duration (default 0.35s) */
+    fadeInDuration?: number;
+    /** Synced Music Bar + Glow + Blur Fade-Out duration (default 1.50s) */
+    fadeOutDuration?: number;
     blurStrength: number;           // sigma (hệ 1080px)
     dimOpacity: number;             // 0..0.8
-    video2OffsetX: number;          // ±px (hệ 1080px)
-    video2OffsetY: number;          // ±px (hệ 1080px)
+    video2OffsetX: number;          // permanently locked to 0
+    video2OffsetY: number;          // permanently locked to 0
     video2StartTime: number;        // giây bắt đầu của video 02
     alignmentConfirmed: boolean;
   };
@@ -667,6 +815,15 @@ export interface ProjectConfig {
     letterSpacing?: number;
     /** Soft white Auto-Glow intensity 0..100 (default 46) */
     glowIntensity?: number;
+    /** Individual Fade-In / Fade-Out durations (seconds) for each editorial header element */
+    titleFadeIn?: number;
+    titleFadeOut?: number;
+    subtitleFadeIn?: number;
+    subtitleFadeOut?: number;
+    creditFadeIn?: number;
+    creditFadeOut?: number;
+    starFadeIn?: number;
+    starFadeOut?: number;
     /** Optional multi-clip list; when omitted/undefined, auto-migrates from [activateAt, programEnd] */
     clips?: Array<TimelineMediaClip>;
   };
@@ -949,6 +1106,12 @@ export function sanitizeMediaClips(
       if (typeof c.volume === 'number' && Number.isFinite(c.volume)) {
         next.volume = Number(Math.max(0, Math.min(3, c.volume)).toFixed(3));
       }
+      if (typeof c.fadeIn === 'number' && Number.isFinite(c.fadeIn)) {
+        next.fadeIn = Number(Math.max(0, Math.min(15, c.fadeIn)).toFixed(3));
+      }
+      if (typeof c.fadeOut === 'number' && Number.isFinite(c.fadeOut)) {
+        next.fadeOut = Number(Math.max(0, Math.min(15, c.fadeOut)).toFixed(3));
+      }
       return next;
     })
     .sort((a, b) => a.timelineStart - b.timelineStart || a.timelineEnd - b.timelineEnd);
@@ -959,6 +1122,7 @@ export function getResolvedBgmClips(config: ProjectConfig): Array<TimelineMediaC
     return sanitizeMediaClips(config.bgm.clips, config.bgm.duration);
   }
   const effDur = getEffectiveBgmDuration(config.bgm);
+  const bgmFade = resolveBgmFade(config.bgm);
   return [
     {
       id: 'bgm-clip-1',
@@ -970,6 +1134,8 @@ export function getResolvedBgmClips(config: ProjectConfig): Array<TimelineMediaC
       ),
       speed: config.bgm.speed,
       volume: config.bgm.volume,
+      fadeIn: bgmFade.fadeIn,
+      fadeOut: bgmFade.fadeOut,
     },
   ];
 }
@@ -979,6 +1145,7 @@ export function getResolvedVideo01Clips(config: ProjectConfig): Array<TimelineMe
     return sanitizeMediaClips(config.video01.clips, config.video01.duration);
   }
   const effDur = getEffectiveVideoDuration(config.video01);
+  const v1Fade = resolveVideo01Fade(config.video01);
   return [
     {
       id: 'v1-clip-1',
@@ -992,6 +1159,8 @@ export function getResolvedVideo01Clips(config: ProjectConfig): Array<TimelineMe
         ).toFixed(3)
       ),
       speed: config.video01.speed,
+      fadeIn: v1Fade.fadeIn,
+      fadeOut: v1Fade.fadeOut,
     },
   ];
 }
@@ -1015,6 +1184,7 @@ export function getResolvedVideo02Clips(config: ProjectConfig): Array<TimelineMe
   const t0 = Math.max(0, config.activeBar.activateAt || 0);
   const baseEnd = getBaseMediaProgramEnd(config);
   const tlEnd = Math.max(t0 + 0.5, baseEnd);
+  const v2Fade = resolveMusicBarFade(config.video02, config.activeBar, config.blurRampDuration);
   return [
     {
       id: 'v2-clip-1',
@@ -1028,6 +1198,8 @@ export function getResolvedVideo02Clips(config: ProjectConfig): Array<TimelineMe
         ).toFixed(3)
       ),
       speed: config.video02.speed,
+      fadeIn: v2Fade.fadeIn,
+      fadeOut: v2Fade.fadeOut,
     },
   ];
 }
@@ -1107,6 +1279,18 @@ export function hasAdjacentPreviousClip(
     (other) =>
       other.id !== clip.id &&
       Math.abs(other.timelineEnd - clip.timelineStart) <= epsilon
+  );
+}
+
+export function hasAdjacentNextClip(
+  clips: Array<TimelineMediaClip>,
+  clip: TimelineMediaClip,
+  epsilon = 0.04
+): boolean {
+  return clips.some(
+    (other) =>
+      other.id !== clip.id &&
+      Math.abs(other.timelineStart - clip.timelineEnd) <= epsilon
   );
 }
 
@@ -1370,13 +1554,12 @@ export function createDefaultLyricStyle(
     14,
     Math.round(37 * (legacySeg?.fontScale && legacySeg.fontScale > 0 ? legacySeg.fontScale : 1))
   );
-  const defaultReveal = firstLine?.revealMode ?? 'word-by-word';
 
   const defaultPerWordIn = Number.isFinite(partial?.perWordInDuration)
     ? Math.max(0.05, Number(partial!.perWordInDuration))
     : Number.isFinite(partial?.animIn?.duration)
       ? Math.max(0.05, Number(partial!.animIn!.duration))
-      : firstLine?.entryDuration ?? 0.3;
+      : firstLine?.entryDuration ?? DEFAULT_CUSTOM_TEXT_FADE_IN;
 
   const segClipDur =
     legacySeg &&
@@ -1390,11 +1573,11 @@ export function createDefaultLyricStyle(
     ? Math.max(0, Number(partial!.totalOutDuration))
     : Number.isFinite(partial?.animOut?.duration)
       ? Math.max(0, Number(partial!.animOut!.duration))
-      : firstLine?.exitDuration ?? 0.35;
+      : firstLine?.exitDuration ?? DEFAULT_CUSTOM_TEXT_FADE_OUT;
 
   const defaultTotalIn = Number.isFinite(partial?.totalInDuration)
-    ? Math.max(0.05, Number(partial!.totalInDuration))
-    : Math.min(Math.max(defaultPerWordIn, 1.2), Math.max(0.2, segClipDur - defaultOutDur));
+    ? Math.max(0, Number(partial!.totalInDuration))
+    : Math.min(DEFAULT_CUSTOM_TEXT_FADE_IN, Math.max(0.05, segClipDur - defaultOutDur));
 
   return {
     align: partial?.align ?? 'center',
@@ -1444,16 +1627,14 @@ export function createDefaultLyricStyle(
     bgPadding: Number.isFinite(partial?.bgPadding) ? Number(partial!.bgPadding) : 16,
     bgRadius: Number.isFinite(partial?.bgRadius) ? Number(partial!.bgRadius) : 12,
     totalInDuration: defaultTotalIn,
-    perWordInDuration: Math.min(defaultPerWordIn, Math.max(0.05, defaultTotalIn)),
+    perWordInDuration: Math.min(defaultPerWordIn, Math.max(0.05, defaultTotalIn || DEFAULT_CUSTOM_TEXT_FADE_IN)),
     totalOutDuration: defaultOutDur,
     loopPreset: partial?.loopPreset ?? 'none',
     loopIntensity: Number.isFinite(partial?.loopIntensity) ? Number(partial!.loopIntensity) : 40,
     animIn: {
-      preset:
-        partial?.animIn?.preset ??
-        (defaultReveal === 'line-by-line' ? 'slide' : 'kinetic-word'),
-      duration: defaultPerWordIn,
-      direction: partial?.animIn?.direction ?? firstLine?.entryDirection ?? 'left',
+      preset: partial?.animIn?.preset ?? 'fade',
+      duration: defaultTotalIn,
+      direction: partial?.animIn?.direction ?? firstLine?.entryDirection ?? 'none',
       distance: Number.isFinite(partial?.animIn?.distance)
         ? Number(partial!.animIn!.distance)
         : firstLine?.entryDistance ?? 24,
@@ -1740,10 +1921,10 @@ export function splitUnifiedSpansToLines(
       ...created,
       spans: merged,
       revealMode: style?.animIn.preset === 'kinetic-word' ? 'word-by-word' : 'line-by-line',
-      entryDuration: style?.perWordInDuration ?? 0.3,
-      entryDirection: style?.animIn.direction ?? 'left',
+      entryDuration: style?.perWordInDuration ?? DEFAULT_CUSTOM_TEXT_FADE_IN,
+      entryDirection: style?.animIn.direction ?? 'none',
       entryDistance: style?.animIn.distance ?? 24,
-      exitDuration: style?.totalOutDuration ?? 0.35,
+      exitDuration: style?.totalOutDuration ?? DEFAULT_CUSTOM_TEXT_FADE_OUT,
     };
   });
 }
@@ -1764,19 +1945,20 @@ export function createDefaultLyricLine(
       text: w,
       startTime: wordTimestamps && idx < wordTimestamps.length ? wordTimestamps[idx] : null,
     })),
-    revealMode: 'word-by-word',
+    revealMode: 'line-by-line',
     manualStartTime,
     manualDuration,
-    entryDuration: 0.35,
-    entryDirection: 'left',
+    entryDuration: DEFAULT_CUSTOM_TEXT_FADE_IN,
+    entryDirection: 'none',
     entryDistance: 24,
-    exitDuration: 0.3,
+    exitDuration: DEFAULT_CUSTOM_TEXT_FADE_OUT,
   };
 }
 
 /**
  * Normalizes any loaded or legacy ProjectConfig (enforcing 1.58% right scrollbar pre-crop,
- * 145:108 primary preset, Row 2 of 5 music bar, rich LyricStyleConfig defaults, and explicit laneIndex).
+ * 145:108 primary preset, permanent silent V2-to-V1 crop lock, Row 2 of 5 music bar,
+ * rich LyricStyleConfig defaults, explicit laneIndex, and cinematic fadeIn/fadeOut values).
  */
 export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   const rawPreset = raw.render?.aspectRatioPreset;
@@ -1801,9 +1983,8 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   const v2Sh = raw.video02?.sourceHeight || v1Sh;
 
   const v1Crop = clampCropToUsableBounds(raw.video01?.crop, v1Sw, v1Sh, lockedRatio);
-  const v2Crop = raw.video02?.crop
-    ? clampCropToUsableBounds(raw.video02.crop, v2Sw, v2Sh, null)
-    : mirrorCropBetweenSources(v1Crop, v1Sw, v1Sh, v2Sw, v2Sh);
+  // Silently and permanently lock Video 02 crop & 1.58% right pre-crop identically to Video 01
+  const v2Crop = mirrorCropBetweenSources(v1Crop, v1Sw, v1Sh, v2Sw, v2Sh);
 
   const lyrics: LyricSegment[] = (raw.lyrics || []).map((seg) => {
     const style = createDefaultLyricStyle(seg.style, seg);
@@ -1834,7 +2015,11 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
     lyrics.length === 0
       ? Math.max(0, Math.floor(raw.lyricLaneCount ?? 0))
       : Math.max(raw.lyricLaneCount ?? 1, maxLane + 1, 1);
-  const blurRampDuration = resolveBlurRampDuration(raw.activeBar, raw.blurRampDuration);
+
+  const v1Fade = resolveVideo01Fade(raw.video01);
+  const bgmFade = resolveBgmFade(raw.bgm);
+  const v2Fade = resolveMusicBarFade(raw.video02, raw.activeBar, raw.blurRampDuration);
+  const blurRampDuration = v2Fade.blurRampIn;
   const resolvedHeader = resolveHeaderConfig(raw.header);
 
   const bgmClips = Array.isArray(raw.bgm?.clips)
@@ -1858,16 +2043,22 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
     render: normalizedRender,
     bgm: {
       ...raw.bgm,
+      fadeIn: bgmFade.fadeIn,
+      fadeOut: bgmFade.fadeOut,
       ...(bgmClips !== undefined ? { clips: bgmClips } : {}),
     },
     video01: {
       ...raw.video01,
       crop: v1Crop,
+      fadeIn: v1Fade.fadeIn,
+      fadeOut: v1Fade.fadeOut,
       ...(v1Clips !== undefined ? { clips: v1Clips } : {}),
     },
     video02: {
       ...raw.video02,
       crop: v2Crop,
+      fadeIn: v2Fade.fadeIn,
+      fadeOut: v2Fade.fadeOut,
       ...(v2Clips !== undefined ? { clips: v2Clips } : {}),
     },
     activeBar: {
@@ -1876,6 +2067,10 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
       yNormalized: MUSIC_BAR_ROW_TOP_NORM,
       blurTransitionDuration: blurRampDuration,
       blurRampDuration,
+      fadeInDuration: v2Fade.fadeIn,
+      fadeOutDuration: v2Fade.fadeOut,
+      video2OffsetX: 0,
+      video2OffsetY: 0,
     },
     header: {
       ...resolvedHeader,
@@ -1970,8 +2165,8 @@ export function createDefaultProjectConfig(projectName = 'Thành Đô - Vibe Cut
       trimEnd: 18,
       speed: 1,
       volume: 1,
-      fadeIn: 0.4,
-      fadeOut: 0,
+      fadeIn: DEFAULT_BGM_FADE_IN,
+      fadeOut: DEFAULT_BGM_FADE_OUT,
     },
     video01: {
       fileName: 'video01.mp4',
@@ -1982,6 +2177,8 @@ export function createDefaultProjectConfig(projectName = 'Thành Đô - Vibe Cut
       trimEnd: 18,
       speed: 1,
       crop: { ...defaultCrop },
+      fadeIn: DEFAULT_VIDEO01_FADE_IN,
+      fadeOut: DEFAULT_VIDEO01_FADE_OUT,
     },
     video02: {
       fileName: 'video02.mp4',
@@ -1992,6 +2189,8 @@ export function createDefaultProjectConfig(projectName = 'Thành Đô - Vibe Cut
       trimEnd: 12,
       speed: 1,
       crop: { ...defaultCrop },
+      fadeIn: DEFAULT_MUSIC_BAR_FADE_IN,
+      fadeOut: DEFAULT_MUSIC_BAR_FADE_OUT,
     },
     activeBar: {
       aspectRatio: PRIMARY_ASPECT_RATIO * MUSIC_BAR_TOTAL_ROWS,
@@ -1999,6 +2198,8 @@ export function createDefaultProjectConfig(projectName = 'Thành Đô - Vibe Cut
       activateAt: 3.2,
       blurTransitionDuration: DEFAULT_BLUR_RAMP_DURATION,
       blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
+      fadeInDuration: DEFAULT_MUSIC_BAR_FADE_IN,
+      fadeOutDuration: DEFAULT_MUSIC_BAR_FADE_OUT,
       blurStrength: 26,
       dimOpacity: 0.28,
       video2OffsetX: 0,

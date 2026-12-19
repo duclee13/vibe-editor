@@ -12,22 +12,42 @@ import {
   TextAnimationParams,
   TextCaseMode,
   TextLoopPreset,
-  VIDEO02_CROSSFADE_DURATION,
   createDefaultLyricStyle,
   ensureLineSpans,
   findActiveClipAtTime,
   getProgramDuration,
   getResolvedHeaderClips,
+  getResolvedVideo01Clips,
   getResolvedVideo02Clips,
+  hasAdjacentNextClip,
   hasAdjacentPreviousClip,
-  resolveBlurRampDuration,
   resolveEndFadeOut,
   resolveHeaderConfig,
+  resolveMusicBarFade,
   resolveMusicBarGlow,
   resolveMusicBarShadow,
+  resolveVideo01Fade,
   tokenizeWords,
 } from './schema';
 import { clamp, solveCubicBezier } from './easing';
+
+/**
+ * Silky quadratic ease-out curve for Fade-In (`0 -> 1`): `1 - (1 - t)^2`.
+ * Shared 1:1 across Browser Canvas preview and 4K Skia renderer.
+ */
+export function easeOutFadeIn(t: number): number {
+  const x = clamp(t, 0, 1);
+  return 1 - Math.pow(1 - x, 2);
+}
+
+/**
+ * Silky cosine ease-in-out curve for Fade-Out (`1 -> 0`): `0.5 * (1 + cos(PI * t))`.
+ * Shared 1:1 across Browser Canvas preview and 4K Skia renderer.
+ */
+export function easeCosineFadeOut(t: number): number {
+  const x = clamp(t, 0, 1);
+  return 0.5 * (1 + Math.cos(Math.PI * x));
+}
 
 /**
  * Minimal Canvas2D interface shared by both Browser CanvasRenderingContext2D
@@ -97,19 +117,25 @@ export interface OverlayCanvasContext {
 
 export interface TimelineEnvelope {
   totalDuration: number;
-  /** 0..1 opacity of active Video 02 Row 2 bar (0.25s smooth dissolve over [T0, T0 + 0.25s]) */
+  /** 0..1 opacity of Video 01 over black (smooth ease-out Fade-In & cosine Fade-Out) */
+  video01Alpha: number;
+  /** 0..1 opacity of active Video 02 Row 2 bar (smooth ease-out Fade-In & cosine Fade-Out) */
   video02Alpha: number;
-  /** 0..1 opacity of Gaussian blur, dim, and Row 2 outer shadows (0.30s ease-out ramp over [T0 + 0.12s, T0 + 0.42s]) */
+  /** 0..1 opacity of Gaussian blur, dim, Row 2 outer shadows & sheer white backlit glow */
   activeLayerAlpha: number;
   /** 0..1 visibility factor applied to overlays during unblur outro */
   overlayOutroFactor: number;
-  /** 0..1 opacity of final black fade-out at end of video */
+  /** 0..1 opacity of optional master black fade-out curtain at end of video */
   blackFadeAlpha: number;
-  /** Exact FFmpeg timing constants so FFmpeg filtergraph matches Canvas preview 100% */
+  /** Exact timing constants shared with FFmpeg pipeline */
+  video01FadeInDuration: number;
+  video01FadeOutDuration: number;
   video02FadeStart: number;
   video02FadeDuration: number;
+  video02FadeOutDuration: number;
   blurRampStart: number;
   blurRampDuration: number;
+  blurFadeOutDuration: number;
   unblurStart: number;
   unblurDuration: number;
   blackFadeStart: number;
@@ -123,48 +149,151 @@ export function computeTimelineEnvelope(
   const totalDuration = getProgramDuration(config);
   const activateAt = Math.max(0, config.activeBar.activateAt);
   const blurRampStart = activateAt + BLUR_RAMP_DELAY_OFFSET;
-  const blurRamp = resolveBlurRampDuration(config.activeBar, config.blurRampDuration);
+  const endFade = resolveEndFadeOut(config.fadeOut);
+  const hasMasterBlackFade = endFade.enabled && endFade.fadeVideo && totalDuration > 0.1;
 
+  // 0. Video 01 smooth Fade-In (0.00s default) & Fade-Out (1.80s default)
+  const defaultV1Fade = resolveVideo01Fade(config.video01);
+  let video01Alpha = 1;
+  let video01FadeInDuration = defaultV1Fade.fadeIn;
+  let video01FadeOutDuration = defaultV1Fade.fadeOut;
+
+  if (Array.isArray(config.video01.clips)) {
+    const v1Clips = getResolvedVideo01Clips(config);
+    const activeV1 = findActiveClipAtTime(v1Clips, timeSec);
+    if (!activeV1) {
+      video01Alpha = 0;
+    } else {
+      const clipDur = Math.max(0.05, activeV1.timelineEnd - activeV1.timelineStart);
+      const adjacentPrev = hasAdjacentPreviousClip(v1Clips, activeV1);
+      const adjacentNext = hasAdjacentNextClip(v1Clips, activeV1);
+      const resolved = resolveVideo01Fade(config.video01, activeV1);
+      const effIn =
+        adjacentPrev && activeV1.fadeIn === undefined ? 0 : clamp(resolved.fadeIn, 0, clipDur);
+      const suppressEndDoubleFade =
+        hasMasterBlackFade && activeV1.timelineEnd >= totalDuration - 0.05;
+      const effOut =
+        suppressEndDoubleFade || (adjacentNext && activeV1.fadeOut === undefined)
+          ? 0
+          : clamp(resolved.fadeOut, 0, Math.max(0, clipDur - effIn));
+      video01FadeInDuration = effIn;
+      video01FadeOutDuration = effOut;
+
+      const clipLocal = Math.max(0, timeSec - activeV1.timelineStart);
+      const clipRem = Math.max(0, activeV1.timelineEnd - timeSec);
+      const inA = effIn <= 0.005 ? 1 : easeOutFadeIn(clipLocal / effIn);
+      const outA =
+        effOut <= 0.005 || clipRem >= effOut
+          ? 1
+          : easeCosineFadeOut(1 - clipRem / effOut);
+      video01Alpha = clamp(inA * outA, 0, 1);
+    }
+  } else {
+    const effIn = clamp(defaultV1Fade.fadeIn, 0, totalDuration);
+    const effOut = hasMasterBlackFade
+      ? 0
+      : clamp(defaultV1Fade.fadeOut, 0, Math.max(0, totalDuration - effIn));
+    video01FadeInDuration = effIn;
+    video01FadeOutDuration = effOut;
+    const rem = Math.max(0, totalDuration - timeSec);
+    const inA = effIn <= 0.005 ? 1 : easeOutFadeIn(timeSec / effIn);
+    const outA = effOut <= 0.005 || rem >= effOut ? 1 : easeCosineFadeOut(1 - rem / effOut);
+    video01Alpha = clamp(inA * outA, 0, 1);
+  }
+
+  // 1 & 2. Music Bar (Video 02 + Row 2 White Glow) & Background Blur Fade-In (0.35s) / Fade-Out (1.50s)
+  const defaultV2Fade = resolveMusicBarFade(
+    config.video02,
+    config.activeBar,
+    config.blurRampDuration
+  );
   let v2EntryFactor = 0;
+  let v2ExitFactor = 1;
   let blurEntryFactor = 0;
+  let blurExitFactor = 1;
+  let effV2FadeIn = defaultV2Fade.fadeIn;
+  let effV2FadeOut = defaultV2Fade.fadeOut;
+  let effBlurRampIn = defaultV2Fade.blurRampIn;
+  let effBlurFadeOut = defaultV2Fade.fadeOut;
 
   if (Array.isArray(config.video02.clips)) {
     const v2Clips = getResolvedVideo02Clips(config);
     const activeV2 = findActiveClipAtTime(v2Clips, timeSec);
     if (activeV2) {
+      const clipDur = Math.max(0.05, activeV2.timelineEnd - activeV2.timelineStart);
       const adjacentPrev = hasAdjacentPreviousClip(v2Clips, activeV2);
-      if (adjacentPrev) {
-        v2EntryFactor = 1;
+      const adjacentNext = hasAdjacentNextClip(v2Clips, activeV2);
+      const clipFade = resolveMusicBarFade(
+        config.video02,
+        config.activeBar,
+        config.blurRampDuration,
+        activeV2
+      );
+      effV2FadeIn =
+        adjacentPrev && activeV2.fadeIn === undefined
+          ? 0
+          : clamp(clipFade.fadeIn, 0, clipDur);
+      effV2FadeOut =
+        adjacentNext && activeV2.fadeOut === undefined
+          ? 0
+          : clamp(clipFade.fadeOut, 0, Math.max(0, clipDur - effV2FadeIn));
+      effBlurRampIn =
+        adjacentPrev && activeV2.fadeIn === undefined
+          ? 0
+          : clamp(clipFade.blurRampIn, 0, clipDur);
+      effBlurFadeOut = effV2FadeOut;
+
+      const clipLocal = Math.max(0, timeSec - activeV2.timelineStart);
+      const clipRem = Math.max(0, activeV2.timelineEnd - timeSec);
+
+      v2EntryFactor =
+        effV2FadeIn <= 0.005 ? 1 : easeOutFadeIn(clipLocal / effV2FadeIn);
+
+      if (adjacentPrev && (activeV2.fadeIn === undefined || activeV2.fadeIn <= 0.005)) {
         blurEntryFactor = 1;
       } else {
-        const clipLocal = Math.max(0, timeSec - activeV2.timelineStart);
-        v2EntryFactor = clamp(clipLocal / VIDEO02_CROSSFADE_DURATION, 0, 1);
         const clipBlurStart = activeV2.timelineStart + BLUR_RAMP_DELAY_OFFSET;
         if (timeSec >= clipBlurStart) {
           blurEntryFactor =
-            blurRamp <= 0.005 ? 1 : clamp((timeSec - clipBlurStart) / blurRamp, 0, 1);
+            effBlurRampIn <= 0.005
+              ? 1
+              : easeOutFadeIn((timeSec - clipBlurStart) / effBlurRampIn);
         }
+      }
+
+      if (effV2FadeOut > 0.005 && clipRem < effV2FadeOut) {
+        const outAlpha = easeCosineFadeOut(1 - clipRem / effV2FadeOut);
+        v2ExitFactor = outAlpha;
+        blurExitFactor = outAlpha;
       }
     }
   } else {
-    // 1. Video 02 smooth 0.25s crossfade over [T0, T0 + 0.25s]
-    v2EntryFactor =
-      timeSec < activateAt
-        ? 0
-        : clamp((timeSec - activateAt) / VIDEO02_CROSSFADE_DURATION, 0, 1);
+    const clipDur = Math.max(0.05, totalDuration - activateAt);
+    effV2FadeIn = clamp(defaultV2Fade.fadeIn, 0, clipDur);
+    effV2FadeOut = clamp(defaultV2Fade.fadeOut, 0, Math.max(0, clipDur - effV2FadeIn));
+    effBlurRampIn = clamp(defaultV2Fade.blurRampIn, 0, clipDur);
+    effBlurFadeOut = effV2FadeOut;
 
-    // 2. Smooth linear 0.30s Background Blur + Dim + Row 2 Shadow/Glow ramp over [T0 + 0.12s, T0 + 0.12s + blurRamp]
-    //    Matches FFmpeg `fade=t=in:st=blurStartAt:d=blurRamp:alpha=1` 1:1 with zero frame lag!
+    if (timeSec >= activateAt) {
+      v2EntryFactor =
+        effV2FadeIn <= 0.005 ? 1 : easeOutFadeIn((timeSec - activateAt) / effV2FadeIn);
+    }
+
     if (timeSec >= blurRampStart) {
-      if (blurRamp <= 0.005) {
-        blurEntryFactor = 1;
-      } else {
-        blurEntryFactor = clamp((timeSec - blurRampStart) / blurRamp, 0, 1);
-      }
+      blurEntryFactor =
+        effBlurRampIn <= 0.005
+          ? 1
+          : easeOutFadeIn((timeSec - blurRampStart) / effBlurRampIn);
+    }
+
+    const rem = Math.max(0, totalDuration - timeSec);
+    if (effV2FadeOut > 0.005 && rem < effV2FadeOut) {
+      const outAlpha = easeCosineFadeOut(1 - rem / effV2FadeOut);
+      v2ExitFactor = outAlpha;
+      blurExitFactor = outAlpha;
     }
   }
 
-  const endFade = resolveEndFadeOut(config.fadeOut);
   const unblurStart = totalDuration;
   const unblurDuration = 0.05;
   const overlayOutroFactor = 1;
@@ -172,7 +301,7 @@ export function computeTimelineEnvelope(
   let blackFadeDuration = 0.05;
   let blackFadeAlpha = 0;
 
-  if (endFade.enabled && endFade.fadeVideo && totalDuration > 0.1) {
+  if (hasMasterBlackFade) {
     const effFadeDur = Math.min(totalDuration, clamp(endFade.duration, 0.5, 5.0));
     blackFadeStart = Math.max(0, totalDuration - effFadeDur);
     blackFadeDuration = Math.max(0.05, effFadeDur);
@@ -183,14 +312,19 @@ export function computeTimelineEnvelope(
 
   return {
     totalDuration,
-    video02Alpha: v2EntryFactor * overlayOutroFactor,
-    activeLayerAlpha: blurEntryFactor * overlayOutroFactor,
+    video01Alpha,
+    video02Alpha: clamp(v2EntryFactor * v2ExitFactor * overlayOutroFactor, 0, 1),
+    activeLayerAlpha: clamp(blurEntryFactor * blurExitFactor * overlayOutroFactor, 0, 1),
     overlayOutroFactor,
     blackFadeAlpha,
+    video01FadeInDuration,
+    video01FadeOutDuration,
     video02FadeStart: activateAt,
-    video02FadeDuration: VIDEO02_CROSSFADE_DURATION,
+    video02FadeDuration: effV2FadeIn,
+    video02FadeOutDuration: effV2FadeOut,
     blurRampStart,
-    blurRampDuration: blurRamp,
+    blurRampDuration: effBlurRampIn,
+    blurFadeOutDuration: effBlurFadeOut,
     unblurStart,
     unblurDuration,
     blackFadeStart,
@@ -748,14 +882,36 @@ function strokeEditorialCornerBrackets(
 }
 
 /**
- * Exact 4-Object Staggered Pure Fade-In Editorial Header Choreography (`Title -> 『subtitle』 -> ★ -> — CREDIT —`):
- * Let `T0 = config.activeBar.activateAt`:
- * 1. Object 1 — Title (`T0 + 0.17s`, dur `0.33s`): Pure smooth `Fade-In` (`opacity: 0 -> 1`), verbatim user casing.
- * 2. Object 2 — Subtitle `『 ... 』` (`T0 + 0.50s`, dur `0.25s`, 3-Line Mode only): Pure `Fade-In` (`opacity: 0 -> 1`), verbatim user casing.
- * 3. Object 3 — 5-Point Star `★` (`T0 + 0.67s` in 3-Line / `T0 + 0.50s` in 2-Line, dur `0.17s`):
- *    Pure `Fade-In` (`opacity: 0 -> 1`) + continuous `-36°/sec` counter-clockwise rotation.
- * 4. Object 4 — Credit Line `—  ...  —` (`T0 + 0.83s` in 3-Line / `T0 + 0.65s` in 2-Line, dur `0.17s`):
- *    Pure `Fade-In` (`opacity: 0 -> 1`), verbatim user casing, `#CFCFCF` at alpha `0.75`.
+ * Computes pure-opacity smooth Fade-In (`1 - (1 - t)^2`) and cosine Fade-Out (`0.5 * (1 + cos(PI * t))`)
+ * for an individual editorial header object within its active clip window.
+ */
+function computeHeaderElementAlpha(
+  elapsedSinceEntry: number,
+  remainingToClipEnd: number,
+  fadeInDur: number,
+  fadeOutDur: number,
+  maxAvailDur: number,
+  suppressExitFade: boolean
+): number {
+  if (elapsedSinceEntry < 0) return 0;
+  const safeMax = Math.max(0.05, maxAvailDur);
+  const fi = clamp(fadeInDur, 0, safeMax);
+  const fo = suppressExitFade ? 0 : clamp(fadeOutDur, 0, Math.max(0, safeMax - fi));
+  const inA = fi <= 0.005 ? 1 : easeOutFadeIn(elapsedSinceEntry / fi);
+  const outA =
+    fo <= 0.005 || remainingToClipEnd >= fo
+      ? 1
+      : easeCosineFadeOut(1 - remainingToClipEnd / fo);
+  return clamp(inA * outA, 0, 1);
+}
+
+/**
+ * Exact 4-Object Staggered Pure Fade-In / Cosine Fade-Out Editorial Header Choreography (`Title -> 『subtitle』 -> ★ -> — CREDIT —`):
+ * Let `T0 = activeHeaderClip.timelineStart`:
+ * 1. Object 1 — Title (`+0.17s`, default `fadeIn=0.55s`, `fadeOut=0.60s`): Pure opacity Fade-In/Out, verbatim casing.
+ * 2. Object 2 — Subtitle `『 ... 』` (`+0.50s`, default `fadeIn=0.50s`, `fadeOut=0.50s`, alpha `0.75`): Pure opacity Fade-In/Out.
+ * 3. Object 3 — 5-Point Star `★` (`+0.67s` 3-line / `+0.50s` 2-line, default `fadeIn=0.65s`, `fadeOut=0.55s`): Pure opacity Fade-In/Out + continuous `-36°/s`.
+ * 4. Object 4 — Credit Line `—  ...  —` (`+0.83s` 3-line / `+0.65s` 2-line, default `fadeIn=0.60s`, `fadeOut=0.55s`): Pure opacity Fade-In/Out, `#CFCFCF` @ `0.75`.
  */
 function drawHeaderAndStar(
   ctx: OverlayCanvasContext,
@@ -779,6 +935,12 @@ function drawHeaderAndStar(
     Math.max(0, activeHeaderClip.sourceStart || 0) +
     Math.max(0, timeSec - activeHeaderClip.timelineStart);
   if (clipElapsed < 0.17) return;
+
+  const clipDur = Math.max(0.05, activeHeaderClip.timelineEnd - activeHeaderClip.timelineStart);
+  const clipRemaining = Math.max(0, activeHeaderClip.timelineEnd - timeSec);
+  const suppressExitFade =
+    hasAdjacentNextClip(headerClips, activeHeaderClip) &&
+    (activeHeaderClip.fadeOut === undefined || activeHeaderClip.fadeOut <= 0.005);
 
   const rawTitle = (headerCfg.songTitle || '').trim();
   const rawSubtitle = (headerCfg.subtitle || '')
@@ -823,12 +985,16 @@ function drawHeaderAndStar(
   const glowAlphaPeak = clamp(headerCfg.glowIntensity / 100, 0, 1);
   const starGlowPeak = clamp((headerCfg.glowIntensity / 46) * 0.66, 0, 1);
 
-  const HEADER_BEZIER: [number, number, number, number] = [0.16, 1, 0.3, 1];
-
-  // ================= OBJECT 1: TITLE (clipElapsed >= 0.17s, dur 0.33s — Pure Smooth Fade-In, Verbatim Casing) =================
+  // ================= OBJECT 1: TITLE (Pure Ease-Out Fade-In & Cosine Fade-Out, Verbatim Casing) =================
   if (rawTitle.length > 0 && clipElapsed >= 0.17) {
-    const pTitle = clamp((clipElapsed - 0.17) / 0.33, 0, 1);
-    const eTitle = solveCubicBezier(pTitle, HEADER_BEZIER);
+    const eTitle = computeHeaderElementAlpha(
+      clipElapsed - 0.17,
+      clipRemaining,
+      headerCfg.titleFadeIn,
+      headerCfg.titleFadeOut,
+      Math.max(0.05, clipDur - 0.17),
+      suppressExitFade
+    );
     const titleAlpha = clamp(eTitle * overlayOutroFactor, 0, 1);
 
     if (titleAlpha > 0.002) {
@@ -858,10 +1024,16 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 2: SUBTITLE `『 ... 』` (clipElapsed >= 0.50s, dur 0.25s — Pure Fade-In, Alpha 0.75) =================
+  // ================= OBJECT 2: SUBTITLE `『 ... 』` (Pure Ease-Out Fade-In & Cosine Fade-Out, Alpha 0.75) =================
   if (hasSubtitle && clipElapsed >= 0.5) {
-    const pSub = clamp((clipElapsed - 0.5) / 0.25, 0, 1);
-    const eSub = solveCubicBezier(pSub, HEADER_BEZIER);
+    const eSub = computeHeaderElementAlpha(
+      clipElapsed - 0.5,
+      clipRemaining,
+      headerCfg.subtitleFadeIn,
+      headerCfg.subtitleFadeOut,
+      Math.max(0.05, clipDur - 0.5),
+      suppressExitFade
+    );
     const subtitleOpacity = clamp(headerCfg.subtitleAlpha, 0.1, 1.0);
     const subAlpha = clamp(eSub * overlayOutroFactor * subtitleOpacity, 0, 1);
 
@@ -895,11 +1067,17 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 3: 5-POINT STAR `★` (Pure Fade-In + Continuous -36°/s Counter-Clockwise) =================
+  // ================= OBJECT 3: 5-POINT STAR `★` (Pure Ease-Out Fade-In & Cosine Fade-Out + Continuous -36°/s) =================
   const starOffset = hasSubtitle ? 0.67 : 0.5;
   if (headerCfg.showStar && clipElapsed >= starOffset) {
-    const pStar = clamp((clipElapsed - starOffset) / 0.17, 0, 1);
-    const eStar = solveCubicBezier(pStar, HEADER_BEZIER);
+    const eStar = computeHeaderElementAlpha(
+      clipElapsed - starOffset,
+      clipRemaining,
+      headerCfg.starFadeIn,
+      headerCfg.starFadeOut,
+      Math.max(0.05, clipDur - starOffset),
+      suppressExitFade
+    );
     const starAlpha = clamp(eStar * overlayOutroFactor, 0, 1);
 
     if (starAlpha > 0.002) {
@@ -928,11 +1106,17 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 4: CREDIT LINE `—  ...  —` (Pure Fade-In, #CFCFCF @ 0.75, Verbatim Casing) =================
+  // ================= OBJECT 4: CREDIT LINE `—  ...  —` (Pure Ease-Out Fade-In & Cosine Fade-Out, #CFCFCF @ 0.75) =================
   const creditOffset = hasSubtitle ? 0.83 : 0.65;
   if (rawCredit.length > 0 && clipElapsed >= creditOffset) {
-    const pCredit = clamp((clipElapsed - creditOffset) / 0.17, 0, 1);
-    const eCredit = solveCubicBezier(pCredit, HEADER_BEZIER);
+    const eCredit = computeHeaderElementAlpha(
+      clipElapsed - creditOffset,
+      clipRemaining,
+      headerCfg.creditFadeIn,
+      headerCfg.creditFadeOut,
+      Math.max(0.05, clipDur - creditOffset),
+      suppressExitFade
+    );
     const creditAlpha = clamp(eCredit * overlayOutroFactor, 0, 1);
 
     if (creditAlpha > 0.002) {
@@ -1021,16 +1205,19 @@ function computeAnimTransform(
   }
 
   const p = clamp(progress01, 0, 1);
+
+  if (anim.preset === 'fade') {
+    // Pure silky opacity Fade-In (ease-out 1-(1-t)^2) & Fade-Out (cosine curve), zero shrink!
+    const alpha = isExit ? easeCosineFadeOut(p) : easeOutFadeIn(p);
+    return { alpha, dx: 0, dy: 0, scale: 1 };
+  }
+
   const eased = evaluateParameterizedEasing(p, anim.easing, anim.easingIntensity, defaultBezier);
-  const alpha = isExit ? clamp(1 - eased, 0, 1) : clamp(eased, 0, 1);
+  const alpha = isExit ? easeCosineFadeOut(p) : clamp(eased, 0, 1);
 
   const s0 = Number.isFinite(anim.startScale) ? anim.startScale : anim.preset === 'pop' ? 0.72 : 1;
   const s1 = Number.isFinite(anim.endScale) ? anim.endScale : 1;
   const scale = s0 + (s1 - s0) * eased;
-
-  if (anim.preset === 'fade') {
-    return { alpha, dx: 0, dy: 0, scale };
-  }
   if (anim.preset === 'shrink') {
     const shrinkStart =
       Number.isFinite(anim.startScale) && anim.startScale !== 1
@@ -1713,6 +1900,13 @@ export function resolveSegmentWordStartTimes(
     (w) => w.explicitStart !== null && Number.isFinite(w.explicitStart)
   );
   if (!hasAnyExplicit) {
+    if (style.animIn.preset === 'fade') {
+      return {
+        starts: words.map(() => segment.startTime),
+        effWordDur: Math.max(0.001, timing.totalIn),
+        timing,
+      };
+    }
     return {
       starts: words.map((_, i) => segment.startTime + (rel[i] ?? 0)),
       effWordDur,
@@ -1905,9 +2099,10 @@ function drawKineticLyrics(
 
     layout.words.forEach((word, i) => {
       const start = starts[i] ?? segment.startTime;
-      if (inPreset !== 'none' && timeSec < start) return;
+      const instantIn = inPreset === 'none' || timing.totalIn <= 0.005;
+      if (!instantIn && timeSec < start) return;
 
-      const p = inPreset === 'none' ? 1 : clamp((timeSec - start) / effWordDur, 0, 1);
+      const p = instantIn ? 1 : clamp((timeSec - start) / effWordDur, 0, 1);
       const inTf = computeAnimTransform(p, style.animIn, false, scale1080, bezier);
       const eased = evaluateParameterizedEasing(
         p,

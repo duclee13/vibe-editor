@@ -1075,6 +1075,10 @@ export function splitMediaTrackClipAtTime(
     }
   }
 
+  // Keep outer fades intact while ensuring the new interior split seam stays seamless (0s fade)
+  leftClip = { ...leftClip, fadeOut: 0 };
+  rightClip = { ...rightClip, fadeIn: 0 };
+
   const nextClips = clips.flatMap((c) => (c.id === clipId ? [leftClip, rightClip] : [c]));
   return {
     config: syncLegacyTrackFieldsFromClips(config, track, nextClips),

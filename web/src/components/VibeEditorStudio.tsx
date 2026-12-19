@@ -25,13 +25,17 @@ import {
   getResolvedVideo01Clips,
   getResolvedVideo02Clips,
   getTrackClipById,
+  hasAdjacentNextClip,
+  hasAdjacentPreviousClip,
   mirrorCropBetweenSources,
   normalizeProjectConfig,
   parseEditorialHeaderFromFilename,
+  resolveBgmFade,
   resolveEndFadeOut,
   resolveVideo02LoopWindow,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
+import { easeCosineFadeOut, easeOutFadeIn } from '../../../shared/overlay-engine';
 import {
   cloneSegmentAtTime,
   deleteLyricLayer,
@@ -841,25 +845,42 @@ export default function VibeEditorStudio() {
       let fadeGain = 1;
       const bgmClips = getResolvedBgmClips(config);
       const clip = activeBgmClip ?? findActiveClipAtTime(bgmClips, timeSec);
+      let endingClipHasOwnFadeOut = false;
       if (clip) {
-        const isFirst = bgmClips[0]?.id === clip.id;
+        const clipDur = Math.max(0.05, clip.timelineEnd - clip.timelineStart);
+        const adjacentPrev = hasAdjacentPreviousClip(bgmClips, clip);
+        const adjacentNext = hasAdjacentNextClip(bgmClips, clip);
+        const cFade = resolveBgmFade(config.bgm, clip);
+        const effIn =
+          adjacentPrev && clip.fadeIn === undefined ? 0 : clamp(cFade.fadeIn, 0, clipDur);
+        const effOut =
+          adjacentNext && clip.fadeOut === undefined
+            ? 0
+            : clamp(cFade.fadeOut, 0, Math.max(0, clipDur - effIn));
         const isLast = bgmClips[bgmClips.length - 1]?.id === clip.id;
+        if (isLast && effOut > 0.01) {
+          endingClipHasOwnFadeOut = true;
+        }
         const clipLocal = Math.max(0, timeSec - clip.timelineStart);
         const clipRemaining = Math.max(0, clip.timelineEnd - timeSec);
-        if (isFirst && config.bgm.fadeIn > 0.01 && clipLocal < config.bgm.fadeIn) {
-          fadeGain *= clamp(clipLocal / config.bgm.fadeIn, 0, 1);
+        if (effIn > 0.01 && clipLocal < effIn) {
+          fadeGain *= easeOutFadeIn(clipLocal / effIn);
         }
-        if (isLast && config.bgm.fadeOut > 0.01 && clipRemaining < config.bgm.fadeOut) {
-          fadeGain *= clamp(clipRemaining / config.bgm.fadeOut, 0, 1);
+        if (effOut > 0.01 && clipRemaining < effOut) {
+          fadeGain *= easeCosineFadeOut(1 - clipRemaining / effOut);
         }
       }
       const endFade = resolveEndFadeOut(config.fadeOut);
-      if (endFade.enabled && endFade.fadeAudio && programDuration > 0.05) {
+      if (
+        !endingClipHasOwnFadeOut &&
+        endFade.enabled &&
+        endFade.fadeAudio &&
+        programDuration > 0.05
+      ) {
         const masterDur = Math.min(programDuration, clamp(endFade.duration, 0.5, 5.0));
         const masterStart = Math.max(0, programDuration - masterDur);
         if (masterDur > 0.02 && timeSec > masterStart) {
-          // Linear triangular (`curve=tri`) master audio fade-out matching FFmpeg `afade`
-          fadeGain *= clamp((programDuration - timeSec) / masterDur, 0, 1);
+          fadeGain *= easeCosineFadeOut((timeSec - masterStart) / masterDur);
         }
       }
       return fadeGain;
@@ -3724,12 +3745,21 @@ export default function VibeEditorStudio() {
                 : {}),
             },
             video01: { ...prev.video01, crop: patch.video01Crop },
-            video02: { ...prev.video02, crop: patch.video02Crop },
+            video02: {
+              ...prev.video02,
+              crop: mirrorCropBetweenSources(
+                patch.video01Crop,
+                prev.video01.sourceWidth || 1080,
+                prev.video01.sourceHeight || 1920,
+                prev.video02.sourceWidth || prev.video01.sourceWidth || 1080,
+                prev.video02.sourceHeight || prev.video01.sourceHeight || 1920
+              ),
+            },
             activeBar: {
               ...prev.activeBar,
               yNormalized: patch.yNormalized,
-              video2OffsetX: patch.video2OffsetX,
-              video2OffsetY: patch.video2OffsetY,
+              video2OffsetX: 0,
+              video2OffsetY: 0,
               alignmentConfirmed: true,
             },
           }));

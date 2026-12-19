@@ -36,7 +36,6 @@ import {
 import { formatTimecode } from '@/lib/audio-utils';
 import { CropWorkspaceTarget } from '@/lib/studio-types';
 import AppleSlider from './ui/AppleSlider';
-import SegmentedControl from './ui/SegmentedControl';
 import VideoPolishControls from './VideoPolishControls';
 
 const MIN_ZOOM = 1.0;
@@ -332,7 +331,7 @@ function normalizeDisplayPreset(preset: AspectRatioPreset): AspectRatioPreset {
 
 export default function CropViewportModal({
   isOpen,
-  initialTarget,
+  initialTarget: _initialTarget,
   config,
   currentTime,
   programDuration,
@@ -345,9 +344,7 @@ export default function CropViewportModal({
   onUpdateConfig,
   onApply,
 }: CropViewportModalProps) {
-  const [targetTab, setTargetTab] = useState<'video01' | 'video02'>(
-    initialTarget === 'video02' ? 'video02' : 'video01'
-  );
+  void _initialTarget;
   const [aspectPreset, setAspectPreset] = useState<AspectRatioPreset>(
     normalizeDisplayPreset(config.render.aspectRatioPreset)
   );
@@ -358,14 +355,9 @@ export default function CropViewportModal({
     config.render.customRatioHeight ?? roundEven(config.video01.crop.height || 648)
   );
   const [draftV1Crop, setDraftV1Crop] = useState<CropRect>(config.video01.crop);
-  const [draftV2Crop, setDraftV2Crop] = useState<CropRect>(config.video02.crop);
   const [draftV1Zoom, setDraftV1Zoom] = useState<number>(MIN_ZOOM);
-  const [draftV2Zoom, setDraftV2Zoom] = useState<number>(MIN_ZOOM);
-  const [draftOffX, setDraftOffX] = useState<number>(config.activeBar.video2OffsetX);
-  const [draftOffY, setDraftOffY] = useState<number>(config.activeBar.video2OffsetY);
 
-  // RED SAFETY LOCKS: Both default to LOCKED and automatically reset to LOCKED on every open/close transition!
-  const [isV2Unlocked, setIsV2Unlocked] = useState<boolean>(false);
+  // W·H aspect-ratio safety lock (auto re-locks on open/close)
   const [isWHUnlocked, setIsWHUnlocked] = useState<boolean>(false);
 
   const [isPanning, setIsPanning] = useState<boolean>(false);
@@ -395,13 +387,12 @@ export default function CropViewportModal({
     });
   }, [aspectPreset, config.render, draftCustomH, draftCustomW]);
 
-  // Hydrate draft & FORCE AUTO RE-LOCK (both W/H lock and Video 02 lock) when transitioning closed -> open
+  // Hydrate draft & auto re-lock W/H when transitioning closed -> open
   useEffect(() => {
     const wasOpen = prevOpenRef.current;
     prevOpenRef.current = isOpen;
 
     if (!isOpen) {
-      setIsV2Unlocked(false);
       setIsWHUnlocked(false);
       setIsPanning(false);
       pointersRef.current.clear();
@@ -423,18 +414,15 @@ export default function CropViewportModal({
               aspectRatioPreset: preset,
             });
 
-      setIsV2Unlocked(false);
       setIsWHUnlocked(false);
       setIsPanning(false);
       pointersRef.current.clear();
       gestureAnchorRef.current = null;
 
-      setTargetTab(initialTarget === 'video02' ? 'video02' : 'video01');
       setAspectPreset(preset);
       setDraftCustomW(customW);
       setDraftCustomH(customH);
       setDraftV1Crop({ ...config.video01.crop });
-      setDraftV2Crop({ ...config.video02.crop });
       setDraftV1Zoom(
         inferZoomFromCrop(
           config.video01.crop,
@@ -443,28 +431,12 @@ export default function CropViewportModal({
           ratio
         )
       );
-      setDraftV2Zoom(
-        inferZoomFromCrop(
-          config.video02.crop,
-          config.video02.sourceWidth || config.video01.sourceWidth || 1080,
-          config.video02.sourceHeight || config.video01.sourceHeight || 1920,
-          ratio
-        )
-      );
-      setDraftOffX(config.activeBar.video2OffsetX);
-      setDraftOffY(config.activeBar.video2OffsetY);
     }
   }, [
-    config.activeBar.video2OffsetX,
-    config.activeBar.video2OffsetY,
     config.render,
     config.video01.crop,
     config.video01.sourceHeight,
     config.video01.sourceWidth,
-    config.video02.crop,
-    config.video02.sourceHeight,
-    config.video02.sourceWidth,
-    initialTarget,
     isOpen,
   ]);
 
@@ -491,20 +463,13 @@ export default function CropViewportModal({
     return () => observer.disconnect();
   }, [isOpen]);
 
-  const rawSourceW =
-    targetTab === 'video02'
-      ? config.video02.sourceWidth || config.video01.sourceWidth || 1080
-      : config.video01.sourceWidth || 1080;
+  const rawSourceW = config.video01.sourceWidth || 1080;
   const usableSourceW = getUsableSourceWidth(rawSourceW);
-  const sourceH =
-    targetTab === 'video02'
-      ? config.video02.sourceHeight || config.video01.sourceHeight || 1920
-      : config.video01.sourceHeight || 1920;
+  const sourceH = config.video01.sourceHeight || 1920;
 
-  const isEditingLockedV2 = targetTab === 'video02' && !isV2Unlocked;
-  const isWHEditable = isWHUnlocked && !isEditingLockedV2;
-  const activeCrop = targetTab === 'video02' ? draftV2Crop : draftV1Crop;
-  const activeZoom = targetTab === 'video02' ? draftV2Zoom : draftV1Zoom;
+  const isWHEditable = isWHUnlocked;
+  const activeCrop = draftV1Crop;
+  const activeZoom = draftV1Zoom;
 
   // Fixed large centerpiece viewport (fills ~82% of stage at exact activeRatio)
   const vpRect = useMemo<CropPanZoomViewportRect>(() => {
@@ -524,39 +489,11 @@ export default function CropViewportModal({
     };
   }, [activeRatio, arenaSize.height, arenaSize.width]);
 
-  const applyCropAndZoom = useCallback(
-    (nextCrop: CropRect, nextZoomRaw: number) => {
-      const nextZoom = clamp(nextZoomRaw, MIN_ZOOM, MAX_ZOOM);
-      if (targetTab === 'video02') {
-        if (!isV2Unlocked) return;
-        setDraftV2Crop(nextCrop);
-        setDraftV2Zoom(nextZoom);
-      } else {
-        setDraftV1Crop(nextCrop);
-        setDraftV1Zoom(nextZoom);
-        if (!isV2Unlocked) {
-          setDraftV2Crop(
-            mirrorCropBetweenSources(
-              nextCrop,
-              config.video01.sourceWidth || 1080,
-              config.video01.sourceHeight || 1920,
-              config.video02.sourceWidth || config.video01.sourceWidth || 1080,
-              config.video02.sourceHeight || config.video01.sourceHeight || 1920
-            )
-          );
-          setDraftV2Zoom(nextZoom);
-        }
-      }
-    },
-    [
-      config.video01.sourceHeight,
-      config.video01.sourceWidth,
-      config.video02.sourceHeight,
-      config.video02.sourceWidth,
-      isV2Unlocked,
-      targetTab,
-    ]
-  );
+  const applyCropAndZoom = useCallback((nextCrop: CropRect, nextZoomRaw: number) => {
+    const nextZoom = clamp(nextZoomRaw, MIN_ZOOM, MAX_ZOOM);
+    setDraftV1Crop(nextCrop);
+    setDraftV1Zoom(nextZoom);
+  }, []);
 
   // Manual W / H edit handler when W·H Red Safety Lock is explicitly unlocked
   const handleManualWHChange = useCallback(
@@ -573,32 +510,25 @@ export default function CropViewportModal({
         height: nextH,
       };
 
-      if (targetTab === 'video01') {
-        // Check if new W:H matches 145:108 or current preset within ±1px integer rounding;
-        // if user adjusted W or H independently away from preset ratio, promote to 'custom' W:H so H is preserved 100%!
-        const matches145x108 = Math.abs(Math.round(nextW / PRIMARY_ASPECT_RATIO) - nextH) <= 1;
-        const matchesActivePreset =
-          aspectPreset !== 'custom' &&
-          Math.abs(Math.round(nextW / activeRatio) - nextH) <= 1;
+      const matches145x108 = Math.abs(Math.round(nextW / PRIMARY_ASPECT_RATIO) - nextH) <= 1;
+      const matchesActivePreset =
+        aspectPreset !== 'custom' &&
+        Math.abs(Math.round(nextW / activeRatio) - nextH) <= 1;
 
-        let effectiveRatio = nextW / nextH;
-        if (matchesActivePreset) {
-          effectiveRatio = activeRatio;
-        } else if (matches145x108) {
-          setAspectPreset('145:108');
-          effectiveRatio = PRIMARY_ASPECT_RATIO;
-        } else {
-          setAspectPreset('custom');
-          setDraftCustomW(nextW);
-          setDraftCustomH(nextH);
-        }
-
-        const inferredZ = inferZoomFromCrop(nextCrop, rawSourceW, sourceH, effectiveRatio);
-        applyCropAndZoom(nextCrop, inferredZ);
+      let effectiveRatio = nextW / nextH;
+      if (matchesActivePreset) {
+        effectiveRatio = activeRatio;
+      } else if (matches145x108) {
+        setAspectPreset('145:108');
+        effectiveRatio = PRIMARY_ASPECT_RATIO;
       } else {
-        const inferredZ = inferZoomFromCrop(nextCrop, rawSourceW, sourceH, activeRatio);
-        applyCropAndZoom(nextCrop, inferredZ);
+        setAspectPreset('custom');
+        setDraftCustomW(nextW);
+        setDraftCustomH(nextH);
       }
+
+      const inferredZ = inferZoomFromCrop(nextCrop, rawSourceW, sourceH, effectiveRatio);
+      applyCropAndZoom(nextCrop, inferredZ);
     },
     [
       activeCrop.x,
@@ -609,14 +539,12 @@ export default function CropViewportModal({
       isWHEditable,
       rawSourceW,
       sourceH,
-      targetTab,
       usableSourceW,
     ]
   );
 
   // Latest gesture context ref to avoid stale closures in wheel & multi-pointer listeners
   const gestureContextRef = useRef({
-    isEditingLockedV2,
     activeCrop,
     activeZoom,
     usableSourceW,
@@ -626,7 +554,6 @@ export default function CropViewportModal({
     applyCropAndZoom,
   });
   gestureContextRef.current = {
-    isEditingLockedV2,
     activeCrop,
     activeZoom,
     usableSourceW,
@@ -680,7 +607,6 @@ export default function CropViewportModal({
       const ctx = gestureContextRef.current;
       if (
         !anchor ||
-        ctx.isEditingLockedV2 ||
         ctx.vpRect.width <= 4 ||
         ctx.vpRect.height <= 4
       ) {
@@ -774,7 +700,6 @@ export default function CropViewportModal({
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const ctx = gestureContextRef.current;
-      if (ctx.isEditingLockedV2) return;
 
       const sensitivity = e.ctrlKey ? 0.008 : 0.0016;
       const nextZoom = clamp(
@@ -820,10 +745,6 @@ export default function CropViewportModal({
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      const scale1080 = vpRect.width / 1080;
-      const offXPx = targetTab === 'video02' ? draftOffX * scale1080 : 0;
-      const offYPx = targetTab === 'video02' ? draftOffY * scale1080 : 0;
-
       drawCropPanZoomStage(
         ctx,
         arenaSize.width,
@@ -835,9 +756,9 @@ export default function CropViewportModal({
         currentTime,
         config,
         mediaSources,
-        targetTab,
-        offXPx,
-        offYPx
+        'video01',
+        0,
+        0
       );
 
       if (isPlaying) {
@@ -855,15 +776,12 @@ export default function CropViewportModal({
     arenaSize.width,
     config,
     currentTime,
-    draftOffX,
-    draftOffY,
     isOpen,
     isPlaying,
     mediaFrameTick,
     mediaSources,
     rawSourceW,
     sourceH,
-    targetTab,
     vpRect,
   ]);
 
@@ -871,20 +789,6 @@ export default function CropViewportModal({
 
   const resetToCentered = (ratioOverride?: number) => {
     const ratio = ratioOverride ?? activeRatio;
-    if (targetTab === 'video02') {
-      if (!isV2Unlocked) return;
-      const c2 = computeCenteredCropForRatio(
-        config.video02.sourceWidth || config.video01.sourceWidth || 1080,
-        config.video02.sourceHeight || config.video01.sourceHeight || 1920,
-        ratio
-      );
-      setDraftV2Crop(c2);
-      setDraftV2Zoom(MIN_ZOOM);
-      setDraftOffX(0);
-      setDraftOffY(0);
-      return;
-    }
-
     const c1 = computeCenteredCropForRatio(
       config.video01.sourceWidth || 1080,
       config.video01.sourceHeight || 1920,
@@ -892,20 +796,6 @@ export default function CropViewportModal({
     );
     setDraftV1Crop(c1);
     setDraftV1Zoom(MIN_ZOOM);
-    if (!isV2Unlocked) {
-      setDraftV2Crop(
-        mirrorCropBetweenSources(
-          c1,
-          config.video01.sourceWidth || 1080,
-          config.video01.sourceHeight || 1920,
-          config.video02.sourceWidth || config.video01.sourceWidth || 1080,
-          config.video02.sourceHeight || config.video01.sourceHeight || 1920
-        )
-      );
-      setDraftV2Zoom(MIN_ZOOM);
-      setDraftOffX(0);
-      setDraftOffY(0);
-    }
   };
 
   const handlePresetClick = (preset: AspectRatioPreset) => {
@@ -925,22 +815,6 @@ export default function CropViewportModal({
       );
       setDraftV1Crop(c1);
       setDraftV1Zoom(MIN_ZOOM);
-      setDraftV2Crop(
-        isV2Unlocked
-          ? computeCenteredCropForRatio(
-              config.video02.sourceWidth,
-              config.video02.sourceHeight,
-              customRatio
-            )
-          : mirrorCropBetweenSources(
-              c1,
-              config.video01.sourceWidth,
-              config.video01.sourceHeight,
-              config.video02.sourceWidth,
-              config.video02.sourceHeight
-            )
-      );
-      setDraftV2Zoom(MIN_ZOOM);
       return;
     }
 
@@ -952,26 +826,6 @@ export default function CropViewportModal({
     );
     setDraftV1Crop(c1);
     setDraftV1Zoom(MIN_ZOOM);
-    if (!isV2Unlocked) {
-      setDraftV2Crop(
-        mirrorCropBetweenSources(
-          c1,
-          config.video01.sourceWidth,
-          config.video01.sourceHeight,
-          config.video02.sourceWidth,
-          config.video02.sourceHeight
-        )
-      );
-    } else {
-      setDraftV2Crop(
-        computeCenteredCropForRatio(
-          config.video02.sourceWidth,
-          config.video02.sourceHeight,
-          ratio
-        )
-      );
-    }
-    setDraftV2Zoom(MIN_ZOOM);
   };
 
   const applyDraftCustomRatio = (nextW: number, nextH: number) => {
@@ -987,22 +841,6 @@ export default function CropViewportModal({
     );
     setDraftV1Crop(c1);
     setDraftV1Zoom(MIN_ZOOM);
-    setDraftV2Crop(
-      isV2Unlocked
-        ? computeCenteredCropForRatio(
-            config.video02.sourceWidth,
-            config.video02.sourceHeight,
-            ratio
-          )
-        : mirrorCropBetweenSources(
-            c1,
-            config.video01.sourceWidth,
-            config.video01.sourceHeight,
-            config.video02.sourceWidth,
-            config.video02.sourceHeight
-          )
-    );
-    setDraftV2Zoom(MIN_ZOOM);
   };
 
   const maxPanX = Math.max(0, usableSourceW - activeCrop.width);
@@ -1027,25 +865,6 @@ export default function CropViewportModal({
               Tự gọt 1.58% lề phải
             </span>
           </div>
-
-          <SegmentedControl<'video01' | 'video02'>
-            ariaLabel="Chọn nguồn video để xem khung cắt"
-            size="xs"
-            value={targetTab}
-            onChange={setTargetTab}
-            options={[
-              { value: 'video01', label: 'Video 01 (Nền)' },
-              {
-                value: 'video02',
-                label: 'Video 02',
-                icon: isV2Unlocked ? (
-                  <Unlock className="w-3 h-3 text-[#FF453A]" />
-                ) : (
-                  <Lock className="w-3 h-3 text-[#FF453A]" />
-                ),
-              },
-            ]}
-          />
 
           <button
             type="button"
@@ -1083,7 +902,6 @@ export default function CropViewportModal({
                 }}
                 onPointerDown={(e) => {
                   if (e.button !== 0 && e.pointerType === 'mouse') return;
-                  if (isEditingLockedV2) return;
                   e.preventDefault();
                   pointersRef.current.set(e.pointerId, {
                     x: e.clientX,
@@ -1091,17 +909,11 @@ export default function CropViewportModal({
                   });
                   reanchorGesture();
                 }}
-                onDoubleClick={() => {
-                  if (!isEditingLockedV2) {
-                    resetToCentered();
-                  }
-                }}
+                onDoubleClick={() => resetToCentered()}
                 className={`absolute touch-none select-none border shadow-[0_14px_44px_rgba(0,0,0,0.62)] transition-colors ${
-                  isEditingLockedV2
-                    ? 'border-[#FF453A]/80 cursor-not-allowed'
-                    : isPanning
-                      ? 'border-white cursor-grabbing'
-                      : 'border-white/80 hover:border-white/95 cursor-grab'
+                  isPanning
+                    ? 'border-white cursor-grabbing'
+                    : 'border-white/80 hover:border-white/95 cursor-grab'
                 }`}
               >
                 {/* ONLY Ultra-Subtle 5-Row Horizontal Hairlines — Zero Text, Zero Fill */}
@@ -1205,10 +1017,9 @@ export default function CropViewportModal({
                 <button
                   id="crop-reset-btn"
                   type="button"
-                  disabled={isEditingLockedV2}
                   onClick={() => resetToCentered()}
                   title="Đặt lại thu phóng 1.00× và căn giữa khung"
-                  className="h-7 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] disabled:opacity-35 disabled:pointer-events-none border border-white/[0.08] text-[11.5px] font-medium text-white/85 hover:text-white flex items-center gap-1 shrink-0 transition-colors"
+                  className="h-7 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11.5px] font-medium text-white/85 hover:text-white flex items-center gap-1 shrink-0 transition-colors"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Đặt lại</span>
@@ -1217,7 +1028,6 @@ export default function CropViewportModal({
 
               <AppleSlider
                 label="Thu phóng (Zoom)"
-                disabled={isEditingLockedV2}
                 min={MIN_ZOOM}
                 max={MAX_ZOOM}
                 step={0.01}
@@ -1239,7 +1049,6 @@ export default function CropViewportModal({
               {maxPanX > 0 && (
                 <AppleSlider
                   label="Vị trí ngang X"
-                  disabled={isEditingLockedV2}
                   min={0}
                   max={maxPanX}
                   step={1}
@@ -1261,7 +1070,6 @@ export default function CropViewportModal({
               {maxPanY > 0 && (
                 <AppleSlider
                   label="Vị trí dọc Y"
-                  disabled={isEditingLockedV2}
                   min={0}
                   max={maxPanY}
                   step={1}
@@ -1298,7 +1106,6 @@ export default function CropViewportModal({
                     value={activeCrop.x}
                     min={0}
                     max={maxPanX}
-                    disabled={isEditingLockedV2}
                     onChange={(nextX) =>
                       applyCropAndZoom(
                         {
@@ -1315,7 +1122,6 @@ export default function CropViewportModal({
                     value={activeCrop.y}
                     min={0}
                     max={maxPanY}
-                    disabled={isEditingLockedV2}
                     onChange={(nextY) =>
                       applyCropAndZoom(
                         {
@@ -1339,14 +1145,13 @@ export default function CropViewportModal({
                     <button
                       id="crop-wh-red-safety-lock-btn"
                       type="button"
-                      disabled={isEditingLockedV2}
                       onClick={() => setIsWHUnlocked((prev) => !prev)}
                       title={
                         isWHUnlocked
                           ? 'Khóa lại W và H để tránh lệch tỉ lệ ngoài ý muốn'
                           : 'Mở khóa an toàn để nhập tay hoặc chỉnh ±1px cho W và H (tự khóa lại khi đóng)'
                       }
-                      className={`h-6 px-2.5 rounded-full font-semibold text-[11px] flex items-center gap-1 shrink-0 transition-all disabled:opacity-40 disabled:pointer-events-none ${
+                      className={`h-6 px-2.5 rounded-full font-semibold text-[11px] flex items-center gap-1 shrink-0 transition-all ${
                         isWHUnlocked
                           ? 'bg-[#FF453A] hover:bg-[#FF5B52] text-white shadow-apple-sm'
                           : 'bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] border border-[#FF453A]/60'
@@ -1399,96 +1204,6 @@ export default function CropViewportModal({
                 />
                 <span>Viền mảnh xanh lá (20%–40%): Hàng 2/5 · Dải nhạc</span>
               </div>
-            </div>
-
-            {/* PROMINENT RED SAFETY LOCK FOR VIDEO 02 */}
-            <div className="rounded-xl bg-[#FF453A]/[0.08] border border-[#FF453A]/40 p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-semibold text-white">
-                  Khóa an toàn Video 02
-                </span>
-                <button
-                  id="crop-v2-red-safety-lock-btn"
-                  type="button"
-                  onClick={() => {
-                    setIsV2Unlocked((prev) => {
-                      const nextUnlocked = !prev;
-                      if (nextUnlocked) {
-                        setTargetTab('video02');
-                      } else {
-                        setDraftV2Crop(
-                          mirrorCropBetweenSources(
-                            draftV1Crop,
-                            config.video01.sourceWidth,
-                            config.video01.sourceHeight,
-                            config.video02.sourceWidth,
-                            config.video02.sourceHeight
-                          )
-                        );
-                        setDraftV2Zoom(draftV1Zoom);
-                      }
-                      return nextUnlocked;
-                    });
-                  }}
-                  className={`h-7 px-3 rounded-full font-semibold text-[11.5px] flex items-center gap-1.5 transition-all ${
-                    isV2Unlocked
-                      ? 'bg-[#FF453A] hover:bg-[#FF5B52] text-white shadow-apple-sm'
-                      : 'bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] border border-[#FF453A]/60'
-                  }`}
-                >
-                  {isV2Unlocked ? (
-                    <>
-                      <Unlock className="w-3.5 h-3.5" />
-                      <span>Đang mở khóa</span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Đang khóa</span>
-                    </>
-                  )}
-                </button>
-              </div>
-              <p className="text-[11px] text-white/65 leading-relaxed">
-                {isV2Unlocked
-                  ? 'Đang mở khóa để chỉnh riêng Video 02. Sẽ tự động khóa lại khi đóng Cài đặt.'
-                  : 'Mặc định Video 02 tự khớp 100% khung 145:108 & mức thu phóng của Video 01. Bấm nút đỏ nếu cần chỉnh riêng.'}
-              </p>
-
-              {targetTab === 'video02' && (
-                <div
-                  className={`grid grid-cols-2 gap-2 pt-2 border-t border-[#FF453A]/20 ${
-                    !isV2Unlocked ? 'opacity-40 pointer-events-none' : ''
-                  }`}
-                >
-                  <div>
-                    <label className="block text-[11px] text-white/55 mb-1">
-                      Bù lệch ΔX (px)
-                    </label>
-                    <input
-                      type="number"
-                      disabled={!isV2Unlocked}
-                      step={0.5}
-                      value={draftOffX}
-                      onChange={(e) => setDraftOffX(Number(e.target.value))}
-                      className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-white/55 mb-1">
-                      Bù lệch ΔY (px)
-                    </label>
-                    <input
-                      type="number"
-                      disabled={!isV2Unlocked}
-                      step={0.5}
-                      value={draftOffY}
-                      onChange={(e) => setDraftOffY(Number(e.target.value))}
-                      className="w-full h-8 px-2 text-xs font-mono tabular-nums apple-input"
-                    />
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* Aspect Ratio Card */}
@@ -1585,14 +1300,21 @@ export default function CropViewportModal({
                   aspectPreset === 'custom'
                     ? normalizeCustomAspectDimensions(draftCustomW, draftCustomH)
                     : {};
+                const syncedV2Crop = mirrorCropBetweenSources(
+                  draftV1Crop,
+                  config.video01.sourceWidth || 1080,
+                  config.video01.sourceHeight || 1920,
+                  config.video02.sourceWidth || config.video01.sourceWidth || 1080,
+                  config.video02.sourceHeight || config.video01.sourceHeight || 1920
+                );
                 onApply({
                   aspectRatioPreset: aspectPreset,
                   ...customDims,
                   video01Crop: draftV1Crop,
-                  video02Crop: draftV2Crop,
+                  video02Crop: syncedV2Crop,
                   yNormalized: MUSIC_BAR_ROW_TOP_NORM,
-                  video2OffsetX: draftOffX,
-                  video2OffsetY: draftOffY,
+                  video2OffsetX: 0,
+                  video2OffsetY: 0,
                 });
                 onClose();
               }}

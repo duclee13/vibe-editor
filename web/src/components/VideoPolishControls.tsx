@@ -475,10 +475,15 @@ export default function VideoPolishControls({
                 onUpdateConfig((prev) => ({
                   ...prev,
                   blurRampDuration: nextRamp,
+                  video02: {
+                    ...prev.video02,
+                    fadeIn: nextRamp,
+                  },
                   activeBar: {
                     ...prev.activeBar,
                     blurRampDuration: nextRamp,
                     blurTransitionDuration: nextRamp,
+                    fadeInDuration: nextRamp,
                   },
                 }));
               }}
@@ -537,10 +542,15 @@ export default function VideoPolishControls({
                   onUpdateConfig((prev) => ({
                     ...prev,
                     blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
+                    video02: {
+                      ...prev.video02,
+                      fadeIn: DEFAULT_BLUR_RAMP_DURATION,
+                    },
                     activeBar: {
                       ...prev.activeBar,
                       blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
                       blurTransitionDuration: DEFAULT_BLUR_RAMP_DURATION,
+                      fadeInDuration: DEFAULT_BLUR_RAMP_DURATION,
                     },
                     musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
                   }))
