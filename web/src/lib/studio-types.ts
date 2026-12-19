@@ -1,9 +1,38 @@
-import { ProjectConfig } from '../../../shared/schema';
+import { MediaTrackKind, ProjectConfig } from '../../../shared/schema';
 
 export type StudioMainTab = 'workspace' | 'settings';
 export type LeftPanelTab = 'media' | 'lyrics' | 'effects';
 export type MobileActivePane = 'timeline' | 'left' | 'inspector';
 export type CropWorkspaceTarget = 'video01' | 'video02' | 'strip';
+
+export type UnifiedClipKind = 'lyric' | MediaTrackKind;
+
+export interface UnifiedClipRef {
+  kind: UnifiedClipKind;
+  id: string;
+}
+
+export function toSelectionKey(kind: UnifiedClipKind, id: string): string {
+  return `${kind}:${id}`;
+}
+
+export function parseSelectionKey(key: string): UnifiedClipRef | null {
+  const colonIdx = key.indexOf(':');
+  if (colonIdx <= 0) return null;
+  const kind = key.slice(0, colonIdx);
+  const id = key.slice(colonIdx + 1);
+  if (!id) return null;
+  if (
+    kind === 'lyric' ||
+    kind === 'header' ||
+    kind === 'video02' ||
+    kind === 'video01' ||
+    kind === 'bgm'
+  ) {
+    return { kind, id };
+  }
+  return null;
+}
 
 export type SelectedTimelineItem =
   | { kind: 'lyric'; segmentId: string }

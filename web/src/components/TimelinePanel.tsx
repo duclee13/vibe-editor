@@ -45,11 +45,12 @@ import {
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
 import {
+  UnifiedGroupMoveItem,
   collectTimelineSnapTargets,
   getMediaClipSameTrackBounds,
   hasLaneCollision,
   insertEmptyLyricLaneAbove,
-  moveMediaTrackClip,
+  moveUnifiedClipGroup,
   sanitizeAllLyricLaneCollisions,
   snapIntervalEdges,
   snapSingleTimestamp,
@@ -57,7 +58,13 @@ import {
   trimMediaTrackClipLeft,
   trimMediaTrackClipRight,
 } from '../../../shared/timeline-utils';
-import { SelectedTimelineItem, TrackVisibilityState } from '@/lib/studio-types';
+import {
+  SelectedTimelineItem,
+  TrackVisibilityState,
+  UnifiedClipKind,
+  parseSelectionKey,
+  toSelectionKey,
+} from '@/lib/studio-types';
 import { formatTimecode } from '@/lib/audio-utils';
 import AppleSlider from './ui/AppleSlider';
 
@@ -90,17 +97,25 @@ interface TimelinePanelProps {
   waveformPeaks: number[];
   selectedItem: SelectedTimelineItem;
   selectedSegmentIds: string[];
+  selectedClipKeys: string[];
   selectedLayerIndex: number | null;
   spawnOrigins: SpawnAnimationOrigin[];
   onClearSpawnOrigins: () => void;
   onSelectItem: (item: SelectedTimelineItem) => void;
+  onToggleSelectClip: (
+    kind: UnifiedClipKind,
+    id: string,
+    multi: boolean,
+    options?: { deferMobileSwitch?: boolean }
+  ) => void;
   onToggleSelectSegment: (
     segmentId: string,
     multi: boolean,
     options?: { deferMobileSwitch?: boolean }
   ) => void;
+  onSelectTrack?: (track: MediaTrackKind, multi?: boolean) => void;
   onRevealTextInspector?: () => void;
-  onSelectLayer: (laneIndex: number) => void;
+  onSelectLayer: (laneIndex: number, multi?: boolean) => void;
   onClearSelection: () => void;
   onDeleteSelected: () => void;
   onReorderLayer: (fromLane: number, toLane: number) => void;
@@ -118,21 +133,16 @@ interface TimelinePanelProps {
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
 }
 
-interface BatchItemOrigin {
-  id: string;
-  origStart: number;
-  origEnd: number;
-  origLane: number;
-}
-
 type ArmedClipKind =
   | {
-      kind: 'lyric-batch-move';
+      kind: 'unified-group-move';
+      primaryKind: UnifiedClipKind;
       primaryId: string;
       primaryStart: number;
       primaryEnd: number;
-      primaryLane: number;
-      items: BatchItemOrigin[];
+      primaryLane?: number;
+      hasMedia: boolean;
+      items: UnifiedGroupMoveItem[];
     }
   | {
       kind: 'lyric-start' | 'lyric-end';
@@ -141,13 +151,6 @@ type ArmedClipKind =
       origEnd: number;
       origLane: number;
       currentLane: number;
-    }
-  | {
-      kind: 'media-move';
-      track: MediaTrackKind;
-      clipId: string;
-      origStart: number;
-      origEnd: number;
     }
   | {
       kind: 'media-start' | 'media-end';
@@ -193,11 +196,14 @@ export default function TimelinePanel({
   waveformPeaks,
   selectedItem,
   selectedSegmentIds,
+  selectedClipKeys,
   selectedLayerIndex,
   spawnOrigins,
   onClearSpawnOrigins,
   onSelectItem,
+  onToggleSelectClip,
   onToggleSelectSegment,
+  onSelectTrack,
   onRevealTextInspector,
   onSelectLayer,
   onClearSelection,
@@ -224,8 +230,7 @@ export default function TimelinePanel({
 
   const [playheadScrub, setPlayheadScrub] = useState<PlayheadScrubState | null>(null);
   const [activeClipDrag, setActiveClipDrag] = useState<ActiveClipDrag | null>(null);
-  const [holdingSegmentIds, setHoldingSegmentIds] = useState<Set<string>>(new Set());
-  const [holdingMediaClipKey, setHoldingMediaClipKey] = useState<string | null>(null);
+  const [holdingClipKeys, setHoldingClipKeys] = useState<Set<string>>(new Set());
   const [holdingLayerIndex, setHoldingLayerIndex] = useState<number | null>(null);
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [isResizingHeight, setIsResizingHeight] = useState(false);
@@ -262,7 +267,7 @@ export default function TimelinePanel({
     downY: number;
     latestX: number;
     latestY: number;
-    narrowToSegmentIdOnQuickClick?: string;
+    narrowToClipOnQuickClick?: { kind: UnifiedClipKind; id: string };
   } | null>(null);
 
   const layerHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -270,6 +275,7 @@ export default function TimelinePanel({
     laneIdx: number;
     downX: number;
     downY: number;
+    multi: boolean;
   } | null>(null);
 
   const occupiedHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -288,6 +294,7 @@ export default function TimelinePanel({
   const pinchRef = useRef<{ initialDist: number; initialPxPerSec: number } | null>(null);
 
   const selectedSet = useMemo(() => new Set(selectedSegmentIds), [selectedSegmentIds]);
+  const selectedKeySet = useMemo(() => new Set(selectedClipKeys), [selectedClipKeys]);
   const timelineLimit = useMemo(() => computeTimelineLimit(config), [config]);
   const lastObjectEnd = useMemo(() => getLongestTimelineObjectEnd(config), [config]);
 
@@ -399,8 +406,7 @@ export default function TimelinePanel({
       holdTimerRef.current = null;
     }
     pendingHoldRef.current = null;
-    setHoldingSegmentIds(new Set());
-    setHoldingMediaClipKey(null);
+    setHoldingClipKeys(new Set());
   }, []);
 
   const clearPendingLayerHold = useCallback(() => {
@@ -412,55 +418,121 @@ export default function TimelinePanel({
     setHoldingLayerIndex(null);
   }, []);
 
-  const buildLyricBatchTarget = useCallback(
-    (clickedSeg: LyricSegment, activeIds: string[]): ArmedClipKind => {
-      const idSet = new Set(activeIds.includes(clickedSeg.id) ? activeIds : [clickedSeg.id]);
-      const items: BatchItemOrigin[] = config.lyrics
-        .filter((s) => idSet.has(s.id))
-        .map((s) => ({
-          id: s.id,
-          origStart: s.startTime,
-          origEnd: s.endTime,
-          origLane: s.laneIndex ?? 0,
-        }));
+  const buildUnifiedGroupTarget = useCallback(
+    (
+      primaryKind: UnifiedClipKind,
+      primaryId: string,
+      primaryStart: number,
+      primaryEnd: number,
+      activeKeys: string[],
+      primaryLane?: number
+    ): ArmedClipKind => {
+      const primaryKey = toSelectionKey(primaryKind, primaryId);
+      const keySet = new Set(activeKeys.includes(primaryKey) ? activeKeys : [primaryKey]);
+      const lyricById = new Map(config.lyrics.map((s) => [s.id, s]));
+      const mediaMaps: Record<MediaTrackKind, Map<string, TimelineMediaClip>> = {
+        header: new Map(getResolvedHeaderClips(config).map((c) => [c.id, c])),
+        video02: new Map(getResolvedVideo02Clips(config).map((c) => [c.id, c])),
+        video01: new Map(getResolvedVideo01Clips(config).map((c) => [c.id, c])),
+        bgm: new Map(getResolvedBgmClips(config).map((c) => [c.id, c])),
+      };
+
+      const items: UnifiedGroupMoveItem[] = [];
+      let hasMedia = false;
+
+      for (const key of Array.from(keySet)) {
+        const parsed = parseSelectionKey(key);
+        if (!parsed) continue;
+        if (parsed.kind === 'lyric') {
+          const seg = lyricById.get(parsed.id);
+          if (!seg) continue;
+          items.push({
+            kind: 'lyric',
+            id: seg.id,
+            origStart: seg.startTime,
+            origEnd: seg.endTime,
+            origLane: seg.laneIndex ?? 0,
+          });
+        } else {
+          const clip = mediaMaps[parsed.kind].get(parsed.id);
+          if (!clip) continue;
+          hasMedia = true;
+          items.push({
+            kind: parsed.kind,
+            id: clip.id,
+            origStart: clip.timelineStart,
+            origEnd: clip.timelineEnd,
+          });
+        }
+      }
+
+      if (items.length === 0) {
+        hasMedia = primaryKind !== 'lyric';
+        items.push({
+          kind: primaryKind,
+          id: primaryId,
+          origStart: primaryStart,
+          origEnd: primaryEnd,
+          ...(primaryKind === 'lyric' ? { origLane: primaryLane ?? 0 } : {}),
+        });
+      }
 
       return {
-        kind: 'lyric-batch-move',
-        primaryId: clickedSeg.id,
-        primaryStart: clickedSeg.startTime,
-        primaryEnd: clickedSeg.endTime,
-        primaryLane: clickedSeg.laneIndex ?? 0,
+        kind: 'unified-group-move',
+        primaryKind,
+        primaryId,
+        primaryStart,
+        primaryEnd,
+        primaryLane,
+        hasMedia,
         items,
       };
     },
-    [config.lyrics]
+    [config]
   );
 
-  // 0.2s press-and-hold protection for clip body move (instant right-click free drag)
-  const handleLyricClipPointerDown = useCallback(
-    (e: React.PointerEvent, seg: LyricSegment) => {
+  const armUnifiedClipPointerDown = useCallback(
+    (
+      e: React.PointerEvent,
+      kind: UnifiedClipKind,
+      id: string,
+      origStart: number,
+      origEnd: number,
+      origLane?: number
+    ) => {
       e.stopPropagation();
       clearPendingHold();
       clearOccupiedHover();
 
       const isMultiMod = e.ctrlKey || e.metaKey;
+      const clipKey = toSelectionKey(kind, id);
 
+      // Ctrl/Cmd + Left Click toggles ANY clip across ANY track/layer into unified multi-selection
       if (e.button === 0 && isMultiMod) {
-        onToggleSelectSegment(seg.id, true, { deferMobileSwitch: true });
+        onToggleSelectClip(kind, id, true, { deferMobileSwitch: true });
         return;
       }
 
-      const alreadyInMulti = selectedSet.has(seg.id) && selectedSegmentIds.length > 1;
-      const effectiveIds = alreadyInMulti ? selectedSegmentIds : [seg.id];
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) e.preventDefault();
+
+      const alreadyInMulti = selectedKeySet.has(clipKey) && selectedClipKeys.length > 1;
+      const effectiveKeys = alreadyInMulti ? selectedClipKeys : [clipKey];
 
       if (!alreadyInMulti) {
-        onToggleSelectSegment(seg.id, false, { deferMobileSwitch: true });
+        onToggleSelectClip(kind, id, false, { deferMobileSwitch: true });
       }
 
-      const target = buildLyricBatchTarget(seg, effectiveIds);
+      const target = buildUnifiedGroupTarget(
+        kind,
+        id,
+        origStart,
+        origEnd,
+        effectiveKeys,
+        origLane
+      );
 
       if (e.button === 2) {
-        e.preventDefault();
         setActiveClipDrag({
           target,
           armedClientX: e.clientX,
@@ -472,22 +544,20 @@ export default function TimelinePanel({
         return;
       }
 
-      if (e.button !== 0) return;
-
-      setHoldingSegmentIds(new Set(effectiveIds));
+      setHoldingClipKeys(new Set(effectiveKeys));
       pendingHoldRef.current = {
         target,
         downX: e.clientX,
         downY: e.clientY,
         latestX: e.clientX,
         latestY: e.clientY,
-        narrowToSegmentIdOnQuickClick: alreadyInMulti ? seg.id : undefined,
+        narrowToClipOnQuickClick: alreadyInMulti ? { kind, id } : undefined,
       };
 
       holdTimerRef.current = setTimeout(() => {
         const pending = pendingHoldRef.current;
         if (!pending) return;
-        setHoldingSegmentIds(new Set());
+        setHoldingClipKeys(new Set());
         setActiveClipDrag({
           target: pending.target,
           armedClientX: pending.latestX,
@@ -501,77 +571,36 @@ export default function TimelinePanel({
       }, HOLD_ARM_MS);
     },
     [
-      buildLyricBatchTarget,
+      buildUnifiedGroupTarget,
       clearOccupiedHover,
       clearPendingHold,
-      onToggleSelectSegment,
-      selectedSegmentIds,
-      selectedSet,
+      onToggleSelectClip,
+      selectedClipKeys,
+      selectedKeySet,
     ]
+  );
+
+  // 0.2s press-and-hold protection for clip body move (instant right-click free drag)
+  const handleLyricClipPointerDown = useCallback(
+    (e: React.PointerEvent, seg: LyricSegment) => {
+      armUnifiedClipPointerDown(
+        e,
+        'lyric',
+        seg.id,
+        seg.startTime,
+        seg.endTime,
+        seg.laneIndex ?? 0
+      );
+    },
+    [armUnifiedClipPointerDown]
   );
 
   // 0.2s press-and-hold protection (or instant right-click drag) for BGM, Video 01, Video 02, and Header clips
   const handleMediaClipPointerDown = useCallback(
     (e: React.PointerEvent, track: MediaTrackKind, clip: TimelineMediaClip) => {
-      e.stopPropagation();
-      clearPendingHold();
-      clearOccupiedHover();
-
-      if (e.button !== 0 && e.button !== 2) return;
-      if (e.button === 2) e.preventDefault();
-
-      onSelectItem({ kind: track, clipId: clip.id });
-
-      const target: ArmedClipKind = {
-        kind: 'media-move',
-        track,
-        clipId: clip.id,
-        origStart: clip.timelineStart,
-        origEnd: clip.timelineEnd,
-      };
-
-      if (e.button === 2) {
-        setActiveClipDrag({
-          target,
-          armedClientX: e.clientX,
-          armedClientY: e.clientY,
-          rightClickFree: true,
-          deltaSec: 0,
-          deltaLane: 0,
-          previewStart: clip.timelineStart,
-          previewEnd: clip.timelineEnd,
-        });
-        return;
-      }
-
-      setHoldingMediaClipKey(`${track}:${clip.id}`);
-      pendingHoldRef.current = {
-        target,
-        downX: e.clientX,
-        downY: e.clientY,
-        latestX: e.clientX,
-        latestY: e.clientY,
-      };
-
-      holdTimerRef.current = setTimeout(() => {
-        const pending = pendingHoldRef.current;
-        if (!pending) return;
-        setHoldingMediaClipKey(null);
-        setActiveClipDrag({
-          target: pending.target,
-          armedClientX: pending.latestX,
-          armedClientY: pending.latestY,
-          rightClickFree: false,
-          deltaSec: 0,
-          deltaLane: 0,
-          previewStart: clip.timelineStart,
-          previewEnd: clip.timelineEnd,
-        });
-        pendingHoldRef.current = null;
-        holdTimerRef.current = null;
-      }, HOLD_ARM_MS);
+      armUnifiedClipPointerDown(e, track, clip.id, clip.timelineStart, clip.timelineEnd);
     },
-    [clearOccupiedHover, clearPendingHold, onSelectItem]
+    [armUnifiedClipPointerDown]
   );
 
   // Instant 0ms response for left & right trim/resize handles across ALL 5 track types!
@@ -618,11 +647,13 @@ export default function TimelinePanel({
 
       if (e.button !== 0) return;
 
+      const isMulti = e.ctrlKey || e.metaKey;
       setHoldingLayerIndex(laneIdx);
       pendingLayerHoldRef.current = {
         laneIdx,
         downX: e.clientX,
         downY: e.clientY,
+        multi: isMulti,
       };
 
       layerHoldTimerRef.current = setTimeout(() => {
@@ -665,11 +696,12 @@ export default function TimelinePanel({
     const onPreUp = () => {
       const pending = pendingHoldRef.current;
       if (pending) {
-        const narrowId = pending.narrowToSegmentIdOnQuickClick;
+        const narrowClip = pending.narrowToClipOnQuickClick;
+        const wasLyric = pending.target.kind === 'unified-group-move' && pending.target.primaryKind === 'lyric';
         clearPendingHold();
-        if (narrowId) {
-          onToggleSelectSegment(narrowId, false);
-        } else {
+        if (narrowClip) {
+          onToggleSelectClip(narrowClip.kind, narrowClip.id, false);
+        } else if (wasLyric) {
           onRevealTextInspector?.();
         }
       }
@@ -677,8 +709,9 @@ export default function TimelinePanel({
       const pendingLayer = pendingLayerHoldRef.current;
       if (pendingLayer) {
         const clickedLane = pendingLayer.laneIdx;
+        const isMulti = pendingLayer.multi;
         clearPendingLayerHold();
-        onSelectLayer(clickedLane);
+        onSelectLayer(clickedLane, isMulti);
       }
     };
 
@@ -695,7 +728,7 @@ export default function TimelinePanel({
     clearPendingLayerHold,
     onRevealTextInspector,
     onSelectLayer,
-    onToggleSelectSegment,
+    onToggleSelectClip,
   ]);
 
   // Playhead Magnetic Scrubbing + Right-Click Free Override
@@ -775,10 +808,14 @@ export default function TimelinePanel({
 
         const hoveredLane = collision.laneIndex;
 
-        if (liveDrag.target.kind === 'lyric-batch-move') {
-          const draggedIds = new Set(liveDrag.target.items.map((it) => it.id));
-          const stillColliding = liveDrag.target.items.some((it) => {
-            const itemLane = Math.max(0, it.origLane + liveDrag.deltaLane);
+        if (
+          liveDrag.target.kind === 'unified-group-move' &&
+          !liveDrag.target.hasMedia
+        ) {
+          const lyricItems = liveDrag.target.items.filter((it) => it.kind === 'lyric');
+          const draggedIds = new Set(lyricItems.map((it) => it.id));
+          const stillColliding = lyricItems.some((it) => {
+            const itemLane = Math.max(0, (it.origLane ?? 0) + liveDrag.deltaLane);
             const itemStart = Math.max(0, it.origStart + liveDrag.deltaSec);
             const itemEnd = itemStart + Math.max(0.25, it.origEnd - it.origStart);
             return (
@@ -853,7 +890,7 @@ export default function TimelinePanel({
     [clearOccupiedHover]
   );
 
-  // Active Single / Batch Clip Drag Move, Non-Overlapping Resize & Drop
+  // Active Single / Cross-Track Unified Group Drag Move, Non-Overlapping Resize & Atomic Drop
   useEffect(() => {
     if (!activeClipDrag) return;
 
@@ -862,19 +899,29 @@ export default function TimelinePanel({
       const rightFree = activeClipDrag.rightClickFree || (e.buttons & 2) !== 0;
       const t = activeClipDrag.target;
 
-      if (t.kind === 'lyric-batch-move') {
-        const draggedIds = new Set(t.items.map((it) => it.id));
+      if (t.kind === 'unified-group-move') {
+        const draggedLyricIds = new Set(
+          t.items.filter((it) => it.kind === 'lyric').map((it) => it.id)
+        );
+        const draggedMediaKeys = new Set(
+          t.items
+            .filter((it) => it.kind !== 'lyric')
+            .map((it) => `${it.kind}:${it.id}`)
+        );
+
         const snapTargets = collectTimelineSnapTargets(config, {
-          excludeSegmentIds: draggedIds,
+          excludeSegmentIds: draggedLyricIds,
+          excludeMediaClipKeys: draggedMediaKeys,
           includePlayheadTime: currentTime,
         });
 
+        // Clamp horizontal delta across the ENTIRE selected group so NO clip goes < 0 or > timelineLimit
         const minOrigStart = Math.min(...t.items.map((it) => it.origStart));
         const maxOrigEnd = Math.max(...t.items.map((it) => it.origEnd));
         const minDelta = -minOrigStart;
         const maxDelta = Math.max(minDelta, timelineLimit - maxOrigEnd);
 
-        const primaryDur = Math.max(0.25, t.primaryEnd - t.primaryStart);
+        const primaryDur = Math.max(0.2, t.primaryEnd - t.primaryStart);
         const clampedPrimaryStart = clamp(
           t.primaryStart + clamp(rawDeltaSec, minDelta, maxDelta),
           0,
@@ -898,35 +945,41 @@ export default function TimelinePanel({
         );
         setSnapGuideTime(snapped.snapGuideTime);
 
-        const minOrigLane = Math.min(...t.items.map((it) => it.origLane));
-        const maxOrigLane = Math.max(...t.items.map((it) => it.origLane));
-        const rawDeltaLane = Math.round(
-          (e.clientY - activeClipDrag.armedClientY) / LANE_ROW_HEIGHT
-        );
-        const finalDeltaLane = clamp(
-          rawDeltaLane,
-          -minOrigLane,
-          Math.max(-minOrigLane, laneCount - maxOrigLane)
-        );
+        // Vertical lane drag applies ONLY when every selected clip is a lyric segment
+        let finalDeltaLane = 0;
+        if (!t.hasMedia && t.items.length > 0) {
+          const minOrigLane = Math.min(...t.items.map((it) => it.origLane ?? 0));
+          const maxOrigLane = Math.max(...t.items.map((it) => it.origLane ?? 0));
+          const rawDeltaLane = Math.round(
+            (e.clientY - activeClipDrag.armedClientY) / LANE_ROW_HEIGHT
+          );
+          finalDeltaLane = clamp(
+            rawDeltaLane,
+            -minOrigLane,
+            Math.max(-minOrigLane, laneCount - maxOrigLane)
+          );
 
-        let foundCollision: OccupiedHoverIndicator | null = null;
-        for (const it of t.items) {
-          const candLane = Math.max(0, it.origLane + finalDeltaLane);
-          const candStart = Math.max(0, it.origStart + finalDeltaSec);
-          const candEnd = candStart + Math.max(0.25, it.origEnd - it.origStart);
-          if (
-            candLane < laneCount &&
-            hasLaneCollision(config.lyrics, candLane, candStart, candEnd, draggedIds)
-          ) {
-            foundCollision = {
-              laneIndex: candLane,
-              startTime: candStart,
-              endTime: candEnd,
-            };
-            break;
+          let foundCollision: OccupiedHoverIndicator | null = null;
+          for (const it of t.items) {
+            const candLane = Math.max(0, (it.origLane ?? 0) + finalDeltaLane);
+            const candStart = Math.max(0, it.origStart + finalDeltaSec);
+            const candEnd = candStart + Math.max(0.25, it.origEnd - it.origStart);
+            if (
+              candLane < laneCount &&
+              hasLaneCollision(config.lyrics, candLane, candStart, candEnd, draggedLyricIds)
+            ) {
+              foundCollision = {
+                laneIndex: candLane,
+                startTime: candStart,
+                endTime: candEnd,
+              };
+              break;
+            }
           }
+          updateOccupiedSlotHover(foundCollision, e.clientX);
+        } else {
+          updateOccupiedSlotHover(null, e.clientX);
         }
-        updateOccupiedSlotHover(foundCollision, e.clientX);
 
         setActiveClipDrag((prev) =>
           prev
@@ -1029,35 +1082,6 @@ export default function TimelinePanel({
         return;
       }
 
-      if (t.kind === 'media-move') {
-        const snapTargets = collectTimelineSnapTargets(config, {
-          excludeMediaClip: { track: t.track, clipId: t.clipId },
-          includePlayheadTime: currentTime,
-        });
-        const clipDur = Math.max(0.2, t.origEnd - t.origStart);
-        const snapped = snapIntervalEdges({
-          rawStart: t.origStart + rawDeltaSec,
-          duration: clipDur,
-          targets: snapTargets,
-          pxPerSec,
-          thresholdPx: 10,
-          disableSnap: rightFree,
-          maxLimit: timelineLimit,
-        });
-        setSnapGuideTime(snapped.snapGuideTime);
-        setActiveClipDrag((prev) =>
-          prev
-            ? {
-                ...prev,
-                deltaSec: snapped.startTime - t.origStart,
-                previewStart: snapped.startTime,
-                previewEnd: snapped.endTime,
-              }
-            : null
-        );
-        return;
-      }
-
       if (t.kind === 'media-start' || t.kind === 'media-end') {
         const snapTargets = collectTimelineSnapTargets(config, {
           excludeMediaClip: { track: t.track, clipId: t.clipId },
@@ -1117,56 +1141,15 @@ export default function TimelinePanel({
       setSnapGuideTime(null);
       clearOccupiedHover();
 
-      if (snap && snap.target.kind === 'lyric-batch-move') {
-        const movedIds = new Set(snap.target.items.map((i) => i.id));
-        const originById = new Map(snap.target.items.map((i) => [i.id, i]));
+      if (snap && snap.target.kind === 'unified-group-move') {
+        const groupItems = snap.target.items;
         const dSec = snap.deltaSec;
-        const dLane = snap.deltaLane;
-
-        onUpdateConfig((prev) => {
-          const updated = prev.lyrics.map((seg) => {
-            if (!movedIds.has(seg.id)) return seg;
-            const orig = originById.get(seg.id);
-            const nextStart = Number(
-              Math.max(0, (orig?.origStart ?? seg.startTime) + dSec).toFixed(3)
-            );
-            const dur = Math.max(
-              0.25,
-              orig ? orig.origEnd - orig.origStart : seg.endTime - seg.startTime
-            );
-            const nextEnd = Number((nextStart + dur).toFixed(3));
-            const prefLane = Math.max(0, (orig?.origLane ?? seg.laneIndex ?? 0) + dLane);
-            const shift = nextStart - seg.startTime;
-
-            return {
-              ...seg,
-              startTime: nextStart,
-              endTime: nextEnd,
-              laneIndex: prefLane,
-              lines: seg.lines.map((ln) => ({
-                ...ln,
-                manualStartTime: Number(Math.max(0, ln.manualStartTime + shift).toFixed(3)),
-                words: ln.words.map((w) => ({
-                  ...w,
-                  startTime:
-                    w.startTime !== null
-                      ? Number(Math.max(0, w.startTime + shift).toFixed(3))
-                      : null,
-                })),
-              })),
-            };
-          });
-
-          const sanitized = sanitizeAllLyricLaneCollisions(updated, {
-            priorityIds: movedIds,
-            compactEmptyLanes: true,
-          });
-          return {
-            ...prev,
-            lyricLaneCount: sanitized.laneCount,
-            lyrics: sanitized.lyrics,
-          };
-        });
+        const dLane = snap.target.hasMedia ? 0 : snap.deltaLane;
+        if (Math.abs(dSec) > 1e-4 || dLane !== 0) {
+          onUpdateConfig((prev) =>
+            moveUnifiedClipGroup(prev, groupItems, dSec, dLane, timelineLimit)
+          );
+        }
       } else if (
         snap &&
         (snap.target.kind === 'lyric-start' || snap.target.kind === 'lyric-end')
@@ -1212,14 +1195,6 @@ export default function TimelinePanel({
             lyrics: sanitized.lyrics,
           };
         });
-      } else if (snap && snap.target.kind === 'media-move') {
-        const { track, clipId, origStart } = snap.target;
-        const nextStart = snap.previewStart ?? Math.max(0, origStart + snap.deltaSec);
-        if (Math.abs(nextStart - origStart) > 1e-4) {
-          onUpdateConfig((prev) =>
-            moveMediaTrackClip(prev, track, clipId, nextStart, timelineLimit)
-          );
-        }
       } else if (snap && snap.target.kind === 'media-start') {
         const { track, clipId, origStart } = snap.target;
         const nextStart = snap.previewStart ?? origStart;
@@ -1356,33 +1331,65 @@ export default function TimelinePanel({
     clip: TimelineMediaClip,
     idx: number
   ): boolean => {
+    if (selectedClipKeys.length > 0) {
+      return selectedKeySet.has(toSelectionKey(track, clip.id));
+    }
     if (selectedItem.kind !== track) return false;
     if (selectedItem.clipId) return selectedItem.clipId === clip.id;
     return idx === 0;
   };
 
+  const isTrackAnySelected = (track: MediaTrackKind, clips: TimelineMediaClip[]): boolean => {
+    if (selectedClipKeys.length > 0) {
+      return clips.some((c) => selectedKeySet.has(toSelectionKey(track, c.id)));
+    }
+    return selectedItem.kind === track;
+  };
+
   const getMediaClipDisplayState = (track: MediaTrackKind, clip: TimelineMediaClip) => {
-    const isDragging =
+    const key = toSelectionKey(track, clip.id);
+    const isHolding = holdingClipKeys.has(key);
+
+    if (activeClipDrag?.target.kind === 'unified-group-move') {
+      const groupItem = activeClipDrag.target.items.find(
+        (it) => it.kind === track && it.id === clip.id
+      );
+      if (groupItem) {
+        const dur = Math.max(0.2, groupItem.origEnd - groupItem.origStart);
+        const effStart = Math.max(0, groupItem.origStart + activeClipDrag.deltaSec);
+        return {
+          isDragging: true,
+          isHolding,
+          effStart,
+          effEnd: effStart + dur,
+        };
+      }
+    }
+
+    const isEdgeDragging =
       activeClipDrag !== null &&
-      (activeClipDrag.target.kind === 'media-move' ||
-        activeClipDrag.target.kind === 'media-start' ||
+      (activeClipDrag.target.kind === 'media-start' ||
         activeClipDrag.target.kind === 'media-end') &&
       activeClipDrag.target.track === track &&
       activeClipDrag.target.clipId === clip.id;
-    const isHolding = holdingMediaClipKey === `${track}:${clip.id}`;
-    const effStart = isDragging
+
+    const effStart = isEdgeDragging
       ? (activeClipDrag.previewStart ?? clip.timelineStart)
       : clip.timelineStart;
-    const effEnd = isDragging
+    const effEnd = isEdgeDragging
       ? (activeClipDrag.previewEnd ?? clip.timelineEnd)
       : clip.timelineEnd;
-    return { isDragging, isHolding, effStart, effEnd };
+    return { isDragging: isEdgeDragging, isHolding, effStart, effEnd };
   };
 
   const hasDeletableSelection =
-    selectedSegmentIds.length > 0 || selectedItem.kind !== 'none';
+    selectedClipKeys.length > 0 || selectedItem.kind !== 'none';
   const deletableSelectionCount =
-    selectedSegmentIds.length > 0 ? selectedSegmentIds.length : selectedItem.kind !== 'none' ? 1 : 0;
+    selectedClipKeys.length > 0
+      ? selectedClipKeys.length
+      : selectedItem.kind !== 'none'
+        ? 1
+        : 0;
 
   const playheadLeft = currentTime * pxPerSec;
   const t0Left = config.activeBar.activateAt * pxPerSec;
@@ -1929,9 +1936,14 @@ export default function TimelinePanel({
             {/* Track 1: Tiêu đề & Ngôi sao (Header) */}
             {headerTrackVisible && (
               <div
-                onClick={() => onSelectItem({ kind: 'header' })}
+                onClick={(e) =>
+                  onSelectTrack
+                    ? onSelectTrack('header', e.ctrlKey || e.metaKey)
+                    : onSelectItem({ kind: 'header' })
+                }
+                title="Nhấn để chọn rãnh Tiêu đề · Ctrl/Cmd+Click để chọn kết hợp nhiều rãnh"
                 className={`h-9 border-b border-white/[0.07] px-2.5 flex items-center gap-2 text-white/85 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
-                  selectedItem.kind === 'header'
+                  isTrackAnySelected('header', headerClips)
                     ? 'bg-[#FFD60A]/14 border-l-2 border-l-[#FFD60A] text-white'
                     : ''
                 }`}
@@ -1944,10 +1956,15 @@ export default function TimelinePanel({
             {/* Track 2: Video 02 (Hàng 2/5) */}
             {trackVisibility.video02 && (
               <div
-                onClick={() => onSelectItem({ kind: 'video02' })}
+                onClick={(e) =>
+                  onSelectTrack
+                    ? onSelectTrack('video02', e.ctrlKey || e.metaKey)
+                    : onSelectItem({ kind: 'video02' })
+                }
+                title="Nhấn để chọn rãnh Video 02 · Ctrl/Cmd+Click để chọn kết hợp nhiều rãnh"
                 className={`h-9 border-b border-white/[0.07] px-2.5 flex items-center gap-2 text-white/80 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
-                  selectedItem.kind === 'video02'
-                    ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
+                  isTrackAnySelected('video02', v2Clips)
+                    ? 'bg-[#30D158]/14 border-l-2 border-l-[#30D158] text-white'
                     : ''
                 }`}
               >
@@ -1959,9 +1976,14 @@ export default function TimelinePanel({
             {/* Track 3: Video 01 (145:108) */}
             {trackVisibility.video01 && (
               <div
-                onClick={() => onSelectItem({ kind: 'video01' })}
+                onClick={(e) =>
+                  onSelectTrack
+                    ? onSelectTrack('video01', e.ctrlKey || e.metaKey)
+                    : onSelectItem({ kind: 'video01' })
+                }
+                title="Nhấn để chọn rãnh Video 01 · Ctrl/Cmd+Click để chọn kết hợp nhiều rãnh"
                 className={`h-9 border-b border-white/[0.07] px-2.5 flex items-center gap-2 text-white/80 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
-                  selectedItem.kind === 'video01'
+                  isTrackAnySelected('video01', v1Clips)
                     ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
                     : ''
                 }`}
@@ -1974,11 +1996,16 @@ export default function TimelinePanel({
             {/* Track 4: Nhạc nền BGM */}
             {trackVisibility.bgm && (
               <div
-                onClick={() => onSelectItem({ kind: 'bgm' })}
+                onClick={(e) =>
+                  onSelectTrack
+                    ? onSelectTrack('bgm', e.ctrlKey || e.metaKey)
+                    : onSelectItem({ kind: 'bgm' })
+                }
+                title="Nhấn để chọn rãnh BGM · Ctrl/Cmd+Click để chọn kết hợp nhiều rãnh"
                 className={`${
                   hasLyricsWorkspace ? 'h-12' : 'h-14'
                 } px-2.5 flex items-center gap-2 text-white/80 cursor-pointer hover:bg-white/[0.04] shrink-0 transition-colors ${
-                  selectedItem.kind === 'bgm'
+                  isTrackAnySelected('bgm', bgmClips)
                     ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
                     : ''
                 }`}
@@ -2056,9 +2083,14 @@ export default function TimelinePanel({
 
                 {/* Lyric Clip Capsules */}
                 {config.lyrics.map((seg) => {
-                  const isBatchDraggingThis =
-                    activeClipDrag?.target.kind === 'lyric-batch-move' &&
-                    activeClipDrag.target.items.some((it) => it.id === seg.id);
+                  const lyricKey = toSelectionKey('lyric', seg.id);
+                  const groupItem =
+                    activeClipDrag?.target.kind === 'unified-group-move'
+                      ? activeClipDrag.target.items.find(
+                          (it) => it.kind === 'lyric' && it.id === seg.id
+                        )
+                      : undefined;
+                  const isBatchDraggingThis = Boolean(groupItem);
 
                   const isEdgeDraggingThis =
                     activeClipDrag !== null &&
@@ -2070,20 +2102,19 @@ export default function TimelinePanel({
                     layerDrag !== null && (seg.laneIndex ?? 0) === layerDrag.fromLane;
 
                   const isDraggingThis = isBatchDraggingThis || isEdgeDraggingThis;
-                  const isHoldingThis = holdingSegmentIds.has(seg.id);
+                  const isHoldingThis = holdingClipKeys.has(lyricKey);
                   const stagedOrigin = stagedSpawnMap.get(seg.id);
 
                   let effStart = seg.startTime;
                   let effEnd = seg.endTime;
                   let effLane = seg.laneIndex ?? 0;
 
-                  if (isBatchDraggingThis && activeClipDrag?.target.kind === 'lyric-batch-move') {
-                    const orig = activeClipDrag.target.items.find((it) => it.id === seg.id);
-                    if (orig) {
-                      effStart = Math.max(0, orig.origStart + activeClipDrag.deltaSec);
-                      effEnd = effStart + Math.max(0.25, orig.origEnd - orig.origStart);
-                      effLane = Math.max(0, orig.origLane + activeClipDrag.deltaLane);
-                    }
+                  if (groupItem && activeClipDrag?.target.kind === 'unified-group-move') {
+                    effStart = Math.max(0, groupItem.origStart + activeClipDrag.deltaSec);
+                    effEnd = effStart + Math.max(0.25, groupItem.origEnd - groupItem.origStart);
+                    effLane = activeClipDrag.target.hasMedia
+                      ? (groupItem.origLane ?? seg.laneIndex ?? 0)
+                      : Math.max(0, (groupItem.origLane ?? 0) + activeClipDrag.deltaLane);
                   } else if (
                     isEdgeDraggingThis &&
                     activeClipDrag &&
@@ -2104,7 +2135,7 @@ export default function TimelinePanel({
                   const top = effLane * LANE_ROW_HEIGHT + 3;
                   const height = LANE_ROW_HEIGHT - 6;
 
-                  const isSel = selectedSet.has(seg.id);
+                  const isSel = selectedKeySet.has(lyricKey) || selectedSet.has(seg.id);
 
                   return (
                     <div
@@ -2112,6 +2143,7 @@ export default function TimelinePanel({
                       data-segment-id={seg.id}
                       data-lane-index={seg.laneIndex ?? 0}
                       data-selected={isSel ? 'true' : 'false'}
+                      title="Nhấn chọn · Ctrl/Cmd+Click chọn nhiều clip (kể cả khác rãnh) · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm"
                       style={{
                         left: `${left}px`,
                         top: `${top}px`,
@@ -2130,9 +2162,9 @@ export default function TimelinePanel({
                         isDraggingThis
                           ? 'cursor-grabbing bg-[#0A84FF]/35 border-white ring-2 ring-[#0A84FF] shadow-xl'
                           : isHoldingThis
-                            ? 'cursor-grab bg-[#0A84FF]/28 border-white/80 ring-1 ring-[#0A84FF]'
+                            ? 'cursor-grab bg-[#0A84FF]/28 border-white/85 ring-2 ring-[#0A84FF]/90'
                             : isSel
-                              ? 'cursor-pointer bg-[#1E3A5F]/85 border-white/95 ring-1 ring-[#0A84FF]/80 shadow-md'
+                              ? 'cursor-pointer bg-[#1E3A5F]/90 border-white ring-2 ring-[#0A84FF] shadow-md'
                               : 'cursor-pointer bg-[#23232B] border-white/[0.12] hover:bg-[#2A2A34] hover:border-white/[0.24]'
                       }`}
                     >
@@ -2205,6 +2237,7 @@ export default function TimelinePanel({
                     <div
                       key={clip.id}
                       data-track-clip={`header:${clip.id}`}
+                      data-selected={isSel ? 'true' : 'false'}
                       style={{
                         left: `${effStart * pxPerSec}px`,
                         width: `${Math.max(24, clipDur * pxPerSec)}px`,
@@ -2213,14 +2246,14 @@ export default function TimelinePanel({
                         zIndex: isDragging ? 15 : isSel ? 10 : 5,
                       }}
                       onPointerDown={(e) => handleMediaClipPointerDown(e, 'header', clip)}
-                      title="Nhấn để chỉnh Tiêu đề · Giữ 0.2s hoặc Chuột phải kéo để di chuyển · Ctrl+B tách tại Playhead"
+                      title="Nhấn để chỉnh Tiêu đề · Ctrl/Cmd+Click chọn nhiều clip khác rãnh · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm"
                       className={`group/clip absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden touch-none ${
                         isDragging
                           ? 'cursor-grabbing bg-[#4A3D16] border-white ring-2 ring-[#FFD60A] shadow-xl'
                           : isHolding
-                            ? 'cursor-grab bg-[#423614] border-white/85 ring-1 ring-[#FFD60A]'
+                            ? 'cursor-grab bg-[#423614] border-white/90 ring-2 ring-[#FFD60A]/90'
                             : isSel
-                              ? 'cursor-pointer bg-[#382E12] border-white/90 ring-1 ring-[#FFD60A]/75 shadow-md'
+                              ? 'cursor-pointer bg-[#382E12] border-white ring-2 ring-[#FFD60A] shadow-md'
                               : 'cursor-pointer bg-[#28210E]/90 border-[#FFD60A]/35 hover:border-[#FFD60A]/65'
                       }`}
                     >
@@ -2309,6 +2342,7 @@ export default function TimelinePanel({
                     <div
                       key={clip.id}
                       data-track-clip={`video02:${clip.id}`}
+                      data-selected={isSel ? 'true' : 'false'}
                       style={{
                         left: `${effStart * pxPerSec}px`,
                         width: `${Math.max(24, clipDur * pxPerSec)}px`,
@@ -2317,14 +2351,14 @@ export default function TimelinePanel({
                         zIndex: isDragging ? 15 : isSel ? 10 : 5,
                       }}
                       onPointerDown={(e) => handleMediaClipPointerDown(e, 'video02', clip)}
-                      title="Nhấn để chỉnh Video 02 · Giữ 0.2s hoặc Chuột phải kéo để di chuyển · Ctrl+B tách tại Playhead"
+                      title="Nhấn để chỉnh Video 02 · Ctrl/Cmd+Click chọn nhiều clip khác rãnh · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm"
                       className={`group/v2 absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden touch-none ${
                         isDragging
                           ? 'cursor-grabbing bg-[#1C4A30] border-white ring-2 ring-[#30D158] shadow-xl'
                           : isHolding
-                            ? 'cursor-grab bg-[#19422B] border-white/85 ring-1 ring-[#30D158]'
+                            ? 'cursor-grab bg-[#19422B] border-white/90 ring-2 ring-[#30D158]/90'
                             : isSel
-                              ? 'cursor-pointer bg-[#153824] border-white/90 ring-1 ring-[#30D158]/70 shadow-md'
+                              ? 'cursor-pointer bg-[#153824] border-white ring-2 ring-[#30D158] shadow-md'
                               : 'cursor-pointer bg-[#122B1D]/85 border-[#30D158]/35 hover:border-[#30D158]/65'
                       }`}
                     >
@@ -2445,6 +2479,7 @@ export default function TimelinePanel({
                     <div
                       key={clip.id}
                       data-track-clip={`video01:${clip.id}`}
+                      data-selected={isSel ? 'true' : 'false'}
                       style={{
                         left: `${effStart * pxPerSec}px`,
                         width: `${Math.max(24, clipDur * pxPerSec)}px`,
@@ -2453,14 +2488,14 @@ export default function TimelinePanel({
                         zIndex: isDragging ? 15 : isSel ? 10 : 5,
                       }}
                       onPointerDown={(e) => handleMediaClipPointerDown(e, 'video01', clip)}
-                      title="Nhấn để chỉnh Video 01 · Giữ 0.2s hoặc Chuột phải kéo để di chuyển · Ctrl+B tách tại Playhead"
+                      title="Nhấn để chỉnh Video 01 · Ctrl/Cmd+Click chọn nhiều clip khác rãnh · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm"
                       className={`absolute top-1 bottom-1 rounded-[8px] border px-3 flex items-center justify-between gap-2 overflow-hidden touch-none ${
                         isDragging
                           ? 'cursor-grabbing bg-[#1F3A60] border-white ring-2 ring-[#0A84FF] shadow-xl'
                           : isHolding
-                            ? 'cursor-grab bg-[#1B3457] border-white/85 ring-1 ring-[#0A84FF]'
+                            ? 'cursor-grab bg-[#1B3457] border-white/90 ring-2 ring-[#0A84FF]/90'
                             : isSel
-                              ? 'cursor-pointer bg-[#172B46] border-white/90 ring-1 ring-[#0A84FF]/70 shadow-md'
+                              ? 'cursor-pointer bg-[#172B46] border-white ring-2 ring-[#0A84FF] shadow-md'
                               : 'cursor-pointer bg-[#142238]/85 border-[#0A84FF]/35 hover:border-[#0A84FF]/65'
                       }`}
                     >
@@ -2571,6 +2606,7 @@ export default function TimelinePanel({
                     <div
                       key={clip.id}
                       data-track-clip={`bgm:${clip.id}`}
+                      data-selected={isSel ? 'true' : 'false'}
                       style={{
                         left: `${effStart * pxPerSec}px`,
                         width: `${Math.max(24, clipDur * pxPerSec)}px`,
@@ -2579,14 +2615,14 @@ export default function TimelinePanel({
                         zIndex: isDragging ? 15 : isSel ? 10 : 5,
                       }}
                       onPointerDown={(e) => handleMediaClipPointerDown(e, 'bgm', clip)}
-                      title="Nhấn để chỉnh Nhạc nền BGM · Giữ 0.2s hoặc Chuột phải kéo để di chuyển · Ctrl+B tách tại Playhead"
+                      title="Nhấn để chỉnh Nhạc nền BGM · Ctrl/Cmd+Click chọn nhiều clip khác rãnh · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm"
                       className={`absolute top-1 bottom-1 rounded-[8px] border px-2.5 flex flex-col justify-between overflow-hidden touch-none ${
                         isDragging
                           ? 'cursor-grabbing bg-[#1B3E57] border-white ring-2 ring-[#0A84FF] shadow-xl'
                           : isHolding
-                            ? 'cursor-grab bg-[#17364B] border-white/85 ring-1 ring-[#0A84FF]'
+                            ? 'cursor-grab bg-[#17364B] border-white/90 ring-2 ring-[#0A84FF]/90'
                             : isSel
-                              ? 'cursor-pointer bg-[#132C3D] border-white/90 ring-1 ring-[#0A84FF]/70 shadow-md'
+                              ? 'cursor-pointer bg-[#132C3D] border-white ring-2 ring-[#0A84FF] shadow-md'
                               : 'cursor-pointer bg-[#102330]/90 border-[#0A84FF]/30 hover:border-[#0A84FF]/60'
                       }`}
                     >

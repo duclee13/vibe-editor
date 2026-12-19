@@ -426,6 +426,7 @@ export function collectTimelineSnapTargets(
   options?: {
     excludeSegmentIds?: string | Set<string>;
     excludeMediaClip?: { track: MediaTrackKind; clipId: string };
+    excludeMediaClipKeys?: Set<string>;
     includePlayheadTime?: number | null;
     excludeV2Activate?: boolean;
     excludeV2End?: boolean;
@@ -435,14 +436,20 @@ export function collectTimelineSnapTargets(
 ): number[] {
   const targets = new Set<number>([0]);
   const exMedia = options?.excludeMediaClip;
+  const exMediaKeys = options?.excludeMediaClipKeys;
 
-  if (!options?.excludeV2Activate && Number.isFinite(config.activeBar.activateAt)) {
+  const hasExcludedV2 =
+    exMedia?.track === 'video02' ||
+    Boolean(exMediaKeys && Array.from(exMediaKeys).some((k) => k.startsWith('video02:')));
+
+  if (!options?.excludeV2Activate && !hasExcludedV2 && Number.isFinite(config.activeBar.activateAt)) {
     targets.add(Number(Math.max(0, config.activeBar.activateAt).toFixed(4)));
   }
 
   const addClips = (track: MediaTrackKind, clips: TimelineMediaClip[]) => {
     for (const c of clips) {
       if (exMedia && exMedia.track === track && exMedia.clipId === c.id) continue;
+      if (exMediaKeys && exMediaKeys.has(`${track}:${c.id}`)) continue;
       if (track === 'video02' && options?.excludeV2End) continue;
       if (track === 'video01' && options?.excludeV1End) continue;
       if (track === 'bgm' && options?.excludeBgmEnd) continue;
@@ -1154,4 +1161,244 @@ export function deleteMediaTrackClip(
     nextSelectedClipId: nextSel,
   };
 }
+
+// ================= UNIVERSAL CROSS-TYPE & CROSS-LAYER GROUP OPERATIONS =================
+
+export type UnifiedClipKind = 'lyric' | MediaTrackKind;
+
+export interface UnifiedGroupMoveItem {
+  kind: UnifiedClipKind;
+  id: string;
+  origStart: number;
+  origEnd: number;
+  origLane?: number;
+}
+
+/**
+ * Resolves single-row overlaps when a set of priority clips are shifted together,
+ * keeping all priority clips locked at their shifted timestamps while gently pushing
+ * only colliding unselected clips rightward.
+ */
+export function resolveMediaTrackMultiOverlap(
+  clips: TimelineMediaClip[],
+  priorityClipIds: Set<string>
+): TimelineMediaClip[] {
+  if (clips.length <= 1) {
+    return clips.map((c) => ({ ...c }));
+  }
+
+  const placed: TimelineMediaClip[] = clips
+    .filter((c) => priorityClipIds.has(c.id))
+    .map((c) => ({ ...c }))
+    .sort((a, b) => a.timelineStart - b.timelineStart);
+
+  // Ensure priority clips themselves never overlap due to floating point drift
+  for (let i = 1; i < placed.length; i++) {
+    const prev = placed[i - 1];
+    const curr = placed[i];
+    if (curr.timelineStart < prev.timelineEnd - OVERLAP_EPSILON) {
+      const dur = Math.max(MIN_MEDIA_CLIP_DUR, curr.timelineEnd - curr.timelineStart);
+      curr.timelineStart = Number(prev.timelineEnd.toFixed(3));
+      curr.timelineEnd = Number((curr.timelineStart + dur).toFixed(3));
+    }
+  }
+
+  const others = clips
+    .filter((c) => !priorityClipIds.has(c.id))
+    .map((c) => ({ ...c }))
+    .sort((a, b) => a.timelineStart - b.timelineStart);
+
+  for (const clip of others) {
+    const dur = Math.max(MIN_MEDIA_CLIP_DUR, clip.timelineEnd - clip.timelineStart);
+    let candStart = Math.max(0, clip.timelineStart);
+    let candEnd = candStart + dur;
+
+    let adjusted = true;
+    let guard = 0;
+    while (adjusted && guard < placed.length + 4) {
+      adjusted = false;
+      guard++;
+      const sortedPlaced = [...placed].sort((a, b) => a.timelineStart - b.timelineStart);
+      for (const existing of sortedPlaced) {
+        if (intervalsOverlap(candStart, candEnd, existing.timelineStart, existing.timelineEnd)) {
+          candStart = Number(existing.timelineEnd.toFixed(3));
+          candEnd = Number((candStart + dur).toFixed(3));
+          adjusted = true;
+          break;
+        }
+      }
+    }
+
+    placed.push({
+      ...clip,
+      timelineStart: Number(candStart.toFixed(3)),
+      timelineEnd: Number(candEnd.toFixed(3)),
+    });
+  }
+
+  return placed.sort((a, b) => a.timelineStart - b.timelineStart || a.timelineEnd - b.timelineEnd);
+}
+
+/**
+ * Atomically moves ANY combination of selected clips across all tracks (`lyric`, `header`,
+ * `video02`, `video01`, `bgm`) by the exact same clamped horizontal `deltaSec`, ensuring NO clip
+ * goes below `t = 0` or past `timelineLimit`, while keeping every clip on its own track/layer.
+ * (Vertical `deltaLane` is applied ONLY when every item in the group is a lyric segment.)
+ */
+export function moveUnifiedClipGroup(
+  config: ProjectConfig,
+  items: UnifiedGroupMoveItem[],
+  rawDeltaSec: number,
+  deltaLane: number,
+  timelineLimit: number
+): ProjectConfig {
+  if (items.length === 0) return config;
+
+  const minOrigStart = Math.min(...items.map((it) => it.origStart));
+  const maxOrigEnd = Math.max(...items.map((it) => it.origEnd));
+  const minDelta = -minOrigStart;
+  const maxDelta = Math.max(minDelta, timelineLimit - maxOrigEnd);
+  const clampedDelta = Number(clamp(rawDeltaSec, minDelta, maxDelta).toFixed(3));
+
+  const lyricItems = items.filter((it) => it.kind === 'lyric');
+  const mediaItems = items.filter((it) => it.kind !== 'lyric');
+  const effectiveDeltaLane = mediaItems.length === 0 ? deltaLane : 0;
+
+  if (Math.abs(clampedDelta) < 1e-4 && effectiveDeltaLane === 0) {
+    return config;
+  }
+
+  let nextConfig = config;
+
+  // 1. Shift selected lyric segments (keeping exact relative timing)
+  if (lyricItems.length > 0) {
+    const movedLyricIds = new Set(lyricItems.map((it) => it.id));
+    const lyricOriginById = new Map(lyricItems.map((it) => [it.id, it]));
+
+    const updatedLyrics = nextConfig.lyrics.map((seg) => {
+      if (!movedLyricIds.has(seg.id)) return seg;
+      const orig = lyricOriginById.get(seg.id)!;
+      const nextStart = Number(Math.max(0, orig.origStart + clampedDelta).toFixed(3));
+      const dur = Math.max(0.25, orig.origEnd - orig.origStart);
+      const nextEnd = Number((nextStart + dur).toFixed(3));
+      const prefLane = Math.max(0, (orig.origLane ?? seg.laneIndex ?? 0) + effectiveDeltaLane);
+      const shift = nextStart - seg.startTime;
+
+      return {
+        ...seg,
+        startTime: nextStart,
+        endTime: nextEnd,
+        laneIndex: prefLane,
+        lines: seg.lines.map((ln) => ({
+          ...ln,
+          manualStartTime: Number(Math.max(0, ln.manualStartTime + shift).toFixed(3)),
+          words: ln.words.map((w) => ({
+            ...w,
+            startTime:
+              w.startTime !== null
+                ? Number(Math.max(0, w.startTime + shift).toFixed(3))
+                : null,
+          })),
+        })),
+      };
+    });
+
+    const sanitized = sanitizeAllLyricLaneCollisions(updatedLyrics, {
+      priorityIds: movedLyricIds,
+      compactEmptyLanes: true,
+    });
+    nextConfig = {
+      ...nextConfig,
+      lyricLaneCount: sanitized.laneCount,
+      lyrics: sanitized.lyrics,
+    };
+  }
+
+  // 2. Shift selected media/header clips per track synchronously by the exact same clampedDelta
+  const mediaTracks: MediaTrackKind[] = ['header', 'video02', 'video01', 'bgm'];
+  for (const track of mediaTracks) {
+    const trackItems = mediaItems.filter((it) => it.kind === track);
+    if (trackItems.length === 0) continue;
+
+    const clips = getResolvedTrackClips(nextConfig, track);
+    const originById = new Map(trackItems.map((it) => [it.id, it]));
+    const movedIds = new Set(trackItems.map((it) => it.id));
+
+    const shifted = clips.map((c) => {
+      const orig = originById.get(c.id);
+      if (!orig) return c;
+      const dur = Math.max(MIN_MEDIA_CLIP_DUR, orig.origEnd - orig.origStart);
+      const nextStart = Number(Math.max(0, orig.origStart + clampedDelta).toFixed(3));
+      const nextEnd = Number((nextStart + dur).toFixed(3));
+      return {
+        ...c,
+        timelineStart: nextStart,
+        timelineEnd: nextEnd,
+      };
+    });
+
+    const resolved = resolveMediaTrackMultiOverlap(shifted, movedIds);
+    nextConfig = syncLegacyTrackFieldsFromClips(nextConfig, track, resolved);
+  }
+
+  return nextConfig;
+}
+
+/**
+ * Atomically deletes ANY mix of selected clip keys (`${kind}:${id}`) across all timeline tracks
+ * in a single immutable update (1 Undo/Redo entry).
+ */
+export function deleteUnifiedClipGroup(
+  config: ProjectConfig,
+  selectionKeys: readonly string[] | Set<string>
+): ProjectConfig {
+  const lyricDelIds = new Set<string>();
+  const mediaDelByTrack: Record<MediaTrackKind, Set<string>> = {
+    header: new Set<string>(),
+    video02: new Set<string>(),
+    video01: new Set<string>(),
+    bgm: new Set<string>(),
+  };
+
+  for (const rawKey of Array.from(selectionKeys)) {
+    const colonIdx = rawKey.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const kind = rawKey.slice(0, colonIdx);
+    const id = rawKey.slice(colonIdx + 1);
+    if (!id) continue;
+    if (kind === 'lyric') {
+      lyricDelIds.add(id);
+    } else if (
+      kind === 'header' ||
+      kind === 'video02' ||
+      kind === 'video01' ||
+      kind === 'bgm'
+    ) {
+      mediaDelByTrack[kind].add(id);
+    }
+  }
+
+  let nextConfig = config;
+
+  if (lyricDelIds.size > 0) {
+    const remaining = nextConfig.lyrics.filter((s) => !lyricDelIds.has(s.id));
+    const compacted = compactLyricLanes(remaining);
+    nextConfig = {
+      ...nextConfig,
+      lyricLaneCount: compacted.laneCount,
+      lyrics: compacted.lyrics,
+    };
+  }
+
+  for (const track of ['header', 'video02', 'video01', 'bgm'] as MediaTrackKind[]) {
+    const delIds = mediaDelByTrack[track];
+    if (delIds.size === 0) continue;
+    const clips = getResolvedTrackClips(nextConfig, track);
+    const remaining = clips.filter((c) => !delIds.has(c.id));
+    nextConfig = syncLegacyTrackFieldsFromClips(nextConfig, track, remaining);
+  }
+
+  return nextConfig;
+}
+
 

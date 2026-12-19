@@ -205,11 +205,11 @@ export interface MusicBarShadowConfig {
 
 export interface MusicBarGlowConfig {
   enabled: boolean;
-  /** Default '#FFFFFF' (pure white 3-layer procedural dual light bars at Row 2 top/bottom) */
+  /** Default '#FFFFFF' (pure white soft luminous fluorescent dual light bars at Row 2 top/bottom) */
   color: string;
-  /** Default 75 (0..100 glow intensity) */
+  /** Default 100 (0..100 glow intensity) */
   intensity: number;
-  /** Default 20 (1080p-normalized px, scaled by width / 1080 — yields ±18*s sheen & ±4.5*s inner bloom), range 6..100 */
+  /** Default 32 (height/1080-normalized outer halo radius px — yields ±32*s outer halo & ±12*s inner bloom), range 8..100 */
   spread: number;
 }
 
@@ -229,8 +229,8 @@ export const DEFAULT_MUSIC_BAR_SHADOW: MusicBarShadowConfig = {
 export const DEFAULT_MUSIC_BAR_GLOW: MusicBarGlowConfig = {
   enabled: true,
   color: '#FFFFFF',
-  intensity: 75,
-  spread: 20,
+  intensity: 100,
+  spread: 32,
 };
 
 export const VIDEO02_CROSSFADE_DURATION = 0.25;
@@ -244,6 +244,7 @@ export const DEFAULT_HEADER_CREDIT_FONT = 'UTM Neutra';
 export const DEFAULT_HEADER_FONT_FAMILY = DEFAULT_HEADER_TITLE_FONT;
 export const DEFAULT_HEADER_TITLE_SIZE = 44;
 export const DEFAULT_HEADER_SUBTITLE_SIZE = 16;
+export const DEFAULT_HEADER_SUBTITLE_ALPHA = 0.75;
 export const DEFAULT_HEADER_CREDIT_SIZE = 25;
 export const DEFAULT_HEADER_STAR_SIZE = 16;
 export const DEFAULT_HEADER_LETTER_SPACING = 7.4;
@@ -264,6 +265,7 @@ export interface ResolvedHeaderConfig {
   creditFontFamily: string;
   titleSize: number;
   subtitleSize: number;
+  subtitleAlpha: number;
   creditSize: number;
   starSize: number;
   letterSpacing: number;
@@ -316,6 +318,9 @@ export function resolveHeaderConfig(
     titleSize: Number(clampNum(raw?.titleSize, DEFAULT_HEADER_TITLE_SIZE, 14, 96).toFixed(2)),
     subtitleSize: Number(
       clampNum(raw?.subtitleSize, DEFAULT_HEADER_SUBTITLE_SIZE, 8, 40).toFixed(2)
+    ),
+    subtitleAlpha: Number(
+      clampNum(raw?.subtitleAlpha, DEFAULT_HEADER_SUBTITLE_ALPHA, 0.1, 1.0).toFixed(3)
     ),
     creditSize: Number(
       clampNum(raw?.creditSize, DEFAULT_HEADER_CREDIT_SIZE, 8, 48).toFixed(2)
@@ -536,7 +541,7 @@ export function resolveMusicBarGlow(
       clampNum(raw?.intensity, DEFAULT_MUSIC_BAR_GLOW.intensity, 0, 100).toFixed(2)
     ),
     spread: Number(
-      clampNum(raw?.spread, DEFAULT_MUSIC_BAR_GLOW.spread, 6, 100).toFixed(2)
+      clampNum(raw?.spread, DEFAULT_MUSIC_BAR_GLOW.spread, 8, 100).toFixed(2)
     ),
   };
 }
@@ -651,6 +656,8 @@ export interface ProjectConfig {
     titleSize?: number;
     /** Subtitle `『 remix 』` font size in 1080p-normalized px (default 16, range 8..40) */
     subtitleSize?: number;
+    /** Subtitle `『 remix 』` text & bracket opacity 0.1..1.0 (default 0.75) */
+    subtitleAlpha?: number;
     /** Credit `— GURBANE —` font size in 1080p-normalized px (default 25, range 8..48) */
     creditSize?: number;
     /** 5-point star outer radius in 1080p-normalized px (default 16, range 4..36) */

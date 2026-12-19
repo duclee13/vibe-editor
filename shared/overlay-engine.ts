@@ -455,15 +455,16 @@ export function drawMusicBarOuterShadow(
 }
 
 /**
- * Draws 2 procedural pure-white horizontal glowing light bars strictly at Row 2 top (20%)
- * and Row 2 bottom (40%) with sharp exponential falloff (no muddy cloudy gray fog) on top
- * of the deep black outer shadow using standard `source-over` compositing for 100% Web ↔ 4K Skia parity.
+ * Draws 2 procedural soft, luminous white fluorescent/neon horizontal light bars at Row 2 top (20%)
+ * and Row 2 bottom (40%) with silky 3-layer outward bloom (outer airy halo ±32*s, inner creamy
+ * bloom ±12*s, and softly feathered ~3.2*s pure-white core where s = height / 1080), rendered strictly
+ * on top of the dark outer shadow via standard `source-over` compositing for 100% Web ↔ 4K Skia parity.
  */
 export function drawMusicBarBacklitGlow(
   ctx: OverlayCanvasContext,
   width: number,
   height: number,
-  scale1080: number,
+  _scale1080: number,
   activeLayerAlpha: number,
   config: ProjectConfig
 ): void {
@@ -473,8 +474,8 @@ export function drawMusicBarBacklitGlow(
   const k = clamp(glow.intensity / 100, 0, 1) * clamp(activeLayerAlpha, 0, 1);
   if (k <= 0.002) return;
 
-  const s = scale1080;
-  const spreadScale = clamp(glow.spread, 6, 100) / 20;
+  const s = height / 1080;
+  const spreadScale = clamp(glow.spread, 8, 100) / 32;
   if (spreadScale <= 0.05) return;
 
   const barRect = computeActiveBarRect(width, height, config.activeBar);
@@ -483,9 +484,13 @@ export function drawMusicBarBacklitGlow(
   const rgb = hexToRgb(glow.color || '#FFFFFF');
   const pureWhite: RgbColor = { r: 255, g: 255, b: 255 };
 
-  const outerHalf = 18 * s * spreadScale;
-  const innerHalf = Math.max(1, 4.5 * s * spreadScale);
-  const coreH = Math.max(1, 1.8 * s);
+  // Reference fluorescent glow geometry (s = frameHeight / 1080):
+  // - Outer airy ambient halo: ±32 * s px
+  // - Inner creamy bloom:      ±12 * s px
+  // - Soft feathered core:     ~3.2 * s px bright core with soft vertical shoulders (±2.4 * s px span)
+  const outerHalf = Math.max(4, 32 * s * spreadScale);
+  const innerHalf = Math.max(2, 12 * s * spreadScale);
+  const coreSpanHalf = Math.max(1.6, 2.4 * s);
 
   ctx.save();
   ctx.globalAlpha = 1;
@@ -498,33 +503,48 @@ export function drawMusicBarBacklitGlow(
   ctx.shadowOffsetY = 0;
 
   for (const yCenter of [barTop, barBottom]) {
-    // Layer 1: Tight Soft Outer Sheen (yCenter - 18*s -> yCenter + 18*s at default spread=20)
+    // Layer 1: Outer airy ambient halo (±32 * s px — 0.24 -> 0.06 -> 0, bleeding outside & subtly inside Row 2)
     const outerTop = yCenter - outerHalf;
     const outerGrad = ctx.createLinearGradient(0, outerTop, 0, yCenter + outerHalf);
     outerGrad.addColorStop(0.0, rgbString(rgb, 0));
-    outerGrad.addColorStop(0.25, rgbString(rgb, 0.04 * k));
-    outerGrad.addColorStop(0.42, rgbString(rgb, 0.16 * k));
-    outerGrad.addColorStop(0.5, rgbString(rgb, 0.28 * k));
-    outerGrad.addColorStop(0.58, rgbString(rgb, 0.16 * k));
-    outerGrad.addColorStop(0.75, rgbString(rgb, 0.04 * k));
+    outerGrad.addColorStop(0.14, rgbString(rgb, 0.02 * k));
+    outerGrad.addColorStop(0.25, rgbString(rgb, 0.06 * k));
+    outerGrad.addColorStop(0.38, rgbString(rgb, 0.15 * k));
+    outerGrad.addColorStop(0.5, rgbString(rgb, 0.24 * k));
+    outerGrad.addColorStop(0.62, rgbString(rgb, 0.15 * k));
+    outerGrad.addColorStop(0.75, rgbString(rgb, 0.06 * k));
+    outerGrad.addColorStop(0.86, rgbString(rgb, 0.02 * k));
     outerGrad.addColorStop(1.0, rgbString(rgb, 0));
     ctx.fillStyle = outerGrad;
     ctx.fillRect(0, outerTop, width, outerHalf * 2);
 
-    // Layer 2: Crisp Concentrated Inner Bloom (yCenter - 4.5*s -> yCenter + 4.5*s at default spread=20)
+    // Layer 2: Inner creamy bloom (±12 * s px — 0.65 -> 0.18 -> 0)
     const innerTop = yCenter - innerHalf;
     const innerGrad = ctx.createLinearGradient(0, innerTop, 0, yCenter + innerHalf);
     innerGrad.addColorStop(0.0, rgbString(rgb, 0));
-    innerGrad.addColorStop(0.3, rgbString(rgb, 0.35 * k));
-    innerGrad.addColorStop(0.5, rgbString(rgb, 0.85 * k));
-    innerGrad.addColorStop(0.7, rgbString(rgb, 0.35 * k));
+    innerGrad.addColorStop(0.12, rgbString(rgb, 0.06 * k));
+    innerGrad.addColorStop(0.25, rgbString(rgb, 0.18 * k));
+    innerGrad.addColorStop(0.38, rgbString(rgb, 0.42 * k));
+    innerGrad.addColorStop(0.5, rgbString(rgb, 0.65 * k));
+    innerGrad.addColorStop(0.62, rgbString(rgb, 0.42 * k));
+    innerGrad.addColorStop(0.75, rgbString(rgb, 0.18 * k));
+    innerGrad.addColorStop(0.88, rgbString(rgb, 0.06 * k));
     innerGrad.addColorStop(1.0, rgbString(rgb, 0));
     ctx.fillStyle = innerGrad;
     ctx.fillRect(0, innerTop, width, innerHalf * 2);
 
-    // Layer 3: Razor-Sharp Pure-White Core Hairline (height 1.8*s px, pure #FFFFFF @ 0.98*k)
-    ctx.fillStyle = rgbString(pureWhite, 0.98 * k);
-    ctx.fillRect(0, yCenter - coreH / 2, width, coreH);
+    // Layer 3: Soft bright fluorescent pure-white core (~3.2 * s px solid body with feathered edges)
+    const coreTop = yCenter - coreSpanHalf;
+    const coreGrad = ctx.createLinearGradient(0, coreTop, 0, yCenter + coreSpanHalf);
+    coreGrad.addColorStop(0.0, rgbString(pureWhite, 0));
+    coreGrad.addColorStop(0.17, rgbString(pureWhite, 0.9 * k));
+    coreGrad.addColorStop(0.3, rgbString(pureWhite, 0.98 * k));
+    coreGrad.addColorStop(0.5, rgbString(pureWhite, 1.0 * k));
+    coreGrad.addColorStop(0.7, rgbString(pureWhite, 0.98 * k));
+    coreGrad.addColorStop(0.83, rgbString(pureWhite, 0.9 * k));
+    coreGrad.addColorStop(1.0, rgbString(pureWhite, 0));
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(0, coreTop, width, coreSpanHalf * 2);
   }
 
   ctx.restore();
@@ -859,11 +879,12 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 2: SUBTITLE `『 ... 』` (clipElapsed >= 0.50s, dur 0.25s — Pure Fade-In, Verbatim Casing) =================
+  // ================= OBJECT 2: SUBTITLE `『 ... 』` (clipElapsed >= 0.50s, dur 0.25s — Pure Fade-In, Alpha 0.75) =================
   if (hasSubtitle && clipElapsed >= 0.5) {
     const pSub = clamp((clipElapsed - 0.5) / 0.25, 0, 1);
     const eSub = solveCubicBezier(pSub, HEADER_BEZIER);
-    const subAlpha = clamp(eSub * overlayOutroFactor, 0, 1);
+    const subtitleOpacity = clamp(headerCfg.subtitleAlpha, 0.1, 1.0);
+    const subAlpha = clamp(eSub * overlayOutroFactor * subtitleOpacity, 0, 1);
 
     if (subAlpha > 0.002) {
       const subTracking = Math.max(0.5, headerCfg.letterSpacing * 0.297) * scale1080;
@@ -875,9 +896,10 @@ function drawHeaderAndStar(
 
       const measuredSub = measureTrackedText(ctx, rawSubtitle, subTracking);
 
-      // Pass A: Crisp drop shadow for subtitle text + procedural vector 『 』 corner brackets
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+      // Single crisp pass so both Arno Pro glyphs & vector 『 』 brackets render at exact 0.75 alpha
+      // harmonizing with Credit (`#CFCFCF`, alpha 0.75) without double-draw opacity inflation
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = '#FFFFFF';
       ctx.shadowColor = 'rgba(0, 0, 0, 0.76)';
       ctx.shadowBlur = 8 * scale1080;
       ctx.shadowOffsetX = 0;
@@ -890,23 +912,6 @@ function drawHeaderAndStar(
         subtitleSize,
         measuredSub.totalWidth
       );
-
-      // Pass B: Subtle matched soft glow + clean 82% white core
-      const subGlowAlpha = glowAlphaPeak * 0.42;
-      if (subGlowAlpha > 0.005) {
-        ctx.shadowColor = `rgba(255, 250, 244, ${subGlowAlpha.toFixed(3)})`;
-        ctx.shadowBlur = 7 * scale1080;
-        ctx.shadowOffsetX = 0;
-        ctx.shadowOffsetY = 0;
-        drawTrackedTextCentered(ctx, rawSubtitle, centerX, subtitleY, subTracking);
-        strokeEditorialCornerBrackets(
-          ctx,
-          centerX,
-          subtitleY,
-          subtitleSize,
-          measuredSub.totalWidth
-        );
-      }
       ctx.restore();
     }
   }

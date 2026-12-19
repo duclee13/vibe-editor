@@ -24,6 +24,8 @@ export interface PreviewMediaSources {
   video02El: HTMLVideoElement | null;
   hasVideo01: boolean;
   hasVideo02: boolean;
+  /** True ONLY when explicitly previewing the synthetic demo (zero real videos uploaded) */
+  isSyntheticDemo?: boolean;
 }
 
 let resolvedMontserrat: string | null = null;
@@ -378,6 +380,116 @@ function withCanvasColorGrade(
   applySafariFallbackColorGrade(ctx, x, y, width, height, resolveColorGrade(config.colorGrade));
 }
 
+interface VideoFrameCacheSlot {
+  canvas: HTMLCanvasElement;
+  src: string;
+  width: number;
+  height: number;
+  lastCaptureMs: number;
+}
+
+let cachedVideo01Slot: VideoFrameCacheSlot | null = null;
+let cachedVideo02Slot: VideoFrameCacheSlot | null = null;
+
+/**
+ * Clears cached last-valid-frame canvases when switching projects or explicitly clearing media.
+ * NEVER call during scrubbing, seeking, clip moves, or unrelated state edits.
+ */
+export function clearCachedPreviewVideoFrames(slot?: 'video01' | 'video02'): void {
+  if (!slot || slot === 'video01') cachedVideo01Slot = null;
+  if (!slot || slot === 'video02') cachedVideo02Slot = null;
+}
+
+function getCacheSlot(slot: 'video01' | 'video02'): VideoFrameCacheSlot | null {
+  return slot === 'video01' ? cachedVideo01Slot : cachedVideo02Slot;
+}
+
+function setCacheSlot(slot: 'video01' | 'video02', value: VideoFrameCacheSlot | null): void {
+  if (slot === 'video01') cachedVideo01Slot = value;
+  else cachedVideo02Slot = value;
+}
+
+interface DrawableVideoFrame {
+  source: CanvasImageSource;
+  width: number;
+  height: number;
+}
+
+/**
+ * Resolves a live `<video>` element or its offscreen cached last-valid decoded frame.
+ * Guarantees that temporary `seeking === true` or `readyState < 2` states hold the last valid
+ * real frame seamlessly instead of ever flashing the synthetic green Spotify mock card.
+ */
+function resolveDrawableVideoFrame(
+  slot: 'video01' | 'video02',
+  el: HTMLVideoElement | null
+): DrawableVideoFrame | null {
+  const existing = getCacheSlot(slot);
+  if (!el) {
+    return existing && existing.width > 0 && existing.height > 0
+      ? { source: existing.canvas, width: existing.width, height: existing.height }
+      : null;
+  }
+
+  const activeSrc = el.currentSrc || el.src || '';
+  const hasDimensions = el.videoWidth > 0 && el.videoHeight > 0;
+  const isCleanLiveFrame = el.readyState >= 2 && hasDimensions && !el.seeking;
+
+  if (isCleanLiveFrame) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const shouldRefreshCache =
+      !existing ||
+      existing.src !== activeSrc ||
+      now - existing.lastCaptureMs >= 90;
+
+    if (shouldRefreshCache && typeof document !== 'undefined') {
+      const maxEdge = 960;
+      const scale = Math.min(1, maxEdge / Math.max(el.videoWidth, el.videoHeight));
+      const cw = Math.max(2, Math.round(el.videoWidth * scale));
+      const ch = Math.max(2, Math.round(el.videoHeight * scale));
+      const canvas = existing?.canvas ?? document.createElement('canvas');
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+      const cctx = canvas.getContext('2d');
+      if (cctx) {
+        try {
+          cctx.drawImage(el, 0, 0, cw, ch);
+          setCacheSlot(slot, {
+            canvas,
+            src: activeSrc,
+            width: cw,
+            height: ch,
+            lastCaptureMs: now,
+          });
+        } catch {
+          // ignore transient decode draw exceptions
+        }
+      }
+    }
+
+    return { source: el, width: el.videoWidth, height: el.videoHeight };
+  }
+
+  // Video is temporarily seeking or buffering: hold the last valid frame for this source!
+  if (
+    existing &&
+    existing.width > 0 &&
+    existing.height > 0 &&
+    (!activeSrc || existing.src === activeSrc)
+  ) {
+    return { source: existing.canvas, width: existing.width, height: existing.height };
+  }
+
+  // Fallback while seeking before first cache capture: browser still retains last painted video frame
+  if (el.readyState >= 2 && hasDimensions) {
+    return { source: el, width: el.videoWidth, height: el.videoHeight };
+  }
+
+  return null;
+}
+
 export function drawVideo01Cropped(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -401,18 +513,23 @@ export function drawVideo01Cropped(
     : timeSec;
 
   withCanvasColorGrade(ctx, 0, 0, width, height, config, () => {
-    if (media.hasVideo01 && media.video01El && media.video01El.readyState >= 2) {
-      const v1 = media.video01El;
-      const vw = v1.videoWidth || config.video01.sourceWidth || 1080;
-      const vh = v1.videoHeight || config.video01.sourceHeight || 1920;
+    const v1Frame = media.hasVideo01
+      ? resolveDrawableVideoFrame('video01', media.video01El)
+      : null;
+
+    if (v1Frame) {
       const { sx, sy, sw, sh } = resolveBrowserCrop(
         config.video01.crop,
         config.video01.sourceWidth,
         config.video01.sourceHeight,
-        vw,
-        vh
+        v1Frame.width,
+        v1Frame.height
       );
-      ctx.drawImage(v1, sx, sy, sw, sh, 0, 0, width, height);
+      ctx.drawImage(v1Frame.source, sx, sy, sw, sh, 0, 0, width, height);
+    } else if (media.hasVideo01 || media.isSyntheticDemo === false) {
+      // Real video exists (still decoding initial keyframe) or non-demo project: NEVER flash mock green card
+      ctx.fillStyle = '#0B0B0E';
+      ctx.fillRect(0, 0, width, height);
     } else {
       drawSyntheticSpotifyFrame(ctx, width, height, effectiveV1Time, config, false);
     }
@@ -430,24 +547,42 @@ export function drawVideo02Cropped(
   offsetYPx = 0
 ): void {
   withCanvasColorGrade(ctx, 0, 0, width, height, config, () => {
-    if (media.hasVideo02 && media.video02El && media.video02El.readyState >= 2) {
-      const v2 = media.video02El;
-      const vw = v2.videoWidth || config.video02.sourceWidth || 1080;
-      const vh = v2.videoHeight || config.video02.sourceHeight || 1920;
+    const v2Frame = media.hasVideo02
+      ? resolveDrawableVideoFrame('video02', media.video02El)
+      : null;
+    // Seamless Video 02 fallback to real Video 01 whenever Video 02 reuses V1 or is temporarily seeking
+    const fallbackV1Frame =
+      !v2Frame && media.hasVideo01
+        ? resolveDrawableVideoFrame('video01', media.video01El)
+        : null;
+    const activeFrame = v2Frame ?? fallbackV1Frame;
+    const usingV1Fallback = !v2Frame && Boolean(fallbackV1Frame);
+
+    if (activeFrame) {
       const cropSource =
-        config.video02.crop && config.video02.crop.width > 0
+        !usingV1Fallback && config.video02.crop && config.video02.crop.width > 0
           ? config.video02.crop
           : config.video01.crop;
+      const cfgRefW = usingV1Fallback
+        ? config.video01.sourceWidth
+        : config.video02.sourceWidth || config.video01.sourceWidth;
+      const cfgRefH = usingV1Fallback
+        ? config.video01.sourceHeight
+        : config.video02.sourceHeight || config.video01.sourceHeight;
       const { sx, sy, sw, sh } = resolveBrowserCrop(
         cropSource,
-        config.video02.sourceWidth || config.video01.sourceWidth,
-        config.video02.sourceHeight || config.video01.sourceHeight,
-        vw,
-        vh
+        cfgRefW,
+        cfgRefH,
+        activeFrame.width,
+        activeFrame.height
       );
       ctx.fillStyle = '#121212';
       ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(v2, sx, sy, sw, sh, offsetXPx, offsetYPx, width, height);
+      ctx.drawImage(activeFrame.source, sx, sy, sw, sh, offsetXPx, offsetYPx, width, height);
+    } else if (media.hasVideo01 || media.hasVideo02 || media.isSyntheticDemo === false) {
+      // Real video exists (still decoding initial frame) or non-demo project: NEVER flash fake green Spotify card
+      ctx.fillStyle = '#121212';
+      ctx.fillRect(0, 0, width, height);
     } else {
       let v2EffectiveTime: number;
       if (Array.isArray(config.video02.clips)) {
@@ -477,24 +612,27 @@ export function drawFullVerticalSourceFrame(
   which: 'video01' | 'video02'
 ): void {
   ctx.clearRect(0, 0, width, height);
-  if (which === 'video01' && media.hasVideo01 && media.video01El && media.video01El.readyState >= 2) {
-    const v1 = media.video01El;
-    const vw = v1.videoWidth || config.video01.sourceWidth || 1080;
-    const vh = v1.videoHeight || config.video01.sourceHeight || 1920;
-    const usableW = getUsableSourceWidth(vw);
-    ctx.drawImage(v1, 0, 0, usableW, vh, 0, 0, width, height);
-    return;
-  }
-  if (which === 'video02' && media.hasVideo02 && media.video02El && media.video02El.readyState >= 2) {
-    const v2 = media.video02El;
-    const vw = v2.videoWidth || config.video02.sourceWidth || 1080;
-    const vh = v2.videoHeight || config.video02.sourceHeight || 1920;
-    const usableW = getUsableSourceWidth(vw);
-    ctx.drawImage(v2, 0, 0, usableW, vh, 0, 0, width, height);
+  const frame =
+    which === 'video01'
+      ? media.hasVideo01
+        ? resolveDrawableVideoFrame('video01', media.video01El)
+        : null
+      : (media.hasVideo02 ? resolveDrawableVideoFrame('video02', media.video02El) : null) ??
+        (media.hasVideo01 ? resolveDrawableVideoFrame('video01', media.video01El) : null);
+
+  if (frame) {
+    const usableW = getUsableSourceWidth(frame.width);
+    ctx.drawImage(frame.source, 0, 0, usableW, frame.height, 0, 0, width, height);
     return;
   }
 
-  // Draw full vertical Spotify phone-screen simulation (header + playlist rows + mini player)
+  if (media.hasVideo01 || media.hasVideo02 || media.isSyntheticDemo === false) {
+    ctx.fillStyle = '#121212';
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+
+  // Draw full vertical Spotify phone-screen simulation (explicit synthetic demo mode only)
   ctx.save();
   ctx.fillStyle = '#121212';
   ctx.fillRect(0, 0, width, height);
@@ -579,26 +717,23 @@ export function drawCropPanZoomStage(
   const imgW = usableSourceW * scaleX;
   const imgH = safeSourceH * scaleY;
 
-  const realVideoEl =
+  const realFrame =
     which === 'video01'
-      ? media.hasVideo01 && media.video01El && media.video01El.readyState >= 2
-        ? media.video01El
+      ? media.hasVideo01
+        ? resolveDrawableVideoFrame('video01', media.video01El)
         : null
-      : media.hasVideo02 && media.video02El && media.video02El.readyState >= 2
-        ? media.video02El
-        : media.hasVideo01 && media.video01El && media.video01El.readyState >= 2
-          ? media.video01El
-          : null;
+      : (media.hasVideo02 ? resolveDrawableVideoFrame('video02', media.video02El) : null) ??
+        (media.hasVideo01 ? resolveDrawableVideoFrame('video01', media.video01El) : null);
 
-  if (realVideoEl) {
-    const vw = realVideoEl.videoWidth || rawSourceW || 1080;
-    const vh = realVideoEl.videoHeight || safeSourceH;
+  if (realFrame) {
+    const vw = realFrame.width || rawSourceW || 1080;
+    const vh = realFrame.height || safeSourceH;
     const usableActualW = getUsableSourceWidth(vw);
 
     // 1. Faint dimmed ghost of overflow context outside the fixed viewport frame
     ctx.save();
     ctx.globalAlpha = 0.14;
-    ctx.drawImage(realVideoEl, 0, 0, usableActualW, vh, imgX, imgY, imgW, imgH);
+    ctx.drawImage(realFrame.source, 0, 0, usableActualW, vh, imgX, imgY, imgW, imgH);
     ctx.restore();
 
     // 2. Unobstructed 100% clarity inside the fixed viewport using exact resolveBrowserCrop
@@ -624,7 +759,7 @@ export function drawCropPanZoomStage(
       config,
       () => {
         ctx.drawImage(
-          realVideoEl,
+          realFrame.source,
           sx,
           sy,
           sw,
@@ -637,6 +772,12 @@ export function drawCropPanZoomStage(
       }
     );
     ctx.restore();
+    return;
+  }
+
+  if (media.hasVideo01 || media.hasVideo02 || media.isSyntheticDemo === false) {
+    ctx.fillStyle = '#09090B';
+    ctx.fillRect(viewport.x, viewport.y, viewport.width, viewport.height);
     return;
   }
 
@@ -712,6 +853,8 @@ export function drawCropPanZoomStage(
 
 let offscreenBase: HTMLCanvasElement | null = null;
 let offscreenBlur: HTMLCanvasElement | null = null;
+let offscreenBlurPad: HTMLCanvasElement | null = null;
+let offscreenBlurOut: HTMLCanvasElement | null = null;
 let offscreenV2Bar: HTMLCanvasElement | null = null;
 let offscreenDown1: HTMLCanvasElement | null = null;
 let offscreenDown2: HTMLCanvasElement | null = null;
@@ -829,11 +972,54 @@ function drawBlurredDimmedBackground(
   blurCtx.clearRect(0, 0, width, height);
 
   if (supportsCanvasBlurFilter()) {
-    blurCtx.save();
-    blurCtx.filter = `blur(${blurPx.toFixed(2)}px)`;
-    const pad = Math.ceil(blurPx * 1.8);
-    blurCtx.drawImage(baseCanvas, -pad, -pad, width + pad * 2, height + pad * 2);
-    blurCtx.restore();
+    // Exact 1:1 zero-zoom edge-clamped blur:
+    // Pad borders by extending edge pixels (Neumann clamp matching FFmpeg gblur),
+    // blur the padded canvas in full, then crop back strictly 1:1 to [pad, pad, width, height].
+    const pad = Math.min(Math.max(4, Math.ceil(blurPx * 2)), Math.max(width, height));
+    const padW = width + pad * 2;
+    const padH = height + pad * 2;
+
+    if (!offscreenBlurPad) offscreenBlurPad = document.createElement('canvas');
+    if (!offscreenBlurOut) offscreenBlurOut = document.createElement('canvas');
+    if (offscreenBlurPad.width !== padW || offscreenBlurPad.height !== padH) {
+      offscreenBlurPad.width = padW;
+      offscreenBlurPad.height = padH;
+    }
+    if (offscreenBlurOut.width !== padW || offscreenBlurOut.height !== padH) {
+      offscreenBlurOut.width = padW;
+      offscreenBlurOut.height = padH;
+    }
+
+    const padCtx = offscreenBlurPad.getContext('2d');
+    const outCtx = offscreenBlurOut.getContext('2d');
+
+    if (padCtx && outCtx) {
+      padCtx.clearRect(0, 0, padW, padH);
+      // 1:1 unscaled center copy
+      padCtx.drawImage(baseCanvas, pad, pad);
+      // Clamp 1px border strips outward into pad ring (zero zoom, zero dark border bleed)
+      padCtx.drawImage(baseCanvas, 0, 0, width, 1, pad, 0, width, pad);
+      padCtx.drawImage(baseCanvas, 0, height - 1, width, 1, pad, pad + height, width, pad);
+      padCtx.drawImage(baseCanvas, 0, 0, 1, height, 0, pad, pad, height);
+      padCtx.drawImage(baseCanvas, width - 1, 0, 1, height, pad + width, pad, pad, height);
+      padCtx.drawImage(baseCanvas, 0, 0, 1, 1, 0, 0, pad, pad);
+      padCtx.drawImage(baseCanvas, width - 1, 0, 1, 1, pad + width, 0, pad, pad);
+      padCtx.drawImage(baseCanvas, 0, height - 1, 1, 1, 0, pad + height, pad, pad);
+      padCtx.drawImage(baseCanvas, width - 1, height - 1, 1, 1, pad + width, pad + height, pad, pad);
+
+      outCtx.save();
+      outCtx.clearRect(0, 0, padW, padH);
+      outCtx.filter = `blur(${blurPx.toFixed(2)}px)`;
+      outCtx.drawImage(offscreenBlurPad, 0, 0);
+      outCtx.restore();
+
+      blurCtx.drawImage(offscreenBlurOut, pad, pad, width, height, 0, 0, width, height);
+    } else {
+      blurCtx.save();
+      blurCtx.filter = `blur(${blurPx.toFixed(2)}px)`;
+      blurCtx.drawImage(baseCanvas, 0, 0);
+      blurCtx.restore();
+    }
   } else {
     renderDownscaleUpscaleFallbackBlur(baseCanvas, blurCtx, width, height, blurPx);
   }

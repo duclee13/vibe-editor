@@ -11,6 +11,7 @@ import {
   DEFAULT_HEADER_CREDIT_FONT,
   DEFAULT_HEADER_CREDIT_SIZE,
   DEFAULT_HEADER_STAR_SIZE,
+  DEFAULT_HEADER_SUBTITLE_ALPHA,
   DEFAULT_HEADER_SUBTITLE_FONT,
   DEFAULT_HEADER_SUBTITLE_SIZE,
   DEFAULT_HEADER_TITLE_FONT,
@@ -34,8 +35,10 @@ import {
 } from '../../shared/schema';
 import {
   deleteMediaTrackClip,
+  deleteUnifiedClipGroup,
   duplicateMediaTrackClip,
   moveMediaTrackClip,
+  moveUnifiedClipGroup,
   pasteMediaTrackClipAtTime,
   splitMediaTrackClipAtTime,
   trimMediaTrackClipLeft,
@@ -181,6 +184,8 @@ async function runSmokeTest(): Promise<void> {
   if (
     defaultProjCheck.header.titleSize !== 44 ||
     defaultProjCheck.header.subtitleSize !== 16 ||
+    defaultProjCheck.header.subtitleAlpha !== 0.75 ||
+    DEFAULT_HEADER_SUBTITLE_ALPHA !== 0.75 ||
     defaultProjCheck.header.creditSize !== 25 ||
     defaultProjCheck.header.starSize !== 16 ||
     DEFAULT_HEADER_TITLE_SIZE !== 44 ||
@@ -189,7 +194,7 @@ async function runSmokeTest(): Promise<void> {
     DEFAULT_HEADER_STAR_SIZE !== 16
   ) {
     throw new Error(
-      `Unexpected default header sizes (expected 44/16/25/16): ${JSON.stringify(defaultProjCheck.header)}`
+      `Unexpected default header sizes/subtitleAlpha (expected 44/16/25/16, subtitleAlpha=0.75): ${JSON.stringify(defaultProjCheck.header)}`
     );
   }
   if (createDefaultLyricStyle().textCase !== 'normal') {
@@ -226,8 +231,8 @@ async function runSmokeTest(): Promise<void> {
   if (
     !defaultProjCheck.musicBarGlow?.enabled ||
     defaultProjCheck.musicBarGlow.color !== '#FFFFFF' ||
-    defaultProjCheck.musicBarGlow.intensity !== 75 ||
-    defaultProjCheck.musicBarGlow.spread !== 20 ||
+    defaultProjCheck.musicBarGlow.intensity !== 100 ||
+    defaultProjCheck.musicBarGlow.spread !== 32 ||
     defaultProjCheck.musicBarGlow.color !== DEFAULT_MUSIC_BAR_GLOW.color ||
     defaultProjCheck.musicBarGlow.intensity !== DEFAULT_MUSIC_BAR_GLOW.intensity ||
     defaultProjCheck.musicBarGlow.spread !== DEFAULT_MUSIC_BAR_GLOW.spread
@@ -647,11 +652,11 @@ async function runSmokeTest(): Promise<void> {
       `[smoke-test] Row 2 Music Bar outer shadow check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
     );
 
-    // 3) Dedicated Procedural Pure-White Dual-Bar 3-Layer Glow check (#FFFFFF, intensity=75, spread=20, source-over)
+    // 3) Dedicated Procedural Fluorescent Pure-White Dual-Bar 3-Layer Glow check (#FFFFFF, intensity=100, spread=32, source-over)
     const glowOnlyCfg: ProjectConfig = {
       ...barProbeCfg,
       musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
-      musicBarGlow: { enabled: true, color: '#FFFFFF', intensity: 75, spread: 20 },
+      musicBarGlow: { enabled: true, color: '#FFFFFF', intensity: 100, spread: 32 },
       fadeOut: { enabled: true, duration: 1.0, fadeVideo: true, fadeAudio: true },
     };
 
@@ -677,42 +682,87 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg
     );
     const gCtx = cGlowAct.getContext('2d');
-    // At cw=540 (s=0.5, spread=20): coreH=1px, innerHalf=2.25px, outerHalf=9px
+    // At cw=540, ch=402 (s=ch/1080=0.3722, spread=32): coreSpanHalf=1.6px, innerHalf=4.47px, outerHalf=11.91px
+    // Note: integer pixel y samples center y+0.5, so barTop-3 (barTop-2.5) is exact mirror of barTop+2 (barTop+2.5)
     const topCorePx = gCtx.getImageData(cw >> 1, barTop, 1, 1).data;
-    const topCoronaPx = gCtx.getImageData(cw >> 1, barTop - 2, 1, 1).data;
-    const topOuterPx = gCtx.getImageData(cw >> 1, barTop - 6, 1, 1).data;
-    const topClearPx = gCtx.getImageData(cw >> 1, barTop - 12, 1, 1).data;
+    const topBloomOutPx = gCtx.getImageData(cw >> 1, barTop - 3, 1, 1).data;
+    const topBloomInPx = gCtx.getImageData(cw >> 1, barTop + 2, 1, 1).data;
+    const topHaloOutPx = gCtx.getImageData(cw >> 1, barTop - 8, 1, 1).data;
+    const topHaloInPx = gCtx.getImageData(cw >> 1, barTop + 7, 1, 1).data;
+    const topClearPx = gCtx.getImageData(cw >> 1, barTop - 15, 1, 1).data;
     const botCorePx = gCtx.getImageData(cw >> 1, barBottom, 1, 1).data;
-    const botOuterPx = gCtx.getImageData(cw >> 1, barBottom + 6, 1, 1).data;
-    const botClearPx = gCtx.getImageData(cw >> 1, barBottom + 12, 1, 1).data;
+    const botBloomOutPx = gCtx.getImageData(cw >> 1, barBottom + 2, 1, 1).data;
+    const botHaloOutPx = gCtx.getImageData(cw >> 1, barBottom + 7, 1, 1).data;
+    const botClearPx = gCtx.getImageData(cw >> 1, barBottom + 15, 1, 1).data;
 
     if (
       !(
         topCorePx[0] >= 250 &&
         topCorePx[1] >= 250 &&
         topCorePx[2] >= 250 &&
-        topCorePx[3] >= 165 &&
-        topCorePx[3] > topCoronaPx[3] &&
-        topCoronaPx[3] > topOuterPx[3] &&
-        topOuterPx[3] > 2 &&
+        topCorePx[3] >= 245 &&
+        topCorePx[3] > topBloomOutPx[3] &&
+        topBloomOutPx[3] >= 55 &&
+        topBloomInPx[3] >= 55 &&
+        topBloomOutPx[3] > topHaloOutPx[3] &&
+        topHaloOutPx[3] >= 6 &&
+        topHaloInPx[3] >= 6 &&
         topClearPx[3] === 0 &&
         botCorePx[0] >= 250 &&
         botCorePx[1] >= 250 &&
         botCorePx[2] >= 250 &&
-        botCorePx[3] >= 165 &&
-        botCorePx[3] > botOuterPx[3] &&
-        botOuterPx[3] > 2 &&
+        botCorePx[3] >= 245 &&
+        botCorePx[3] > botBloomOutPx[3] &&
+        botBloomOutPx[3] >= 55 &&
+        botBloomOutPx[3] > botHaloOutPx[3] &&
+        botHaloOutPx[3] >= 6 &&
         botClearPx[3] === 0
       )
     ) {
       throw new Error(
-        `Pure-white razor-sharp dual-bar glow pixel check failed: topCore=${Array.from(
+        `Fluorescent white dual-bar glow pixel check failed: topCore=${Array.from(
           topCorePx
-        )}, topCorona=${Array.from(topCoronaPx)}, topOuter=${Array.from(
-          topOuterPx
+        )}, topBloomOut=${Array.from(topBloomOutPx)}, topBloomIn=${Array.from(
+          topBloomInPx
+        )}, topHaloOut=${Array.from(topHaloOutPx)}, topHaloIn=${Array.from(
+          topHaloInPx
         )}, topClear=${Array.from(topClearPx)}, botCore=${Array.from(
           botCorePx
-        )}, botOuter=${Array.from(botOuterPx)}, botClear=${Array.from(botClearPx)}`
+        )}, botBloomOut=${Array.from(botBloomOutPx)}, botHaloOut=${Array.from(
+          botHaloOutPx
+        )}, botClear=${Array.from(botClearPx)}`
+      );
+    }
+
+    // 4) Combined Shadow + Glow check: dark outer shadow drawn UNDERNEATH must NEVER clip or crush the outward white bloom
+    const combinedCfg: ProjectConfig = {
+      ...barProbeCfg,
+      musicBarShadow: { enabled: true, opacity: 0.85, spread: 48 },
+      musicBarGlow: { enabled: true, color: '#FFFFFF', intensity: 100, spread: 32 },
+    };
+    const cCombined = createCanvas(cw, ch);
+    renderOverlayFrame(
+      cCombined.getContext('2d') as unknown as OverlayCanvasContext,
+      cw,
+      ch,
+      2.0,
+      combinedCfg
+    );
+    const combCtx = cCombined.getContext('2d');
+    const combCore = combCtx.getImageData(cw >> 1, barTop, 1, 1).data;
+    const combBloomOut = combCtx.getImageData(cw >> 1, barTop - 3, 1, 1).data;
+    if (
+      combCore[0] < 245 ||
+      combCore[1] < 245 ||
+      combCore[2] < 245 ||
+      combBloomOut[0] < 70 ||
+      combBloomOut[1] < 70 ||
+      combBloomOut[2] < 70
+    ) {
+      throw new Error(
+        `Dark outer shadow crushed fluorescent white bloom! combCore=${Array.from(
+          combCore
+        )}, combBloomOut=${Array.from(combBloomOut)}`
       );
     }
 
@@ -731,7 +781,7 @@ async function runSmokeTest(): Promise<void> {
       throw new Error(`End fade-out did not fade white bars to pure black: ${Array.from(endPx)}`);
     }
     console.log(
-      `[smoke-test] Row 2 Razor-Sharp Pure-White Dual-Bar Glow (#FFFFFF, intensity=75, spread=20, source-over) PASSED (topCoreAlpha=${topCorePx[3]}, corona=${topCoronaPx[3]}, outer=${topOuterPx[3]}, clearBeyond9px=0, botCoreAlpha=${botCorePx[3]}, endBlack=[0,0,0,255]).`
+      `[smoke-test] Row 2 Fluorescent Pure-White Dual-Bar Glow (#FFFFFF, intensity=100, spread=32, source-over) PASSED (coreA=${topCorePx[3]}, bloomOut=${topBloomOutPx[3]}, bloomIn=${topBloomInPx[3]}, haloOut=${topHaloOutPx[3]}, clearBeyond15px=0, combinedBloomRGB=${combBloomOut[0]}).`
     );
   }
 
@@ -908,19 +958,25 @@ async function runSmokeTest(): Promise<void> {
         !(
           subOnlySettled.litCount > 30 &&
           subOnlySettled.minX < expectedLeftMax &&
-          subOnlySettled.maxX > expectedRightMin
+          subOnlySettled.maxX > expectedRightMin &&
+          subOnlySettled.maxAlpha >= 170 &&
+          subOnlySettled.maxAlpha <= 215
         )
       ) {
         throw new Error(
-          `Procedural vector 『...』 corner brackets check failed: minX=${subOnlySettled.minX} (expected < ${expectedLeftMax.toFixed(
+          `Procedural vector 『...』 subtitle brackets / 0.75 alpha check failed: minX=${subOnlySettled.minX} (expected < ${expectedLeftMax.toFixed(
             1
-          )}), maxX=${subOnlySettled.maxX} (expected > ${expectedRightMin.toFixed(1)})`
+          )}), maxX=${subOnlySettled.maxX} (expected > ${expectedRightMin.toFixed(
+            1
+          )}), maxAlpha=${subOnlySettled.maxAlpha} (expected 170..215 for alpha=0.75)`
         );
       }
       console.log(
-        `[smoke-test] Procedural vector 『 ... 』 subtitle brackets check PASSED (span=${
+        `[smoke-test] Procedural vector 『 ... 』 subtitle brackets & alpha=0.75 check PASSED (span=${
           subOnlySettled.maxX - subOnlySettled.minX
-        }px vs text=${plainSubWidth.toFixed(1)}px).`
+        }px vs text=${plainSubWidth.toFixed(1)}px, maxAlpha=${subOnlySettled.maxAlpha}/255 ≈ ${(
+          subOnlySettled.maxAlpha / 255
+        ).toFixed(2)}).`
       );
     }
 
@@ -966,7 +1022,7 @@ async function runSmokeTest(): Promise<void> {
     }
 
     console.log(
-      `[smoke-test] Beat-Drop Choreography PASSED (V2 0.25s dissolve, linear 0.30s blur ramp, Pure Fade-In Title & — Credit —, Star -36°/s, ZERO shooting-star).`
+      `[smoke-test] Beat-Drop Choreography PASSED (V2 0.25s dissolve, linear 0.30s blur ramp, Pure Fade-In Title & — Credit —, Subtitle alpha=0.75, Star -36°/s, ZERO shooting-star).`
     );
   }
 
@@ -1061,8 +1117,8 @@ async function runSmokeTest(): Promise<void> {
     frameActivePath,
   ]);
 
-  // 4. Verify Universal Multi-Clip Editing (BGM, Video 01, Video 02, Header) + Multi-Clip FFmpeg Pipeline Parity
-  console.log('[smoke-test] 4. Verifying universal multi-clip editing (split/move/trim/duplicate/paste/delete) & FFmpeg multi-clip render...');
+  // 4. Verify Universal Multi-Clip Editing (BGM, Video 01, Video 02, Header) + Cross-Type Group Move/Delete + Multi-Clip FFmpeg Parity
+  console.log('[smoke-test] 4. Verifying universal multi-clip editing (split/move/trim/duplicate/paste/delete/unified-group) & FFmpeg multi-clip render...');
   {
     let mc: ProjectConfig = JSON.parse(JSON.stringify(testConfig)) as ProjectConfig;
     const tlLimit = 40;
@@ -1127,7 +1183,7 @@ async function runSmokeTest(): Promise<void> {
       {
         ...mc,
         musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
-        musicBarGlow: { enabled: false, color: '#FFFFFF', intensity: 0, spread: 20 },
+        musicBarGlow: { enabled: false, color: '#FFFFFF', intensity: 0, spread: 32 },
         fadeOut: { enabled: false, duration: 1, fadeVideo: false, fadeAudio: false },
       }
     );
@@ -1164,6 +1220,98 @@ async function runSmokeTest(): Promise<void> {
     }
     if (getResolvedHeaderClips(clearedCfg).length !== 0 || findActiveClipAtTime(getResolvedHeaderClips(clearedCfg), 1.0) !== null) {
       throw new Error('Deleting all header clips failed to leave empty clips=[]');
+    }
+
+    // Verify Cross-Type & Cross-Layer Unified Group Move + t=0 Clamping + Atomic Cross-Type Batch Delete
+    {
+      const mixedCfg: ProjectConfig = {
+        ...JSON.parse(JSON.stringify(mc)),
+        lyricLaneCount: 2,
+        lyrics: [
+          {
+            id: 'grp-lyr-1',
+            startTime: 2.2,
+            endTime: 3.4,
+            laneIndex: 1,
+            colorMode: 'white-all',
+            accentColor: '#FFFFFF',
+            colorTransitionProgress: 0.5,
+            colorTransitionDuration: 0.3,
+            glowIntensity: 30,
+            fontScale: 1,
+            style: createDefaultLyricStyle(),
+            lines: [createDefaultLyricLine('gl-1', 'MIXED GROUP', 2.2, 1.2)],
+          },
+        ],
+      };
+      const rBgm = getResolvedBgmClips(mixedCfg)[1];
+      const rV1 = getResolvedVideo01Clips(mixedCfg)[1];
+      const rV2 = getResolvedVideo02Clips(mixedCfg)[1];
+      const rHdr = getResolvedHeaderClips(mixedCfg)[1];
+      const lyr = mixedCfg.lyrics[0];
+
+      const groupItems = [
+        { kind: 'bgm' as const, id: rBgm.id, origStart: rBgm.timelineStart, origEnd: rBgm.timelineEnd },
+        { kind: 'video01' as const, id: rV1.id, origStart: rV1.timelineStart, origEnd: rV1.timelineEnd },
+        { kind: 'video02' as const, id: rV2.id, origStart: rV2.timelineStart, origEnd: rV2.timelineEnd },
+        { kind: 'header' as const, id: rHdr.id, origStart: rHdr.timelineStart, origEnd: rHdr.timelineEnd },
+        { kind: 'lyric' as const, id: lyr.id, origStart: lyr.startTime, origEnd: lyr.endTime, origLane: lyr.laneIndex },
+      ];
+
+      // 1) Shift all 5 mixed clips right by +1.25s synchronously (deltaLane=1 must be ignored since media is included)
+      const movedRight = moveUnifiedClipGroup(mixedCfg, groupItems, 1.25, 1, tlLimit);
+      const mBgm = getResolvedBgmClips(movedRight).find((c) => c.id === rBgm.id)!;
+      const mV1 = getResolvedVideo01Clips(movedRight).find((c) => c.id === rV1.id)!;
+      const mV2 = getResolvedVideo02Clips(movedRight).find((c) => c.id === rV2.id)!;
+      const mHdr = getResolvedHeaderClips(movedRight).find((c) => c.id === rHdr.id)!;
+      const mLyr = movedRight.lyrics.find((s) => s.id === lyr.id)!;
+
+      if (
+        Math.abs(mBgm.timelineStart - (rBgm.timelineStart + 1.25)) > 1e-3 ||
+        Math.abs(mV1.timelineStart - (rV1.timelineStart + 1.25)) > 1e-3 ||
+        Math.abs(mV2.timelineStart - (rV2.timelineStart + 1.25)) > 1e-3 ||
+        Math.abs(mHdr.timelineStart - (rHdr.timelineStart + 1.25)) > 1e-3 ||
+        Math.abs(mLyr.startTime - (lyr.startTime + 1.25)) > 1e-3
+      ) {
+        throw new Error('moveUnifiedClipGroup did not shift all 5 mixed clip types synchronously by +1.25s');
+      }
+
+      // 2) Attempt to drag left by -10s -> must clamp entire group by -minOrigStart (-1.50s from rV1) so NO clip goes < 0
+      const clampedLeft = moveUnifiedClipGroup(mixedCfg, groupItems, -10.0, 0, tlLimit);
+      const cV1 = getResolvedVideo01Clips(clampedLeft).find((c) => c.id === rV1.id)!;
+      const cBgm = getResolvedBgmClips(clampedLeft).find((c) => c.id === rBgm.id)!;
+      const cLyr = clampedLeft.lyrics.find((s) => s.id === lyr.id)!;
+      // rV1 started at 1.50s (the earliest in group), so clamped delta = -1.50s -> rBgm (1.85 -> 0.35), lyr (2.20 -> 0.70)
+      if (
+        Math.abs(cV1.timelineStart - 0) > 1e-3 ||
+        Math.abs(cBgm.timelineStart - (rBgm.timelineStart - rV1.timelineStart)) > 1e-3 ||
+        Math.abs(cLyr.startTime - (lyr.startTime - rV1.timelineStart)) > 1e-3
+      ) {
+        throw new Error(
+          `moveUnifiedClipGroup t=0 group clamp failed: cV1=${cV1.timelineStart}, cBgm=${cBgm.timelineStart}, cLyr=${cLyr.startTime}`
+        );
+      }
+
+      // 3) Atomic cross-type batch deletion removes all 5 mixed clips in 1 call
+      const deletedMix = deleteUnifiedClipGroup(mixedCfg, [
+        `bgm:${rBgm.id}`,
+        `video01:${rV1.id}`,
+        `video02:${rV2.id}`,
+        `header:${rHdr.id}`,
+        `lyric:${lyr.id}`,
+      ]);
+      if (
+        getResolvedBgmClips(deletedMix).length !== 1 ||
+        getResolvedVideo01Clips(deletedMix).length !== 1 ||
+        getResolvedVideo02Clips(deletedMix).length !== 1 ||
+        getResolvedHeaderClips(deletedMix).length !== 1 ||
+        deletedMix.lyrics.length !== 0
+      ) {
+        throw new Error('deleteUnifiedClipGroup failed atomic cross-type batch delete');
+      }
+      console.log(
+        '[smoke-test] Cross-Type & Cross-Layer Unified Group Move (+1.25s sync, t=0 clamp) & Atomic Batch Delete PASSED.'
+      );
     }
 
     // Run real multi-clip FFmpeg + Skia render at 1080p @ 30fps (fast verification of complex filtergraph)
@@ -1216,7 +1364,7 @@ async function runSmokeTest(): Promise<void> {
   }
 
   console.log(
-    '[smoke-test] SUCCESS! All 4K 60fps & Universal Multi-Clip assertions passed (razor-sharp white dual-bar glow spread=20, 3-line Editorial Header, T0 drop choreography, multi-clip BGM/V1/V2/Header verified via ffprobe H.264 + AAC).'
+    '[smoke-test] SUCCESS! All 4K 60fps & Universal Multi-Clip assertions passed (fluorescent white dual-bar glow spread=32, Subtitle alpha=0.75, cross-type group move/delete, 3-line Editorial Header, T0 drop choreography, multi-clip BGM/V1/V2/Header verified via ffprobe H.264 + AAC).'
   );
   console.log(`  - Pre-blur frame  : ${framePrePath}`);
   console.log(`  - Active 4K frame : ${frameActivePath}`);
