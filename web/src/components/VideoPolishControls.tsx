@@ -33,9 +33,9 @@ interface VideoPolishControlsProps {
 
 const BACKLIT_GLOW_SWATCHES = [
   { hex: '#FFFFFF', label: 'Trắng tinh khiết (Mặc định)' },
-  { hex: '#7EF2A8', label: 'Xanh bạc hà Spotify' },
-  { hex: '#67E8F9', label: 'Xanh băng dịu' },
-  { hex: '#FDE68A', label: 'Trắng ngọc ấm' },
+  { hex: '#F4F8FF', label: 'Trắng lạnh neon' },
+  { hex: '#FFF8EE', label: 'Trắng ngọc ấm' },
+  { hex: '#E8F2FF', label: 'Trắng ánh băng' },
 ];
 
 export default function VideoPolishControls({

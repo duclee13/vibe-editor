@@ -530,10 +530,11 @@ export function resolveMusicBarGlow(
     const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
     return Math.min(max, Math.max(min, n));
   };
-  const rawColor = typeof raw?.color === 'string' ? raw.color.trim() : '';
-  const validHex = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(rawColor)
-    ? rawColor.toUpperCase()
-    : DEFAULT_MUSIC_BAR_GLOW.color;
+  const rawColor = typeof raw?.color === 'string' ? raw.color.trim().toUpperCase() : '';
+  const validHex =
+    /^#([0-9A-F]{3}|[0-9A-F]{6})$/.test(rawColor) && rawColor !== '#7EF2A8'
+      ? rawColor
+      : DEFAULT_MUSIC_BAR_GLOW.color;
   return {
     enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_MUSIC_BAR_GLOW.enabled,
     color: validHex,

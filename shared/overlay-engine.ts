@@ -455,10 +455,11 @@ export function drawMusicBarOuterShadow(
 }
 
 /**
- * Draws 2 procedural soft, luminous white fluorescent/neon horizontal light bars at Row 2 top (20%)
- * and Row 2 bottom (40%) with silky 3-layer outward bloom (outer airy halo ±32*s, inner creamy
- * bloom ±12*s, and softly feathered ~3.2*s pure-white core where s = height / 1080), rendered strictly
- * on top of the dark outer shadow via standard `source-over` compositing for 100% Web ↔ 4K Skia parity.
+ * Draws 2 resolution-independent smooth 3-Gaussian luminous white neon light bars at Row 2 top
+ * (`yTop = H * 0.20`) and bottom (`yBot = H * 0.40`), each spanning `±0.105 * H` across full width
+ * with 41 evenly spaced gradient stops and zero hard core step.
+ * Rendered AFTER blurred Video 01, dark outer shadow, and Video 02 strip with NO clipping rect
+ * and standard `source-over` compositing for 100% Web Preview ↔ 4K Skia parity.
  */
 export function drawMusicBarBacklitGlow(
   ctx: OverlayCanvasContext,
@@ -471,26 +472,13 @@ export function drawMusicBarBacklitGlow(
   const glow = resolveMusicBarGlow(config.musicBarGlow);
   if (!glow.enabled) return;
 
-  const k = clamp(glow.intensity / 100, 0, 1) * clamp(activeLayerAlpha, 0, 1);
-  if (k <= 0.002) return;
+  const barOpacity = clamp(glow.intensity / 100, 0, 1) * clamp(activeLayerAlpha, 0, 1);
+  if (barOpacity <= 0.002) return;
 
-  const s = height / 1080;
-  const spreadScale = clamp(glow.spread, 8, 100) / 32;
-  if (spreadScale <= 0.05) return;
-
-  const barRect = computeActiveBarRect(width, height, config.activeBar);
-  const barTop = barRect.y;
-  const barBottom = barRect.y + barRect.height;
+  const yTop = height * MUSIC_BAR_ROW_TOP_NORM; // H * 0.20
+  const yBot = height * (MUSIC_BAR_ROW_TOP_NORM + MUSIC_BAR_ROW_HEIGHT_NORM); // H * 0.40
+  const halfSpan = height * 0.105;
   const rgb = hexToRgb(glow.color || '#FFFFFF');
-  const pureWhite: RgbColor = { r: 255, g: 255, b: 255 };
-
-  // Reference fluorescent glow geometry (s = frameHeight / 1080):
-  // - Outer airy ambient halo: ±32 * s px
-  // - Inner creamy bloom:      ±12 * s px
-  // - Soft feathered core:     ~3.2 * s px bright core with soft vertical shoulders (±2.4 * s px span)
-  const outerHalf = Math.max(4, 32 * s * spreadScale);
-  const innerHalf = Math.max(2, 12 * s * spreadScale);
-  const coreSpanHalf = Math.max(1.6, 2.4 * s);
 
   ctx.save();
   ctx.globalAlpha = 1;
@@ -502,49 +490,23 @@ export function drawMusicBarBacklitGlow(
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 
-  for (const yCenter of [barTop, barBottom]) {
-    // Layer 1: Outer airy ambient halo (±32 * s px — 0.24 -> 0.06 -> 0, bleeding outside & subtly inside Row 2)
-    const outerTop = yCenter - outerHalf;
-    const outerGrad = ctx.createLinearGradient(0, outerTop, 0, yCenter + outerHalf);
-    outerGrad.addColorStop(0.0, rgbString(rgb, 0));
-    outerGrad.addColorStop(0.14, rgbString(rgb, 0.02 * k));
-    outerGrad.addColorStop(0.25, rgbString(rgb, 0.06 * k));
-    outerGrad.addColorStop(0.38, rgbString(rgb, 0.15 * k));
-    outerGrad.addColorStop(0.5, rgbString(rgb, 0.24 * k));
-    outerGrad.addColorStop(0.62, rgbString(rgb, 0.15 * k));
-    outerGrad.addColorStop(0.75, rgbString(rgb, 0.06 * k));
-    outerGrad.addColorStop(0.86, rgbString(rgb, 0.02 * k));
-    outerGrad.addColorStop(1.0, rgbString(rgb, 0));
-    ctx.fillStyle = outerGrad;
-    ctx.fillRect(0, outerTop, width, outerHalf * 2);
-
-    // Layer 2: Inner creamy bloom (±12 * s px — 0.65 -> 0.18 -> 0)
-    const innerTop = yCenter - innerHalf;
-    const innerGrad = ctx.createLinearGradient(0, innerTop, 0, yCenter + innerHalf);
-    innerGrad.addColorStop(0.0, rgbString(rgb, 0));
-    innerGrad.addColorStop(0.12, rgbString(rgb, 0.06 * k));
-    innerGrad.addColorStop(0.25, rgbString(rgb, 0.18 * k));
-    innerGrad.addColorStop(0.38, rgbString(rgb, 0.42 * k));
-    innerGrad.addColorStop(0.5, rgbString(rgb, 0.65 * k));
-    innerGrad.addColorStop(0.62, rgbString(rgb, 0.42 * k));
-    innerGrad.addColorStop(0.75, rgbString(rgb, 0.18 * k));
-    innerGrad.addColorStop(0.88, rgbString(rgb, 0.06 * k));
-    innerGrad.addColorStop(1.0, rgbString(rgb, 0));
-    ctx.fillStyle = innerGrad;
-    ctx.fillRect(0, innerTop, width, innerHalf * 2);
-
-    // Layer 3: Soft bright fluorescent pure-white core (~3.2 * s px solid body with feathered edges)
-    const coreTop = yCenter - coreSpanHalf;
-    const coreGrad = ctx.createLinearGradient(0, coreTop, 0, yCenter + coreSpanHalf);
-    coreGrad.addColorStop(0.0, rgbString(pureWhite, 0));
-    coreGrad.addColorStop(0.17, rgbString(pureWhite, 0.9 * k));
-    coreGrad.addColorStop(0.3, rgbString(pureWhite, 0.98 * k));
-    coreGrad.addColorStop(0.5, rgbString(pureWhite, 1.0 * k));
-    coreGrad.addColorStop(0.7, rgbString(pureWhite, 0.98 * k));
-    coreGrad.addColorStop(0.83, rgbString(pureWhite, 0.9 * k));
-    coreGrad.addColorStop(1.0, rgbString(pureWhite, 0));
-    ctx.fillStyle = coreGrad;
-    ctx.fillRect(0, coreTop, width, coreSpanHalf * 2);
+  const stopIntervals = 40; // 41 evenly spaced stops: t = 0.0 .. 1.0, step 0.025
+  for (const yBar of [yTop, yBot]) {
+    const yStart = yBar - halfSpan;
+    const yEnd = yBar + halfSpan;
+    const grad = ctx.createLinearGradient(0, yStart, 0, yEnd);
+    for (let i = 0; i <= stopIntervals; i++) {
+      const t = i / stopIntervals;
+      const d = Math.abs(t - 0.5) * 2 * 0.105;
+      const core = Math.exp(-Math.pow(d / 0.0055, 2));
+      const inner = 0.62 * Math.exp(-Math.pow(d / 0.022, 2));
+      const outer = 0.28 * Math.exp(-Math.pow(d / 0.056, 2));
+      const edgeFade = Math.max(0, 1 - Math.pow(d / 0.105, 4));
+      const alpha = Math.min(1, (core + inner + outer) * edgeFade) * barOpacity;
+      grad.addColorStop(t, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(4)})`);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, yStart, width, halfSpan * 2);
   }
 
   ctx.restore();

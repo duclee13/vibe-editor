@@ -652,7 +652,7 @@ async function runSmokeTest(): Promise<void> {
       `[smoke-test] Row 2 Music Bar outer shadow check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
     );
 
-    // 3) Dedicated Procedural Fluorescent Pure-White Dual-Bar 3-Layer Glow check (#FFFFFF, intensity=100, spread=32, source-over)
+    // 3) Dedicated Smooth 3-Gaussian Neon Tube Dual-Bar Glow check (41 stops, halfSpan = H * 0.105, source-over)
     const glowOnlyCfg: ProjectConfig = {
       ...barProbeCfg,
       musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
@@ -682,55 +682,79 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg
     );
     const gCtx = cGlowAct.getContext('2d');
-    // At cw=540, ch=402 (s=ch/1080=0.3722, spread=32): coreSpanHalf=1.6px, innerHalf=4.47px, outerHalf=11.91px
-    // Note: integer pixel y samples center y+0.5, so barTop-3 (barTop-2.5) is exact mirror of barTop+2 (barTop+2.5)
-    const topCorePx = gCtx.getImageData(cw >> 1, barTop, 1, 1).data;
-    const topBloomOutPx = gCtx.getImageData(cw >> 1, barTop - 3, 1, 1).data;
-    const topBloomInPx = gCtx.getImageData(cw >> 1, barTop + 2, 1, 1).data;
-    const topHaloOutPx = gCtx.getImageData(cw >> 1, barTop - 8, 1, 1).data;
-    const topHaloInPx = gCtx.getImageData(cw >> 1, barTop + 7, 1, 1).data;
-    const topClearPx = gCtx.getImageData(cw >> 1, barTop - 15, 1, 1).data;
-    const botCorePx = gCtx.getImageData(cw >> 1, barBottom, 1, 1).data;
-    const botBloomOutPx = gCtx.getImageData(cw >> 1, barBottom + 2, 1, 1).data;
-    const botHaloOutPx = gCtx.getImageData(cw >> 1, barBottom + 7, 1, 1).data;
-    const botClearPx = gCtx.getImageData(cw >> 1, barBottom + 15, 1, 1).data;
+    // At cw=540, ch=402: yTop=80.4, yBot=160.8, halfSpan=42.21px (10.5% H)
+    const yTopInt = Math.round(ch * 0.2);
+    const yBotInt = Math.round(ch * 0.4);
+    const topCorePx = gCtx.getImageData(cw >> 1, yTopInt, 1, 1).data;
+    const topInnerOutPx = gCtx.getImageData(cw >> 1, yTopInt - 9, 1, 1).data; // ~2.2% H outward
+    const topInnerInPx = gCtx.getImageData(cw >> 1, yTopInt + 9, 1, 1).data; // ~2.2% H inward (Row 2)
+    const topOuterOutPx = gCtx.getImageData(cw >> 1, yTopInt - 22, 1, 1).data; // ~5.5% H outward
+    const topOuterInPx = gCtx.getImageData(cw >> 1, yTopInt + 22, 1, 1).data; // ~5.5% H inward
+    const topClearPx = gCtx.getImageData(cw >> 1, yTopInt - 45, 1, 1).data; // > 10.5% H -> 0
+    const botCorePx = gCtx.getImageData(cw >> 1, yBotInt, 1, 1).data;
+    const botInnerOutPx = gCtx.getImageData(cw >> 1, yBotInt + 9, 1, 1).data;
+    const botOuterOutPx = gCtx.getImageData(cw >> 1, yBotInt + 22, 1, 1).data;
+    const botClearPx = gCtx.getImageData(cw >> 1, yBotInt + 45, 1, 1).data;
 
     if (
       !(
-        topCorePx[0] >= 250 &&
-        topCorePx[1] >= 250 &&
-        topCorePx[2] >= 250 &&
-        topCorePx[3] >= 245 &&
-        topCorePx[3] > topBloomOutPx[3] &&
-        topBloomOutPx[3] >= 55 &&
-        topBloomInPx[3] >= 55 &&
-        topBloomOutPx[3] > topHaloOutPx[3] &&
-        topHaloOutPx[3] >= 6 &&
-        topHaloInPx[3] >= 6 &&
+        topCorePx[0] === 255 &&
+        topCorePx[1] === 255 &&
+        topCorePx[2] === 255 &&
+        topCorePx[3] >= 253 &&
+        topCorePx[3] > topInnerOutPx[3] &&
+        topInnerOutPx[3] >= 95 &&
+        topInnerInPx[3] >= 95 &&
+        topInnerOutPx[3] > topOuterOutPx[3] &&
+        topOuterOutPx[3] >= 18 &&
+        topOuterInPx[3] >= 18 &&
         topClearPx[3] === 0 &&
-        botCorePx[0] >= 250 &&
-        botCorePx[1] >= 250 &&
-        botCorePx[2] >= 250 &&
-        botCorePx[3] >= 245 &&
-        botCorePx[3] > botBloomOutPx[3] &&
-        botBloomOutPx[3] >= 55 &&
-        botBloomOutPx[3] > botHaloOutPx[3] &&
-        botHaloOutPx[3] >= 6 &&
+        botCorePx[0] === 255 &&
+        botCorePx[1] === 255 &&
+        botCorePx[2] === 255 &&
+        botCorePx[3] >= 253 &&
+        botCorePx[3] > botInnerOutPx[3] &&
+        botInnerOutPx[3] >= 95 &&
+        botInnerOutPx[3] > botOuterOutPx[3] &&
+        botOuterOutPx[3] >= 18 &&
         botClearPx[3] === 0
       )
     ) {
       throw new Error(
-        `Fluorescent white dual-bar glow pixel check failed: topCore=${Array.from(
+        `3-Gaussian neon dual-bar glow pixel check failed: topCore=${Array.from(
           topCorePx
-        )}, topBloomOut=${Array.from(topBloomOutPx)}, topBloomIn=${Array.from(
-          topBloomInPx
-        )}, topHaloOut=${Array.from(topHaloOutPx)}, topHaloIn=${Array.from(
-          topHaloInPx
+        )}, topInnerOut=${Array.from(topInnerOutPx)}, topInnerIn=${Array.from(
+          topInnerInPx
+        )}, topOuterOut=${Array.from(topOuterOutPx)}, topOuterIn=${Array.from(
+          topOuterInPx
         )}, topClear=${Array.from(topClearPx)}, botCore=${Array.from(
           botCorePx
-        )}, botBloomOut=${Array.from(botBloomOutPx)}, botHaloOut=${Array.from(
-          botHaloOutPx
+        )}, botInnerOut=${Array.from(botInnerOutPx)}, botOuterOut=${Array.from(
+          botOuterOutPx
         )}, botClear=${Array.from(botClearPx)}`
+      );
+    }
+
+    // 3b) 4K-Height (H=2860) Smoothness Verification: zero harsh 2px step (e.g. old 217->113 cliff), exact 255 peak, wide ±10.5% H tail
+    const c4kStrip = createCanvas(8, 2860);
+    renderOverlayFrame(
+      c4kStrip.getContext('2d') as unknown as OverlayCanvasContext,
+      8,
+      2860,
+      2.0,
+      glowOnlyCfg
+    );
+    const col4k = c4kStrip.getContext('2d').getImageData(4, 0, 1, 2860).data;
+    const peak4kTop = col4k[572 * 4 + 3];
+    const peak4kBot = col4k[1144 * 4 + 3];
+    let maxAdjacentStep4k = 0;
+    for (let y = 260; y <= 1460; y++) {
+      const diff = Math.abs(col4k[y * 4 + 3] - col4k[(y - 1) * 4 + 3]);
+      if (diff > maxAdjacentStep4k) maxAdjacentStep4k = diff;
+    }
+    if (peak4kTop !== 255 || peak4kBot !== 255 || maxAdjacentStep4k > 8) {
+      throw new Error(
+        `4K smooth 3-Gaussian profile check failed: peakTop=${peak4kTop}, peakBot=${peak4kBot}, maxAdjacentStep=${maxAdjacentStep4k}`
       );
     }
 
@@ -749,18 +773,18 @@ async function runSmokeTest(): Promise<void> {
       combinedCfg
     );
     const combCtx = cCombined.getContext('2d');
-    const combCore = combCtx.getImageData(cw >> 1, barTop, 1, 1).data;
-    const combBloomOut = combCtx.getImageData(cw >> 1, barTop - 3, 1, 1).data;
+    const combCore = combCtx.getImageData(cw >> 1, yTopInt, 1, 1).data;
+    const combBloomOut = combCtx.getImageData(cw >> 1, yTopInt - 4, 1, 1).data;
     if (
-      combCore[0] < 245 ||
-      combCore[1] < 245 ||
-      combCore[2] < 245 ||
-      combBloomOut[0] < 70 ||
-      combBloomOut[1] < 70 ||
-      combBloomOut[2] < 70
+      combCore[0] < 250 ||
+      combCore[1] < 250 ||
+      combCore[2] < 250 ||
+      combBloomOut[0] < 190 ||
+      combBloomOut[1] < 190 ||
+      combBloomOut[2] < 190
     ) {
       throw new Error(
-        `Dark outer shadow crushed fluorescent white bloom! combCore=${Array.from(
+        `Dark outer shadow crushed 3-Gaussian white bloom! combCore=${Array.from(
           combCore
         )}, combBloomOut=${Array.from(combBloomOut)}`
       );
@@ -776,12 +800,12 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg,
       { applyBlackFadeInCanvas: true }
     );
-    const endPx = cGlowEnd.getContext('2d').getImageData(cw >> 1, barTop, 1, 1).data;
+    const endPx = cGlowEnd.getContext('2d').getImageData(cw >> 1, yTopInt, 1, 1).data;
     if (endPx[0] !== 0 || endPx[1] !== 0 || endPx[2] !== 0 || endPx[3] !== 255) {
       throw new Error(`End fade-out did not fade white bars to pure black: ${Array.from(endPx)}`);
     }
     console.log(
-      `[smoke-test] Row 2 Fluorescent Pure-White Dual-Bar Glow (#FFFFFF, intensity=100, spread=32, source-over) PASSED (coreA=${topCorePx[3]}, bloomOut=${topBloomOutPx[3]}, bloomIn=${topBloomInPx[3]}, haloOut=${topHaloOutPx[3]}, clearBeyond15px=0, combinedBloomRGB=${combBloomOut[0]}).`
+      `[smoke-test] Row 2 Smooth 3-Gaussian Neon Dual-Bar Glow (41 stops, halfSpan=10.5%H, source-over) PASSED (coreA=${topCorePx[3]}, innerOut=${topInnerOutPx[3]}, innerIn=${topInnerInPx[3]}, outerOut=${topOuterOutPx[3]}, 4K peak=${peak4kTop}/${peak4kBot}, max4kStep=${maxAdjacentStep4k}/px, combinedBloomRGB=${combBloomOut[0]}).`
     );
   }
 
