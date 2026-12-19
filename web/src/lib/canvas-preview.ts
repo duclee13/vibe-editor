@@ -16,6 +16,8 @@ import {
   OverlayCanvasContext,
   computeActiveBarRect,
   computeTimelineEnvelope,
+  drawMusicBarBacklitGlow,
+  drawMusicBarOuterShadow,
   renderOverlayFrame,
 } from '../../../shared/overlay-engine';
 
@@ -1100,9 +1102,28 @@ export function renderLiveCompositePreview(
       config,
       envelope.activeLayerAlpha
     );
+
+    // 1b. Row 2 Outer Shadow & Sheer Outward White Backlit Glow sit strictly UNDERNEATH Video 02
+    const overlayCtx = ctx as unknown as OverlayCanvasContext;
+    drawMusicBarOuterShadow(
+      overlayCtx,
+      width,
+      height,
+      scale1080,
+      envelope.activeLayerAlpha,
+      config
+    );
+    drawMusicBarBacklitGlow(
+      overlayCtx,
+      width,
+      height,
+      scale1080,
+      envelope.activeLayerAlpha,
+      config
+    );
   }
 
-  // 2. Smooth 0.25s Video 02 Row 2 dissolve over [T0, T0 + 0.25s] right on top of Video 01
+  // 2. Smooth 0.25s Video 02 Row 2 dissolve over [T0, T0 + 0.25s] cleanly ON TOP of the backlit glow
   if (envelope.video02Alpha > 0.002) {
     const barRect = computeActiveBarRect(width, height, config.activeBar);
     const offsetXPx = (config.activeBar.video2OffsetX || 0) * scale1080;
@@ -1143,6 +1164,7 @@ export function renderLiveCompositePreview(
     },
     clearCanvas: false,
     applyBlackFadeInCanvas: true,
+    skipMusicBarBackdrop: true,
   });
 }
 

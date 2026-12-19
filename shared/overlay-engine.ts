@@ -455,11 +455,12 @@ export function drawMusicBarOuterShadow(
 }
 
 /**
- * Draws 2 resolution-independent smooth 3-Gaussian luminous white neon light bars at Row 2 top
- * (`yTop = H * 0.20`) and bottom (`yBot = H * 0.40`), each spanning `±0.105 * H` across full width
- * with 41 evenly spaced gradient stops and zero hard core step.
- * Rendered AFTER blurred Video 01, dark outer shadow, and Video 02 strip with NO clipping rect
- * and standard `source-over` compositing for 100% Web Preview ↔ 4K Skia parity.
+ * Draws 2 resolution-independent sheer white backlit halos radiating STRICTLY OUTWARD from Row 2
+ * boundaries (`yTop = barRect.y ≈ H * 0.20` upward to `yTop - 0.15*H`, and `yBot = barRect.y + barRect.height ≈ H * 0.40`
+ * downward to `yBot + 0.15*H`), leaving the Row 2 interior `y ∈ [yTop, yBot)` 100% untouched (alpha = 0)
+ * so album art and Spotify text stay crisp with zero white haze.
+ * Uses a smooth, sheer, non-clamped 41-stop 3-layer exponential falloff with standard `source-over`
+ * compositing for pixel-identical parity between Browser Preview (drawn underneath Video 02) and 4K Skia.
  */
 export function drawMusicBarBacklitGlow(
   ctx: OverlayCanvasContext,
@@ -475,10 +476,25 @@ export function drawMusicBarBacklitGlow(
   const barOpacity = clamp(glow.intensity / 100, 0, 1) * clamp(activeLayerAlpha, 0, 1);
   if (barOpacity <= 0.002) return;
 
-  const yTop = height * MUSIC_BAR_ROW_TOP_NORM; // H * 0.20
-  const yBot = height * (MUSIC_BAR_ROW_TOP_NORM + MUSIC_BAR_ROW_HEIGHT_NORM); // H * 0.40
-  const halfSpan = height * 0.105;
+  const barRect = computeActiveBarRect(width, height, config.activeBar);
+  const yTop = barRect.y; // Exact Row 2 top pixel boundary (H * 0.20)
+  const yBot = barRect.y + barRect.height; // Exact Row 2 bottom pixel boundary (H * 0.40)
+  const halfSpan = height * 0.15;
   const rgb = hexToRgb(glow.color || '#FFFFFF');
+
+  const addOutwardSheerStops = (grad: CanvasGradient): void => {
+    const stopIntervals = 40; // 41 evenly spaced stops: t = 0.0 (edge) .. 1.0 (0.15 * H)
+    for (let i = 0; i <= stopIntervals; i++) {
+      const t = i / stopIntervals;
+      const d = t * 0.15;
+      const rim = 0.42 * Math.exp(-Math.pow(d / 0.008, 1.6));
+      const mid = 0.26 * Math.exp(-Math.pow(d / 0.032, 1.5));
+      const far = 0.14 * Math.exp(-Math.pow(d / 0.085, 1.4));
+      const edgeFade = Math.max(0, 1 - Math.pow(d / 0.15, 3));
+      const alpha = Math.min(0.85, (rim + mid + far) * edgeFade) * barOpacity;
+      grad.addColorStop(t, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(4)})`);
+    }
+  };
 
   ctx.save();
   ctx.globalAlpha = 1;
@@ -490,23 +506,24 @@ export function drawMusicBarBacklitGlow(
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 
-  const stopIntervals = 40; // 41 evenly spaced stops: t = 0.0 .. 1.0, step 0.025
-  for (const yBar of [yTop, yBot]) {
-    const yStart = yBar - halfSpan;
-    const yEnd = yBar + halfSpan;
-    const grad = ctx.createLinearGradient(0, yStart, 0, yEnd);
-    for (let i = 0; i <= stopIntervals; i++) {
-      const t = i / stopIntervals;
-      const d = Math.abs(t - 0.5) * 2 * 0.105;
-      const core = Math.exp(-Math.pow(d / 0.0055, 2));
-      const inner = 0.62 * Math.exp(-Math.pow(d / 0.022, 2));
-      const outer = 0.28 * Math.exp(-Math.pow(d / 0.056, 2));
-      const edgeFade = Math.max(0, 1 - Math.pow(d / 0.105, 4));
-      const alpha = Math.min(1, (core + inner + outer) * edgeFade) * barOpacity;
-      grad.addColorStop(t, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(4)})`);
-    }
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, yStart, width, halfSpan * 2);
+  // 1. Top backlit halo: strictly upward y in [yTop - halfSpan, yTop) — ZERO pixels below yTop
+  const topStart = Math.max(0, yTop - halfSpan);
+  const topH = yTop - topStart;
+  if (topH > 0.5) {
+    const topGrad = ctx.createLinearGradient(0, yTop, 0, yTop - halfSpan);
+    addOutwardSheerStops(topGrad);
+    ctx.fillStyle = topGrad;
+    ctx.fillRect(0, topStart, width, topH);
+  }
+
+  // 2. Bottom backlit halo: strictly downward y in [yBot, yBot + halfSpan] — ZERO pixels above yBot
+  const bottomEnd = Math.min(height, yBot + halfSpan);
+  const bottomH = bottomEnd - yBot;
+  if (bottomH > 0.5) {
+    const bottomGrad = ctx.createLinearGradient(0, yBot, 0, yBot + halfSpan);
+    addOutwardSheerStops(bottomGrad);
+    ctx.fillStyle = bottomGrad;
+    ctx.fillRect(0, yBot, width, bottomH);
   }
 
   ctx.restore();
@@ -1992,6 +2009,8 @@ export function renderOverlayFrame(
     fontFamilies?: OverlayFontFamilies;
     clearCanvas?: boolean;
     applyBlackFadeInCanvas?: boolean;
+    /** Set true when caller already rendered Row 2 shadow & backlit glow underneath Video 02 */
+    skipMusicBarBackdrop?: boolean;
   }
 ): TimelineEnvelope {
   const fontFamily = options?.fontFamily ?? '"Montserrat", sans-serif';
@@ -2008,25 +2027,27 @@ export function renderOverlayFrame(
 
   const envelope = computeTimelineEnvelope(timeSec, config);
 
-  // Elevated Top & Bottom Soft Outer Shadow strictly outside Row 2 Music Bar (synced to activeLayerAlpha)
-  drawMusicBarOuterShadow(
-    ctx,
-    width,
-    height,
-    scale1080,
-    envelope.activeLayerAlpha,
-    config
-  );
+  if (!options?.skipMusicBarBackdrop) {
+    // Elevated Top & Bottom Soft Outer Shadow strictly outside Row 2 Music Bar (synced to activeLayerAlpha)
+    drawMusicBarOuterShadow(
+      ctx,
+      width,
+      height,
+      scale1080,
+      envelope.activeLayerAlpha,
+      config
+    );
 
-  // Pure-White 3-Layer Procedural Dual Light Bars at Row 2 top (20%) & bottom (40%) (source-over 4K parity)
-  drawMusicBarBacklitGlow(
-    ctx,
-    width,
-    height,
-    scale1080,
-    envelope.activeLayerAlpha,
-    config
-  );
+    // Sheer Outward-Only White Backlit Halos strictly outside Row 2 boundaries (source-over 4K parity)
+    drawMusicBarBacklitGlow(
+      ctx,
+      width,
+      height,
+      scale1080,
+      envelope.activeLayerAlpha,
+      config
+    );
+  }
 
   // Editorial 2-Line / 3-Line Header + Pure Fade-In Intro + Slow Rotating 5-point Star
   drawHeaderAndStar(

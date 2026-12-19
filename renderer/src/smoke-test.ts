@@ -652,7 +652,7 @@ async function runSmokeTest(): Promise<void> {
       `[smoke-test] Row 2 Music Bar outer shadow check PASSED (topAlpha=${topEdgeAlpha}, bottomAlpha=${bottomEdgeAlpha}, interiorAlpha=0).`
     );
 
-    // 3) Dedicated Smooth 3-Gaussian Neon Tube Dual-Bar Glow check (41 stops, halfSpan = H * 0.105, source-over)
+    // 3) Dedicated Outward-Only Sheer White Backlit Glow check (41 stops, halfSpan = H * 0.15, zero Row 2 interior haze, source-over)
     const glowOnlyCfg: ProjectConfig = {
       ...barProbeCfg,
       musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
@@ -668,9 +668,9 @@ async function runSmokeTest(): Promise<void> {
       0.9, // < T0 + 0.12s (0.85 + 0.12 = 0.97s) -> must be ZERO glow before beat drop ramp!
       glowOnlyCfg
     );
-    const preGlowPx = cGlowPre.getContext('2d').getImageData(cw >> 1, barTop, 1, 1).data;
+    const preGlowPx = cGlowPre.getContext('2d').getImageData(cw >> 1, barTop - 1, 1, 1).data;
     if (preGlowPx[3] !== 0) {
-      throw new Error(`Dual-bar white glow appeared before T0+0.12s ramp: alpha=${preGlowPx[3]}`);
+      throw new Error(`Backlit white glow appeared before T0+0.12s ramp: alpha=${preGlowPx[3]}`);
     }
 
     const cGlowAct = createCanvas(cw, ch);
@@ -682,60 +682,70 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg
     );
     const gCtx = cGlowAct.getContext('2d');
-    // At cw=540, ch=402: yTop=80.4, yBot=160.8, halfSpan=42.21px (10.5% H)
-    const yTopInt = Math.round(ch * 0.2);
-    const yBotInt = Math.round(ch * 0.4);
-    const topCorePx = gCtx.getImageData(cw >> 1, yTopInt, 1, 1).data;
-    const topInnerOutPx = gCtx.getImageData(cw >> 1, yTopInt - 9, 1, 1).data; // ~2.2% H outward
-    const topInnerInPx = gCtx.getImageData(cw >> 1, yTopInt + 9, 1, 1).data; // ~2.2% H inward (Row 2)
-    const topOuterOutPx = gCtx.getImageData(cw >> 1, yTopInt - 22, 1, 1).data; // ~5.5% H outward
-    const topOuterInPx = gCtx.getImageData(cw >> 1, yTopInt + 22, 1, 1).data; // ~5.5% H inward
-    const topClearPx = gCtx.getImageData(cw >> 1, yTopInt - 45, 1, 1).data; // > 10.5% H -> 0
-    const botCorePx = gCtx.getImageData(cw >> 1, yBotInt, 1, 1).data;
-    const botInnerOutPx = gCtx.getImageData(cw >> 1, yBotInt + 9, 1, 1).data;
-    const botOuterOutPx = gCtx.getImageData(cw >> 1, yBotInt + 22, 1, 1).data;
-    const botClearPx = gCtx.getImageData(cw >> 1, yBotInt + 45, 1, 1).data;
+    // At cw=540, ch=402: barTop=80, barBottom=160, halfSpan=60.3px (15% H)
+    // Interior Row 2 [barTop, barBottom) MUST have ZERO white haze (alpha === 0)
+    const inTopPx = gCtx.getImageData(cw >> 1, barTop, 1, 1).data;
+    const inMidPx = gCtx.getImageData(cw >> 1, Math.round((barTop + barBottom) / 2), 1, 1).data;
+    const inBotPx = gCtx.getImageData(cw >> 1, barBottom - 1, 1, 1).data;
+
+    // Outward sheer halo from barTop upward and barBottom downward
+    const topEdgePx = gCtx.getImageData(cw >> 1, barTop - 1, 1, 1).data; // ~0.12% H -> soft peak ~0.78-0.82 (195..215)
+    const topMidPx = gCtx.getImageData(cw >> 1, barTop - 5, 1, 1).data; // ~1.1% H -> ~0.41 (~105)
+    const topFarPx = gCtx.getImageData(cw >> 1, barTop - 20, 1, 1).data; // ~4.9% H -> ~0.12 (~31)
+    const topTailPx = gCtx.getImageData(cw >> 1, barTop - 40, 1, 1).data; // ~9.8% H -> ~0.03 (~7)
+    const topClearPx = gCtx.getImageData(cw >> 1, barTop - 64, 1, 1).data; // > 15% H -> 0
+    const botEdgePx = gCtx.getImageData(cw >> 1, barBottom, 1, 1).data;
+    const botMidPx = gCtx.getImageData(cw >> 1, barBottom + 4, 1, 1).data;
+    const botFarPx = gCtx.getImageData(cw >> 1, barBottom + 19, 1, 1).data;
+    const botClearPx = gCtx.getImageData(cw >> 1, barBottom + 64, 1, 1).data;
 
     if (
       !(
-        topCorePx[0] === 255 &&
-        topCorePx[1] === 255 &&
-        topCorePx[2] === 255 &&
-        topCorePx[3] >= 253 &&
-        topCorePx[3] > topInnerOutPx[3] &&
-        topInnerOutPx[3] >= 95 &&
-        topInnerInPx[3] >= 95 &&
-        topInnerOutPx[3] > topOuterOutPx[3] &&
-        topOuterOutPx[3] >= 18 &&
-        topOuterInPx[3] >= 18 &&
+        inTopPx[3] === 0 &&
+        inMidPx[3] === 0 &&
+        inBotPx[3] === 0 &&
+        topEdgePx[0] === 255 &&
+        topEdgePx[1] === 255 &&
+        topEdgePx[2] === 255 &&
+        topEdgePx[3] >= 180 &&
+        topEdgePx[3] <= 218 &&
+        topEdgePx[3] > topMidPx[3] &&
+        topMidPx[3] >= 85 &&
+        topMidPx[3] <= 135 &&
+        topMidPx[3] > topFarPx[3] &&
+        topFarPx[3] >= 22 &&
+        topFarPx[3] > topTailPx[3] &&
+        topTailPx[3] >= 4 &&
         topClearPx[3] === 0 &&
-        botCorePx[0] === 255 &&
-        botCorePx[1] === 255 &&
-        botCorePx[2] === 255 &&
-        botCorePx[3] >= 253 &&
-        botCorePx[3] > botInnerOutPx[3] &&
-        botInnerOutPx[3] >= 95 &&
-        botInnerOutPx[3] > botOuterOutPx[3] &&
-        botOuterOutPx[3] >= 18 &&
+        botEdgePx[0] === 255 &&
+        botEdgePx[1] === 255 &&
+        botEdgePx[2] === 255 &&
+        botEdgePx[3] >= 180 &&
+        botEdgePx[3] <= 218 &&
+        botEdgePx[3] > botMidPx[3] &&
+        botMidPx[3] >= 85 &&
+        botMidPx[3] > botFarPx[3] &&
+        botFarPx[3] >= 22 &&
         botClearPx[3] === 0
       )
     ) {
       throw new Error(
-        `3-Gaussian neon dual-bar glow pixel check failed: topCore=${Array.from(
-          topCorePx
-        )}, topInnerOut=${Array.from(topInnerOutPx)}, topInnerIn=${Array.from(
-          topInnerInPx
-        )}, topOuterOut=${Array.from(topOuterOutPx)}, topOuterIn=${Array.from(
-          topOuterInPx
-        )}, topClear=${Array.from(topClearPx)}, botCore=${Array.from(
-          botCorePx
-        )}, botInnerOut=${Array.from(botInnerOutPx)}, botOuterOut=${Array.from(
-          botOuterOutPx
-        )}, botClear=${Array.from(botClearPx)}`
+        `Outward-only sheer backlit glow pixel check failed: interior=[${inTopPx[3]},${inMidPx[3]},${inBotPx[3]}], topEdge=${Array.from(
+          topEdgePx
+        )}, topMid=${Array.from(topMidPx)}, topFar=${Array.from(
+          topFarPx
+        )}, topTail=${Array.from(topTailPx)}, topClear=${Array.from(
+          topClearPx
+        )}, botEdge=${Array.from(botEdgePx)}, botMid=${Array.from(
+          botMidPx
+        )}, botFar=${Array.from(botFarPx)}, botClear=${Array.from(botClearPx)}`
       );
     }
 
-    // 3b) 4K-Height (H=2860) Smoothness Verification: zero harsh 2px step (e.g. old 217->113 cliff), exact 255 peak, wide ±10.5% H tail
+    // 3b) 4K-Height (H=2860) Parity & Smoothness Verification:
+    //     - Zero glow pixels inside Row 2 y in [572, 1143]
+    //     - Soft non-clamped peak (~209/255) at y=571 & y=1144 (never a clamped 255 solid stripe)
+    //     - Smooth 1px gradient slope across the entire outward 15% H (429px) falloff
     const c4kStrip = createCanvas(8, 2860);
     renderOverlayFrame(
       c4kStrip.getContext('2d') as unknown as OverlayCanvasContext,
@@ -745,20 +755,35 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg
     );
     const col4k = c4kStrip.getContext('2d').getImageData(4, 0, 1, 2860).data;
-    const peak4kTop = col4k[572 * 4 + 3];
-    const peak4kBot = col4k[1144 * 4 + 3];
-    let maxAdjacentStep4k = 0;
-    for (let y = 260; y <= 1460; y++) {
-      const diff = Math.abs(col4k[y * 4 + 3] - col4k[(y - 1) * 4 + 3]);
-      if (diff > maxAdjacentStep4k) maxAdjacentStep4k = diff;
+    let maxInterior4k = 0;
+    for (let y = 572; y < 1144; y++) {
+      if (col4k[y * 4 + 3] > maxInterior4k) maxInterior4k = col4k[y * 4 + 3];
     }
-    if (peak4kTop !== 255 || peak4kBot !== 255 || maxAdjacentStep4k > 8) {
+    const peak4kTop = col4k[571 * 4 + 3];
+    const peak4kBot = col4k[1144 * 4 + 3];
+    let maxOutwardStep4k = 0;
+    for (let y = 140; y <= 571; y++) {
+      const diff = Math.abs(col4k[y * 4 + 3] - col4k[(y - 1) * 4 + 3]);
+      if (diff > maxOutwardStep4k) maxOutwardStep4k = diff;
+    }
+    for (let y = 1145; y <= 1580; y++) {
+      const diff = Math.abs(col4k[y * 4 + 3] - col4k[(y - 1) * 4 + 3]);
+      if (diff > maxOutwardStep4k) maxOutwardStep4k = diff;
+    }
+    if (
+      maxInterior4k !== 0 ||
+      peak4kTop < 195 ||
+      peak4kTop > 218 ||
+      peak4kBot < 195 ||
+      peak4kBot > 218 ||
+      maxOutwardStep4k > 6
+    ) {
       throw new Error(
-        `4K smooth 3-Gaussian profile check failed: peakTop=${peak4kTop}, peakBot=${peak4kBot}, maxAdjacentStep=${maxAdjacentStep4k}`
+        `4K outward-only sheer glow check failed: maxInterior=${maxInterior4k}, peakTop=${peak4kTop}, peakBot=${peak4kBot}, maxOutwardStep=${maxOutwardStep4k}`
       );
     }
 
-    // 4) Combined Shadow + Glow check: dark outer shadow drawn UNDERNEATH must NEVER clip or crush the outward white bloom
+    // 4) Combined Shadow + Glow check: interior remains 0 alpha, outward backlit white glow stays bright over dark outer shadow
     const combinedCfg: ProjectConfig = {
       ...barProbeCfg,
       musicBarShadow: { enabled: true, opacity: 0.85, spread: 48 },
@@ -773,24 +798,22 @@ async function runSmokeTest(): Promise<void> {
       combinedCfg
     );
     const combCtx = cCombined.getContext('2d');
-    const combCore = combCtx.getImageData(cw >> 1, yTopInt, 1, 1).data;
-    const combBloomOut = combCtx.getImageData(cw >> 1, yTopInt - 4, 1, 1).data;
+    const combInterior = combCtx.getImageData(cw >> 1, barTop, 1, 1).data;
+    const combOutEdge = combCtx.getImageData(cw >> 1, barTop - 1, 1, 1).data;
     if (
-      combCore[0] < 250 ||
-      combCore[1] < 250 ||
-      combCore[2] < 250 ||
-      combBloomOut[0] < 190 ||
-      combBloomOut[1] < 190 ||
-      combBloomOut[2] < 190
+      combInterior[3] !== 0 ||
+      combOutEdge[0] < 190 ||
+      combOutEdge[1] < 190 ||
+      combOutEdge[2] < 190
     ) {
       throw new Error(
-        `Dark outer shadow crushed 3-Gaussian white bloom! combCore=${Array.from(
-          combCore
-        )}, combBloomOut=${Array.from(combBloomOut)}`
+        `Combined shadow + outward glow check failed! combInterior=${Array.from(
+          combInterior
+        )}, combOutEdge=${Array.from(combOutEdge)}`
       );
     }
 
-    // End Fade Out cleanly fades white light bars to pure black (#000000)
+    // End Fade Out cleanly fades white backlit halo to pure black (#000000)
     const cGlowEnd = createCanvas(cw, ch);
     renderOverlayFrame(
       cGlowEnd.getContext('2d') as unknown as OverlayCanvasContext,
@@ -800,12 +823,12 @@ async function runSmokeTest(): Promise<void> {
       glowOnlyCfg,
       { applyBlackFadeInCanvas: true }
     );
-    const endPx = cGlowEnd.getContext('2d').getImageData(cw >> 1, yTopInt, 1, 1).data;
+    const endPx = cGlowEnd.getContext('2d').getImageData(cw >> 1, barTop - 1, 1, 1).data;
     if (endPx[0] !== 0 || endPx[1] !== 0 || endPx[2] !== 0 || endPx[3] !== 255) {
-      throw new Error(`End fade-out did not fade white bars to pure black: ${Array.from(endPx)}`);
+      throw new Error(`End fade-out did not fade white glow to pure black: ${Array.from(endPx)}`);
     }
     console.log(
-      `[smoke-test] Row 2 Smooth 3-Gaussian Neon Dual-Bar Glow (41 stops, halfSpan=10.5%H, source-over) PASSED (coreA=${topCorePx[3]}, innerOut=${topInnerOutPx[3]}, innerIn=${topInnerInPx[3]}, outerOut=${topOuterOutPx[3]}, 4K peak=${peak4kTop}/${peak4kBot}, max4kStep=${maxAdjacentStep4k}/px, combinedBloomRGB=${combBloomOut[0]}).`
+      `[smoke-test] Row 2 Outward-Only Sheer White Backlit Glow (41 stops, halfSpan=15%H, zero interior haze, source-over) PASSED (interiorA=0, edgeA=${topEdgePx[3]}, mid1.1%=${topMidPx[3]}, far4.9%=${topFarPx[3]}, tail9.8%=${topTailPx[3]}, 4K peak=${peak4kTop}/${peak4kBot}, max4kStep=${maxOutwardStep4k}/px, combinedOutRGB=${combOutEdge[0]}).`
     );
   }
 
