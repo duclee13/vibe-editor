@@ -227,6 +227,8 @@ export default function TimelinePanel({
   const rulerInnerRef = useRef<HTMLDivElement | null>(null);
   const tracksAreaRef = useRef<HTMLDivElement | null>(null);
   const lyricsLanesRef = useRef<HTMLDivElement | null>(null);
+  const hScrollbarBarRef = useRef<HTMLDivElement | null>(null);
+  const hScrollbarTrackRef = useRef<HTMLDivElement | null>(null);
 
   const [playheadScrub, setPlayheadScrub] = useState<PlayheadScrubState | null>(null);
   const [activeClipDrag, setActiveClipDrag] = useState<ActiveClipDrag | null>(null);
@@ -234,6 +236,26 @@ export default function TimelinePanel({
   const [holdingLayerIndex, setHoldingLayerIndex] = useState<number | null>(null);
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [isResizingHeight, setIsResizingHeight] = useState(false);
+  const [isDraggingHScroll, setIsDraggingHScroll] = useState(false);
+  const [scrollMetrics, setScrollMetrics] = useState<{
+    scrollLeft: number;
+    maxScroll: number;
+    viewportW: number;
+    contentW: number;
+    railWidth: number;
+  }>({
+    scrollLeft: 0,
+    maxScroll: 0,
+    viewportW: 600,
+    contentW: 600,
+    railWidth: 0,
+  });
+  const hScrollDragRef = useRef<{
+    startClientX: number;
+    startScrollLeft: number;
+    trackTravelPx: number;
+    maxScroll: number;
+  } | null>(null);
   const [occupiedHoverIndicator, setOccupiedHoverIndicator] =
     useState<OccupiedHoverIndicator | null>(null);
 
@@ -350,11 +372,139 @@ export default function TimelinePanel({
   const maxRulerSec = useMemo(() => Math.ceil(timelineLimit), [timelineLimit]);
   const trackPixelWidth = Math.max(560, Math.round(maxRulerSec * pxPerSec) + 96);
 
-  const handleTracksScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    if (rulerScrollRef.current) {
-      rulerScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+  const syncScrollMetrics = useCallback(() => {
+    const sc = scrollContainerRef.current;
+    if (!sc) return;
+
+    const scrollLeft = sc.scrollLeft;
+    if (rulerScrollRef.current && rulerScrollRef.current.scrollLeft !== scrollLeft) {
+      rulerScrollRef.current.scrollLeft = scrollLeft;
     }
-  }, []);
+
+    const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
+    const viewportW = Math.max(
+      120,
+      rulerScrollRef.current?.clientWidth || Math.max(120, sc.clientWidth - 176)
+    );
+    const contentW = Math.max(viewportW, Math.max(trackPixelWidth, viewportW + maxScroll));
+    const railWidth = hScrollbarTrackRef.current?.clientWidth ?? 0;
+
+    setScrollMetrics((prev) => {
+      if (
+        Math.abs(prev.scrollLeft - scrollLeft) < 0.5 &&
+        Math.abs(prev.maxScroll - maxScroll) < 0.5 &&
+        Math.abs(prev.viewportW - viewportW) < 0.5 &&
+        Math.abs(prev.contentW - contentW) < 0.5 &&
+        Math.abs(prev.railWidth - railWidth) < 0.5
+      ) {
+        return prev;
+      }
+      return { scrollLeft, maxScroll, viewportW, contentW, railWidth };
+    });
+  }, [trackPixelWidth]);
+
+  const applyHorizontalScroll = useCallback(
+    (nextLeft: number) => {
+      const sc = scrollContainerRef.current;
+      if (!sc) return;
+      const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
+      const clamped = clamp(nextLeft, 0, maxScroll);
+      sc.scrollLeft = clamped;
+      if (rulerScrollRef.current) {
+        rulerScrollRef.current.scrollLeft = clamped;
+      }
+      syncScrollMetrics();
+    },
+    [syncScrollMetrics]
+  );
+
+  const handleTracksScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      if (rulerScrollRef.current) {
+        rulerScrollRef.current.scrollLeft = e.currentTarget.scrollLeft;
+      }
+      syncScrollMetrics();
+    },
+    [syncScrollMetrics]
+  );
+
+  // Keep custom horizontal scrollbar & ruler synced on zoom, duration, or container resize
+  useEffect(() => {
+    const rafId = requestAnimationFrame(() => syncScrollMetrics());
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => syncScrollMetrics())
+        : null;
+    if (ro) {
+      if (scrollContainerRef.current) ro.observe(scrollContainerRef.current);
+      if (rulerScrollRef.current) ro.observe(rulerScrollRef.current);
+      if (hScrollbarTrackRef.current) ro.observe(hScrollbarTrackRef.current);
+    }
+    window.addEventListener('resize', syncScrollMetrics);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncScrollMetrics);
+    };
+  }, [pxPerSec, trackPixelWidth, timelineLimit, timelineHeight, syncScrollMetrics]);
+
+  // Smooth horizontal wheel pan: Shift+Wheel over timeline tracks, or any Wheel over the horizontal scrollbar
+  useEffect(() => {
+    const sc = scrollContainerRef.current;
+    const bar = hScrollbarBarRef.current;
+
+    const handleTracksWheel = (e: WheelEvent) => {
+      if (!sc) return;
+      if (e.shiftKey && Math.abs(e.deltaY) > 0 && Math.abs(e.deltaX) === 0) {
+        e.preventDefault();
+        applyHorizontalScroll(sc.scrollLeft + e.deltaY);
+      }
+    };
+
+    const handleBarWheel = (e: WheelEvent) => {
+      if (!sc) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (Math.abs(delta) > 0) {
+        e.preventDefault();
+        applyHorizontalScroll(sc.scrollLeft + delta);
+      }
+    };
+
+    sc?.addEventListener('wheel', handleTracksWheel, { passive: false });
+    bar?.addEventListener('wheel', handleBarWheel, { passive: false });
+    return () => {
+      sc?.removeEventListener('wheel', handleTracksWheel);
+      bar?.removeEventListener('wheel', handleBarWheel);
+    };
+  }, [applyHorizontalScroll]);
+
+  // Dragging horizontal scrollbar thumb pans timeline ruler & tracks smoothly
+  useEffect(() => {
+    if (!isDraggingHScroll) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const drag = hScrollDragRef.current;
+      if (!drag || drag.trackTravelPx <= 0 || drag.maxScroll <= 0) return;
+      const dx = e.clientX - drag.startClientX;
+      const nextScrollLeft =
+        drag.startScrollLeft + (dx / drag.trackTravelPx) * drag.maxScroll;
+      applyHorizontalScroll(nextScrollLeft);
+    };
+
+    const handlePointerEnd = () => {
+      hScrollDragRef.current = null;
+      setIsDraggingHScroll(false);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerEnd);
+    window.addEventListener('pointercancel', handlePointerEnd);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerEnd);
+      window.removeEventListener('pointercancel', handlePointerEnd);
+    };
+  }, [applyHorizontalScroll, isDraggingHScroll]);
 
   const clientXToRawTime = useCallback(
     (clientX: number): number => {
@@ -369,13 +519,16 @@ export default function TimelinePanel({
 
   // Smart Auto-Scroll Following Playhead
   useEffect(() => {
-    if (playheadScrub || activeClipDrag) return;
+    if (playheadScrub || activeClipDrag || isDraggingHScroll) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
     const headerOffset = 156;
     const viewLeft = container.scrollLeft;
-    const viewWidth = Math.max(120, container.clientWidth - headerOffset);
+    const viewWidth = Math.max(
+      120,
+      rulerScrollRef.current?.clientWidth || container.clientWidth - headerOffset
+    );
 
     const playheadPx = currentTime * pxPerSec;
     const rightVisibleEdge = viewLeft + viewWidth - 18;
@@ -397,8 +550,18 @@ export default function TimelinePanel({
       if (rulerScrollRef.current) {
         rulerScrollRef.current.scrollLeft = nextScroll;
       }
+      syncScrollMetrics();
     }
-  }, [activeClipDrag, currentTime, isPlaying, lastObjectEnd, playheadScrub, pxPerSec]);
+  }, [
+    activeClipDrag,
+    currentTime,
+    isDraggingHScroll,
+    isPlaying,
+    lastObjectEnd,
+    playheadScrub,
+    pxPerSec,
+    syncScrollMetrics,
+  ]);
 
   const clearPendingHold = useCallback(() => {
     if (holdTimerRef.current) {
@@ -1453,6 +1616,94 @@ export default function TimelinePanel({
     }
   };
 
+  // Horizontal Timeline Scrollbar geometry (scales accurately with zoom & total duration)
+  const canHScroll = scrollMetrics.maxScroll > 1;
+  const hVisibleRatio = canHScroll
+    ? clamp(scrollMetrics.viewportW / Math.max(1, scrollMetrics.contentW), 0.05, 1)
+    : 1;
+  const hRailWidth = scrollMetrics.railWidth;
+  const hThumbWidthPx =
+    hRailWidth > 0
+      ? canHScroll
+        ? clamp(Math.round(hRailWidth * hVisibleRatio), 36, Math.max(36, hRailWidth - 4))
+        : hRailWidth
+      : 0;
+  const hThumbTravelPx = Math.max(0, hRailWidth - hThumbWidthPx);
+  const hScrollProgress = canHScroll
+    ? clamp(scrollMetrics.scrollLeft / scrollMetrics.maxScroll, 0, 1)
+    : 0;
+  const hThumbLeftPx = Math.round(hScrollProgress * hThumbTravelPx);
+  const visibleStartSec = clamp(scrollMetrics.scrollLeft / pxPerSec, 0, timelineLimit);
+  const visibleEndSec = clamp(
+    (scrollMetrics.scrollLeft + scrollMetrics.viewportW) / pxPerSec,
+    0,
+    timelineLimit
+  );
+  const playheadRailPct = clamp(
+    (currentTime * pxPerSec) / Math.max(1, trackPixelWidth),
+    0,
+    1
+  ) * 100;
+
+  const handleHScrollbarThumbPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const sc = scrollContainerRef.current;
+    const rail = hScrollbarTrackRef.current;
+    if (!sc || !rail) return;
+    const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
+    if (maxScroll <= 1) return;
+    const railW = rail.clientWidth;
+    const viewportW = Math.max(
+      120,
+      rulerScrollRef.current?.clientWidth || Math.max(120, sc.clientWidth - 176)
+    );
+    const contentW = Math.max(viewportW, Math.max(trackPixelWidth, viewportW + maxScroll));
+    const ratio = clamp(viewportW / Math.max(1, contentW), 0.05, 1);
+    const thumbW = clamp(Math.round(railW * ratio), 36, Math.max(36, railW - 4));
+    const travelPx = Math.max(1, railW - thumbW);
+
+    hScrollDragRef.current = {
+      startClientX: e.clientX,
+      startScrollLeft: sc.scrollLeft,
+      trackTravelPx: travelPx,
+      maxScroll,
+    };
+    setIsDraggingHScroll(true);
+  };
+
+  const handleHScrollbarTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const sc = scrollContainerRef.current;
+    const rail = hScrollbarTrackRef.current;
+    if (!sc || !rail) return;
+    const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
+    if (maxScroll <= 1) return;
+    const rect = rail.getBoundingClientRect();
+    const railW = rect.width;
+    const viewportW = Math.max(
+      120,
+      rulerScrollRef.current?.clientWidth || Math.max(120, sc.clientWidth - 176)
+    );
+    const contentW = Math.max(viewportW, Math.max(trackPixelWidth, viewportW + maxScroll));
+    const ratio = clamp(viewportW / Math.max(1, contentW), 0.05, 1);
+    const thumbW = clamp(Math.round(railW * ratio), 36, Math.max(36, railW - 4));
+    const travelPx = Math.max(1, railW - thumbW);
+
+    const clickX = e.clientX - rect.left;
+    const desiredThumbLeft = clamp(clickX - thumbW / 2, 0, travelPx);
+    const nextScrollLeft = (desiredThumbLeft / travelPx) * maxScroll;
+    applyHorizontalScroll(nextScrollLeft);
+
+    hScrollDragRef.current = {
+      startClientX: e.clientX,
+      startScrollLeft: nextScrollLeft,
+      trackTravelPx: travelPx,
+      maxScroll,
+    };
+    setIsDraggingHScroll(true);
+  };
+
   return (
     <section
       id="studio-timeline-panel"
@@ -1835,10 +2086,7 @@ export default function TimelinePanel({
         }}
         className="flex-1 min-h-0 overflow-auto bg-[#0B0B0E] relative"
       >
-        <div
-          style={{ minWidth: `${trackPixelWidth + 176}px` }}
-          className="min-h-full flex"
-        >
+        <div className="min-h-full min-w-full w-max flex">
           {/* Sticky Left Track / Layer Headers */}
           <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-[#111114] border-r border-white/[0.08] flex flex-col text-[11.5px]">
             {/* Optional Multi-Lane Lyrics Layers (Shown ONLY when user adds Lyrics) */}
@@ -2735,6 +2983,79 @@ export default function TimelinePanel({
                 <div className="absolute top-1 left-2 px-1.5 py-0.5 rounded bg-[#FFD60A] text-black font-mono text-[9px] font-bold whitespace-nowrap shadow">
                   TỰ DO
                 </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ======================================================================== */}
+      {/* DOCKED HORIZONTAL TIMELINE SCROLLBAR (Thanh kéo Timeline — 2-way synced) */}
+      {/* ======================================================================== */}
+      <div
+        id="timeline-horizontal-scrollbar"
+        ref={hScrollbarBarRef}
+        className="h-5 shrink-0 flex bg-[#0D0D10] border-t border-white/[0.08] select-none"
+      >
+        {/* Pinned Left Corner aligned directly under Track Headers */}
+        <div
+          title="Khung thời gian đang hiển thị trên Timeline (Shift + Cuộn chuột để kéo ngang)"
+          className="w-36 sm:w-44 shrink-0 bg-[#111114] border-r border-white/[0.08] px-2.5 flex items-center justify-between text-[9.5px] font-mono tabular-nums text-white/45"
+        >
+          <span className="truncate">
+            {formatTimecode(visibleStartSec).slice(0, 5)}–{formatTimecode(visibleEndSec).slice(0, 5)}
+          </span>
+          <span className="text-[8.5px] text-white/25 hidden sm:inline">Shift+Cuộn</span>
+        </div>
+
+        {/* Interactive Scrollbar Rail + Draggable Thumb */}
+        <div className="flex-1 px-2 flex items-center bg-[#0D0D10]">
+          <div
+            ref={hScrollbarTrackRef}
+            role="scrollbar"
+            aria-label="Thanh kéo ngang Timeline"
+            aria-orientation="horizontal"
+            aria-controls="studio-timeline-panel"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(scrollMetrics.maxScroll)}
+            aria-valuenow={Math.round(scrollMetrics.scrollLeft)}
+            onPointerDown={handleHScrollbarTrackPointerDown}
+            title={
+              canHScroll
+                ? 'Kéo thanh trượt hoặc nhấn vào rãnh để cuộn ngang Timeline (hỗ trợ Shift + Cuộn chuột)'
+                : 'Toàn bộ Timeline đang hiển thị vừa khung nhìn'
+            }
+            className={`relative w-full h-2.5 rounded-full bg-white/[0.055] border border-white/[0.07] transition-colors touch-none ${
+              canHScroll ? 'hover:bg-white/[0.09] cursor-pointer' : 'opacity-65 cursor-default'
+            }`}
+          >
+            {/* Subtle Playhead Position Tick inside Rail */}
+            <div
+              style={{ left: `${playheadRailPct.toFixed(2)}%` }}
+              className="absolute top-0 bottom-0 w-[1.5px] -ml-[0.75px] bg-white/45 rounded-full pointer-events-none z-10"
+            />
+
+            {/* Draggable Horizontal Scroll Thumb */}
+            <div
+              id="timeline-horizontal-scrollbar-thumb"
+              onPointerDown={handleHScrollbarThumbPointerDown}
+              style={{
+                width:
+                  hRailWidth > 0
+                    ? `${hThumbWidthPx}px`
+                    : `${(hVisibleRatio * 100).toFixed(2)}%`,
+                left: hRailWidth > 0 ? `${hThumbLeftPx}px` : '0%',
+              }}
+              className={`absolute top-[1px] bottom-[1px] rounded-full flex items-center justify-center z-20 transition-colors ${
+                !canHScroll
+                  ? 'bg-white/[0.16] cursor-default'
+                  : isDraggingHScroll
+                    ? 'bg-[#0A84FF] ring-2 ring-[#0A84FF]/35 cursor-grabbing'
+                    : 'bg-white/[0.28] hover:bg-white/[0.44] cursor-grab'
+              }`}
+            >
+              {canHScroll && (
+                <span className="w-5 h-[2px] rounded-full bg-white/45 pointer-events-none" />
               )}
             </div>
           </div>

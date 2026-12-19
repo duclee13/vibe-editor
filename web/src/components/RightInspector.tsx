@@ -90,6 +90,7 @@ import {
   syncLineTextAndWordsFromSpans,
 } from '../../../shared/schema';
 import {
+  computeHeaderStaggerOffsets,
   resolveSegmentAnimTiming,
   resolveSegmentWordStartTimes,
 } from '../../../shared/overlay-engine';
@@ -676,6 +677,15 @@ export default function RightInspector({
       ? primaryHeaderClip.timelineEnd - primaryHeaderClip.timelineStart
       : Math.max(0.5, programDuration - Math.max(0, config.activeBar.activateAt || 0))
   );
+  const headerStagger = computeHeaderStaggerOffsets({
+    hasTitle: (resolvedHeader.songTitle || '').trim().length > 0,
+    hasSubtitle: isThreeLineHeader,
+    hasCredit:
+      (resolvedHeader.artistName || '')
+        .replace(/^[-–—\s]+|[-–—\s]+$/g, '')
+        .trim().length > 0,
+    showStar: resolvedHeader.showStar,
+  });
   const musicBarTotalDuration = Math.max(
     0.5,
     programDuration - Math.max(0, config.activeBar.activateAt || 0)
@@ -1595,7 +1605,10 @@ export default function RightInspector({
                       <AnimationDurationBar
                         compact
                         label="Tiêu đề chính"
-                        clipDuration={Math.max(0.5, headerClipDuration - 0.17)}
+                        clipDuration={Math.max(
+                          0.5,
+                          headerClipDuration - headerStagger.titleOffset
+                        )}
                         fadeIn={resolvedHeader.titleFadeIn}
                         fadeOut={resolvedHeader.titleFadeOut}
                         defaultFadeIn={DEFAULT_HEADER_TITLE_FADE_IN}
@@ -1615,7 +1628,10 @@ export default function RightInspector({
                       <AnimationDurationBar
                         compact
                         label="Phụ đề 『 ... 』"
-                        clipDuration={Math.max(0.5, headerClipDuration - 0.5)}
+                        clipDuration={Math.max(
+                          0.5,
+                          headerClipDuration - headerStagger.subtitleOffset
+                        )}
                         fadeIn={resolvedHeader.subtitleFadeIn}
                         fadeOut={resolvedHeader.subtitleFadeOut}
                         defaultFadeIn={DEFAULT_HEADER_SUBTITLE_FADE_IN}
@@ -1637,7 +1653,7 @@ export default function RightInspector({
                         label="Credit — ... —"
                         clipDuration={Math.max(
                           0.5,
-                          headerClipDuration - (isThreeLineHeader ? 0.83 : 0.65)
+                          headerClipDuration - headerStagger.creditOffset
                         )}
                         fadeIn={resolvedHeader.creditFadeIn}
                         fadeOut={resolvedHeader.creditFadeOut}
@@ -1660,7 +1676,7 @@ export default function RightInspector({
                         label="Ngôi sao ★"
                         clipDuration={Math.max(
                           0.5,
-                          headerClipDuration - (isThreeLineHeader ? 0.67 : 0.5)
+                          headerClipDuration - headerStagger.starOffset
                         )}
                         fadeIn={resolvedHeader.starFadeIn}
                         fadeOut={resolvedHeader.starFadeOut}

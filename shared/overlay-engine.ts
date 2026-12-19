@@ -907,13 +907,48 @@ function computeHeaderElementAlpha(
   return clamp(inA * outA, 0, 1);
 }
 
+export const HEADER_CASCADE_BASE_DELAY = 0.17;
+export const HEADER_STAGGER_STEP = 0.1;
+
+export interface HeaderStaggerOffsets {
+  titleOffset: number;
+  subtitleOffset: number;
+  creditOffset: number;
+  starOffset: number;
+}
+
 /**
- * Exact 4-Object Staggered Pure Fade-In / Cosine Fade-Out Editorial Header Choreography (`Title -> 『subtitle』 -> ★ -> — CREDIT —`):
+ * Computes deterministic 0.10s sequential cascade delays for visible Editorial Header elements
+ * in visual top-to-bottom order: Title -> Subtitle -> Credit -> Rotating Star.
+ * Empty/hidden slots collapse cleanly so consecutive visible elements always stay 0.10s apart.
+ */
+export function computeHeaderStaggerOffsets(params: {
+  hasTitle: boolean;
+  hasSubtitle: boolean;
+  hasCredit: boolean;
+  showStar: boolean;
+}): HeaderStaggerOffsets {
+  let cursor = HEADER_CASCADE_BASE_DELAY;
+  const titleOffset = Number(cursor.toFixed(3));
+  if (params.hasTitle) cursor += HEADER_STAGGER_STEP;
+
+  const subtitleOffset = Number(cursor.toFixed(3));
+  if (params.hasSubtitle) cursor += HEADER_STAGGER_STEP;
+
+  const creditOffset = Number(cursor.toFixed(3));
+  if (params.hasCredit) cursor += HEADER_STAGGER_STEP;
+
+  const starOffset = Number(cursor.toFixed(3));
+  return { titleOffset, subtitleOffset, creditOffset, starOffset };
+}
+
+/**
+ * Exact 4-Object Brisk Staggered Pure Fade-In / Cosine Fade-Out Editorial Header Choreography
+ * (`Title -> 『subtitle』 -> — CREDIT — -> ★`, `0.10s` step between consecutive visible elements):
  * Let `T0 = activeHeaderClip.timelineStart`:
- * 1. Object 1 — Title (`+0.17s`, default `fadeIn=0.55s`, `fadeOut=0.60s`): Pure opacity Fade-In/Out, verbatim casing.
- * 2. Object 2 — Subtitle `『 ... 』` (`+0.50s`, default `fadeIn=0.50s`, `fadeOut=0.50s`, alpha `0.75`): Pure opacity Fade-In/Out.
- * 3. Object 3 — 5-Point Star `★` (`+0.67s` 3-line / `+0.50s` 2-line, default `fadeIn=0.65s`, `fadeOut=0.55s`): Pure opacity Fade-In/Out + continuous `-36°/s`.
- * 4. Object 4 — Credit Line `—  ...  —` (`+0.83s` 3-line / `+0.65s` 2-line, default `fadeIn=0.60s`, `fadeOut=0.55s`): Pure opacity Fade-In/Out, `#CFCFCF` @ `0.75`.
+ * - 3-Line Mode: Title `+0.17s` -> Subtitle `+0.27s` -> Credit `+0.37s` -> Star `+0.47s`
+ * - 2-Line Mode (no Subtitle — slot collapses cleanly): Title `+0.17s` -> Credit `+0.27s` -> Star `+0.37s`
+ * Each element preserves its own smooth pure opacity Fade-In / Cosine Fade-Out durations.
  */
 function drawHeaderAndStar(
   ctx: OverlayCanvasContext,
@@ -936,7 +971,7 @@ function drawHeaderAndStar(
   const clipElapsed =
     Math.max(0, activeHeaderClip.sourceStart || 0) +
     Math.max(0, timeSec - activeHeaderClip.timelineStart);
-  if (clipElapsed < 0.17) return;
+  if (clipElapsed < HEADER_CASCADE_BASE_DELAY) return;
 
   const clipDur = Math.max(0.05, activeHeaderClip.timelineEnd - activeHeaderClip.timelineStart);
   const clipRemaining = Math.max(0, activeHeaderClip.timelineEnd - timeSec);
@@ -945,6 +980,7 @@ function drawHeaderAndStar(
     (activeHeaderClip.fadeOut === undefined || activeHeaderClip.fadeOut <= 0.005);
 
   const rawTitle = (headerCfg.songTitle || '').trim();
+  const hasTitle = rawTitle.length > 0;
   const rawSubtitle = (headerCfg.subtitle || '')
     .replace(/^[\[\]『』「」\s]+|[\[\]『』「」\s]+$/g, '')
     .trim();
@@ -952,7 +988,16 @@ function drawHeaderAndStar(
   const rawCredit = (headerCfg.artistName || '')
     .replace(/^[-–—\s]+|[-–—\s]+$/g, '')
     .trim();
+  const hasCredit = rawCredit.length > 0;
   const useFlankingDashes = headerCfg.flankingDashes !== false;
+
+  const { titleOffset, subtitleOffset, creditOffset, starOffset } =
+    computeHeaderStaggerOffsets({
+      hasTitle,
+      hasSubtitle,
+      hasCredit,
+      showStar: headerCfg.showStar,
+    });
 
   const titleSize = Math.max(10, Math.round(headerCfg.titleSize * scale1080));
   const subtitleSize = Math.max(8, Math.round(headerCfg.subtitleSize * scale1080));
@@ -988,13 +1033,13 @@ function drawHeaderAndStar(
   const starGlowPeak = clamp((headerCfg.glowIntensity / 46) * 0.66, 0, 1);
 
   // ================= OBJECT 1: TITLE (Pure Ease-Out Fade-In & Cosine Fade-Out, Verbatim Casing) =================
-  if (rawTitle.length > 0 && clipElapsed >= 0.17) {
+  if (hasTitle && clipElapsed >= titleOffset) {
     const eTitle = computeHeaderElementAlpha(
-      clipElapsed - 0.17,
+      clipElapsed - titleOffset,
       clipRemaining,
       headerCfg.titleFadeIn,
       headerCfg.titleFadeOut,
-      Math.max(0.05, clipDur - 0.17),
+      Math.max(0.05, clipDur - titleOffset),
       suppressExitFade
     );
     const titleAlpha = clamp(eTitle * overlayOutroFactor, 0, 1);
@@ -1027,13 +1072,13 @@ function drawHeaderAndStar(
   }
 
   // ================= OBJECT 2: SUBTITLE `『 ... 』` (Pure Ease-Out Fade-In & Cosine Fade-Out, Alpha 0.75) =================
-  if (hasSubtitle && clipElapsed >= 0.5) {
+  if (hasSubtitle && clipElapsed >= subtitleOffset) {
     const eSub = computeHeaderElementAlpha(
-      clipElapsed - 0.5,
+      clipElapsed - subtitleOffset,
       clipRemaining,
       headerCfg.subtitleFadeIn,
       headerCfg.subtitleFadeOut,
-      Math.max(0.05, clipDur - 0.5),
+      Math.max(0.05, clipDur - subtitleOffset),
       suppressExitFade
     );
     const subtitleOpacity = clamp(headerCfg.subtitleAlpha, 0.1, 1.0);
@@ -1069,8 +1114,37 @@ function drawHeaderAndStar(
     }
   }
 
-  // ================= OBJECT 3: 5-POINT STAR `★` (Pure Ease-Out Fade-In & Cosine Fade-Out + Continuous -36°/s) =================
-  const starOffset = hasSubtitle ? 0.67 : 0.5;
+  // ================= OBJECT 3: CREDIT LINE `—  ...  —` (Pure Ease-Out Fade-In & Cosine Fade-Out, #CFCFCF @ 0.75) =================
+  if (hasCredit && clipElapsed >= creditOffset) {
+    const eCredit = computeHeaderElementAlpha(
+      clipElapsed - creditOffset,
+      clipRemaining,
+      headerCfg.creditFadeIn,
+      headerCfg.creditFadeOut,
+      Math.max(0.05, clipDur - creditOffset),
+      suppressExitFade
+    );
+    const creditAlpha = clamp(eCredit * overlayOutroFactor, 0, 1);
+
+    if (creditAlpha > 0.002) {
+      const formattedCredit = useFlankingDashes ? `\u2014  ${rawCredit}  \u2014` : rawCredit;
+      const creditTracking = Math.max(1, headerCfg.letterSpacing * 0.676) * scale1080;
+
+      ctx.save();
+      ctx.globalAlpha = creditAlpha;
+      ctx.textBaseline = 'top';
+      ctx.font = creditFontCss;
+      ctx.fillStyle = 'rgba(207, 207, 207, 0.75)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
+      ctx.shadowBlur = 8.5 * scale1080;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 2.2 * scale1080;
+      drawTrackedTextCentered(ctx, formattedCredit, centerX, creditY, creditTracking);
+      ctx.restore();
+    }
+  }
+
+  // ================= OBJECT 4: 5-POINT STAR `★` (Pure Ease-Out Fade-In & Cosine Fade-Out + Continuous -36°/s) =================
   if (headerCfg.showStar && clipElapsed >= starOffset) {
     const eStar = computeHeaderElementAlpha(
       clipElapsed - starOffset,
@@ -1104,37 +1178,6 @@ function drawHeaderAndStar(
       ctx.shadowBlur = 15 * scale1080;
       ctx.shadowOffsetY = 0;
       drawFivePointStar(ctx, centerX, starY, outerR, innerR, angleRad);
-      ctx.restore();
-    }
-  }
-
-  // ================= OBJECT 4: CREDIT LINE `—  ...  —` (Pure Ease-Out Fade-In & Cosine Fade-Out, #CFCFCF @ 0.75) =================
-  const creditOffset = hasSubtitle ? 0.83 : 0.65;
-  if (rawCredit.length > 0 && clipElapsed >= creditOffset) {
-    const eCredit = computeHeaderElementAlpha(
-      clipElapsed - creditOffset,
-      clipRemaining,
-      headerCfg.creditFadeIn,
-      headerCfg.creditFadeOut,
-      Math.max(0.05, clipDur - creditOffset),
-      suppressExitFade
-    );
-    const creditAlpha = clamp(eCredit * overlayOutroFactor, 0, 1);
-
-    if (creditAlpha > 0.002) {
-      const formattedCredit = useFlankingDashes ? `\u2014  ${rawCredit}  \u2014` : rawCredit;
-      const creditTracking = Math.max(1, headerCfg.letterSpacing * 0.676) * scale1080;
-
-      ctx.save();
-      ctx.globalAlpha = creditAlpha;
-      ctx.textBaseline = 'top';
-      ctx.font = creditFontCss;
-      ctx.fillStyle = 'rgba(207, 207, 207, 0.75)';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.80)';
-      ctx.shadowBlur = 8.5 * scale1080;
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = 2.2 * scale1080;
-      drawTrackedTextCentered(ctx, formattedCredit, centerX, creditY, creditTracking);
       ctx.restore();
     }
   }

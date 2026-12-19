@@ -62,9 +62,12 @@ import {
   trimMediaTrackClipRight,
 } from '../../shared/timeline-utils';
 import {
+  HEADER_CASCADE_BASE_DELAY,
+  HEADER_STAGGER_STEP,
   OverlayCanvasContext,
   computeActiveBarRect,
   computeHeaderBlockBounds,
+  computeHeaderStaggerOffsets,
   computeStaggeredWordStarts,
   computeTimelineEnvelope,
   easeCosineFadeOut,
@@ -1065,35 +1068,68 @@ async function runSmokeTest(): Promise<void> {
       );
     }
 
-    // 3) Object 3 Star (T0+0.67s) enters BEFORE Object 4 Credit Line (T0+0.83s), & 3-line > 2-line height
-    const atStarBeforeCredit = inspectFrame(baseHeaderCfg, t0 + 0.8);
-    const settled3Line = inspectFrame(baseHeaderCfg, t0 + 1.55);
-    const settled2Line = inspectFrame(
-      {
-        ...baseHeaderCfg,
-        header: { ...baseHeaderCfg.header, subtitle: '' },
-      },
-      t0 + 1.55
-    );
+    // 3) Brisk 0.10s Header Stagger Cascade: Title (+0.17s) -> Subtitle (+0.27s) -> Credit (+0.37s) -> Star (+0.47s)
+    //    AND empty Subtitle slot collapse: Title (+0.17s) -> Credit (+0.27s) -> Star (+0.37s)
+    if (HEADER_CASCADE_BASE_DELAY !== 0.17 || HEADER_STAGGER_STEP !== 0.1) {
+      throw new Error(
+        `Unexpected header cascade constants: base=${HEADER_CASCADE_BASE_DELAY}, step=${HEADER_STAGGER_STEP}`
+      );
+    }
+    const offsets3Line = computeHeaderStaggerOffsets({
+      hasTitle: true,
+      hasSubtitle: true,
+      hasCredit: true,
+      showStar: true,
+    });
+    const offsets2Line = computeHeaderStaggerOffsets({
+      hasTitle: true,
+      hasSubtitle: false,
+      hasCredit: true,
+      showStar: true,
+    });
     if (
-      !(
-        Math.abs(atStarBeforeCredit.maxY - settled3Line.maxY) <= 4 &&
-        settled3Line.litCount > atStarBeforeCredit.litCount + 30 &&
-        settled3Line.maxY > settled2Line.maxY
-      )
+      offsets3Line.titleOffset !== 0.17 ||
+      offsets3Line.subtitleOffset !== 0.27 ||
+      offsets3Line.creditOffset !== 0.37 ||
+      offsets3Line.starOffset !== 0.47 ||
+      offsets2Line.titleOffset !== 0.17 ||
+      offsets2Line.creditOffset !== 0.27 ||
+      offsets2Line.starOffset !== 0.37
     ) {
       throw new Error(
-        `Stagger order (Star before Credit) failed: atStar=${JSON.stringify({
-          lit: atStarBeforeCredit.litCount,
-          maxY: atStarBeforeCredit.maxY,
-        })}, settled3=${JSON.stringify({
-          lit: settled3Line.litCount,
-          maxY: settled3Line.maxY,
-        })}`
+        `Header stagger offset mismatch: 3-line=${JSON.stringify(offsets3Line)}, 2-line=${JSON.stringify(offsets2Line)}`
       );
     }
 
-    // 4) Object 4 Credit Line Pure Fade-In (0.60s) & Cosine Fade-Out (0.55s) + #CFCFCF (0.75) + procedural 『 ... 』
+    const atCreditBeforeStar = inspectFrame(baseHeaderCfg, t0 + 0.42);
+    const settled3Line = inspectFrame(baseHeaderCfg, t0 + 1.25);
+    const twoLineCfg: ProjectConfig = {
+      ...baseHeaderCfg,
+      header: { ...baseHeaderCfg.header, subtitle: '' },
+    };
+    const twoLineBeforeStar = inspectFrame(twoLineCfg, t0 + 0.32);
+    const twoLineWithStar = inspectFrame(twoLineCfg, t0 + 0.44);
+    const settled2Line = inspectFrame(twoLineCfg, t0 + 1.25);
+    if (
+      !(
+        settled3Line.maxY > atCreditBeforeStar.maxY + 8 &&
+        settled3Line.litCount > atCreditBeforeStar.litCount + 15 &&
+        settled3Line.maxY > settled2Line.maxY &&
+        twoLineWithStar.maxY > twoLineBeforeStar.maxY + 8
+      )
+    ) {
+      throw new Error(
+        `Brisk 0.10s cascade / empty-slot collapse check failed: atCreditBeforeStar=${JSON.stringify({
+          lit: atCreditBeforeStar.litCount,
+          maxY: atCreditBeforeStar.maxY,
+        })}, settled3=${JSON.stringify({
+          lit: settled3Line.litCount,
+          maxY: settled3Line.maxY,
+        })}, twoLineBeforeStarMaxY=${twoLineBeforeStar.maxY}, twoLineWithStarMaxY=${twoLineWithStar.maxY}`
+      );
+    }
+
+    // 4) Credit Line Pure Fade-In (0.60s) & Cosine Fade-Out (0.55s) + #CFCFCF (0.75) + procedural 『 ... 』
     const creditOnlyCfg: ProjectConfig = {
       ...baseHeaderCfg,
       header: {
@@ -1109,7 +1145,7 @@ async function runSmokeTest(): Promise<void> {
         ...creditOnlyCfg,
         header: { ...creditOnlyCfg.header, artistName: '' },
       },
-      t0 + 1.15
+      t0 + 0.85
     );
 
     // Verify procedural vector corner brackets 『 ... 』 render symmetrically left & right of Arno Pro subtitle text
@@ -1159,8 +1195,9 @@ async function runSmokeTest(): Promise<void> {
         showStar: false,
       },
     };
-    const creditEarly = inspectFrame(pureCreditCfg, t0 + 0.72, 4);
-    const creditSettled = inspectFrame(pureCreditCfg, t0 + 1.4, 4);
+    // With Title & Subtitle empty, Credit collapses cleanly to the first cascade slot (T0 + 0.17s)
+    const creditEarly = inspectFrame(pureCreditCfg, t0 + 0.22, 4);
+    const creditSettled = inspectFrame(pureCreditCfg, t0 + 0.85, 4);
     if (
       !(
         creditEarly.litCount > 0 &&
@@ -1178,8 +1215,8 @@ async function runSmokeTest(): Promise<void> {
       ...baseHeaderCfg,
       header: { ...baseHeaderCfg.header, songTitle: '', subtitle: '', artistName: '', showStar: true },
     };
-    const starF1 = inspectFrame(starOnlyCfg, t0 + 1.3);
-    const starF2 = inspectFrame(starOnlyCfg, t0 + 2.1); // 0.8s * -36°/s = -28.8° counter-clockwise
+    const starF1 = inspectFrame(starOnlyCfg, t0 + 0.9);
+    const starF2 = inspectFrame(starOnlyCfg, t0 + 1.7); // 0.8s * -36°/s = -28.8° counter-clockwise
     let starDiffPixels = 0;
     for (let i = 3; i < starF1.data.length; i += 4) {
       if (Math.abs(starF1.data[i] - starF2.data[i]) > 20) {
@@ -1191,7 +1228,7 @@ async function runSmokeTest(): Promise<void> {
     }
 
     console.log(
-      `[smoke-test] Beat-Drop Choreography PASSED (V2+Blur 0.35s ease-out / 1.50s cosine, V1 0.00s/1.80s, Pure Fade-In/Out Title 0.55/0.60, Sub 0.50/0.50 @0.75, Credit 0.60/0.55, Star 0.65/0.55 -36°/s).`
+      `[smoke-test] Beat-Drop Choreography PASSED (0.10s cascade Title->Sub->Credit->Star + empty-slot collapse, V2+Blur 0.35s/1.50s, Pure Fade-In/Out Title 0.55/0.60, Sub 0.50/0.50 @0.75, Credit 0.60/0.55, Star 0.65/0.55 -36°/s).`
     );
   }
 
