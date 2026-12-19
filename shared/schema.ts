@@ -239,22 +239,28 @@ export const DEFAULT_BLUR_RAMP_DURATION = 0.35;
 export const DEFAULT_STAR_ROTATION_SPEED = -36;
 
 // Cinematic default Fade-In / Fade-Out durations (seconds)
+// Full-length master elements default to fadeOut = 0.0 so they stay cleanly active until the unified Master End Fade-Out
 export const DEFAULT_MUSIC_BAR_FADE_IN = 0.35;
-export const DEFAULT_MUSIC_BAR_FADE_OUT = 1.5;
+export const DEFAULT_MUSIC_BAR_FADE_OUT = 0.0;
 export const DEFAULT_HEADER_TITLE_FADE_IN = 0.55;
-export const DEFAULT_HEADER_TITLE_FADE_OUT = 0.6;
+export const DEFAULT_HEADER_TITLE_FADE_OUT = 0.0;
 export const DEFAULT_HEADER_SUBTITLE_FADE_IN = 0.5;
-export const DEFAULT_HEADER_SUBTITLE_FADE_OUT = 0.5;
+export const DEFAULT_HEADER_SUBTITLE_FADE_OUT = 0.0;
 export const DEFAULT_HEADER_CREDIT_FADE_IN = 0.6;
-export const DEFAULT_HEADER_CREDIT_FADE_OUT = 0.55;
+export const DEFAULT_HEADER_CREDIT_FADE_OUT = 0.0;
 export const DEFAULT_HEADER_STAR_FADE_IN = 0.65;
-export const DEFAULT_HEADER_STAR_FADE_OUT = 0.55;
+export const DEFAULT_HEADER_STAR_FADE_OUT = 0.0;
 export const DEFAULT_CUSTOM_TEXT_FADE_IN = 0.4;
 export const DEFAULT_CUSTOM_TEXT_FADE_OUT = 0.4;
 export const DEFAULT_VIDEO01_FADE_IN = 0.0;
-export const DEFAULT_VIDEO01_FADE_OUT = 1.8;
+export const DEFAULT_VIDEO01_FADE_OUT = 0.0;
 export const DEFAULT_BGM_FADE_IN = 0.0;
-export const DEFAULT_BGM_FADE_OUT = 1.8;
+export const DEFAULT_BGM_FADE_OUT = 0.0;
+
+// Unified Master End Fade-Out defaults (0.80s visual fade-to-black + 0.10s pure black tail, 1.40s audio fade-out)
+export const DEFAULT_MASTER_VIDEO_FADE_OUT = 0.8;
+export const DEFAULT_MASTER_BLACK_TAIL = 0.1;
+export const DEFAULT_MASTER_AUDIO_FADE_OUT = 1.4;
 
 export const DEFAULT_HEADER_TITLE_FONT = 'UTM Neutra';
 export const DEFAULT_HEADER_SUBTITLE_FONT = 'Arno Pro';
@@ -387,31 +393,52 @@ export function resolveHeaderConfig(
 
 export interface EndFadeOutConfig {
   enabled: boolean;
-  /** Default 1.8s, adjustable 0.5s..5.0s */
+  /** Master visual fade-to-black duration in seconds (default 0.80s, adjustable 0.1s..5.0s) */
   duration: number;
+  /** Pure black hold tail at the very end in seconds (default 0.10s, adjustable 0..1.0s) */
+  blackTailDuration?: number;
+  /** Master audio fade-out duration in seconds (default 1.40s, adjustable 0.1s..5.0s) */
+  audioDuration?: number;
   /** Fade entire composite frame (bg, Row 2 bar, header, star, lyrics) to pure #000000 */
   fadeVideo: boolean;
   /** Smoothly attenuate final audio stream down to 0 */
   fadeAudio: boolean;
 }
 
-export const DEFAULT_END_FADE_OUT: EndFadeOutConfig = {
-  enabled: false,
-  duration: 1.8,
+export interface ResolvedEndFadeOutConfig extends EndFadeOutConfig {
+  blackTailDuration: number;
+  audioDuration: number;
+}
+
+export const DEFAULT_END_FADE_OUT: ResolvedEndFadeOutConfig = {
+  enabled: true,
+  duration: DEFAULT_MASTER_VIDEO_FADE_OUT,
+  blackTailDuration: DEFAULT_MASTER_BLACK_TAIL,
+  audioDuration: DEFAULT_MASTER_AUDIO_FADE_OUT,
   fadeVideo: true,
   fadeAudio: true,
 };
 
 export function resolveEndFadeOut(
   raw?: Partial<EndFadeOutConfig> | null
-): EndFadeOutConfig {
+): ResolvedEndFadeOutConfig {
   const rawDur =
     typeof raw?.duration === 'number' && Number.isFinite(raw.duration)
       ? raw.duration
       : DEFAULT_END_FADE_OUT.duration;
+  const rawTail =
+    typeof raw?.blackTailDuration === 'number' && Number.isFinite(raw.blackTailDuration)
+      ? raw.blackTailDuration
+      : DEFAULT_END_FADE_OUT.blackTailDuration;
+  const rawAudioDur =
+    typeof raw?.audioDuration === 'number' && Number.isFinite(raw.audioDuration)
+      ? raw.audioDuration
+      : DEFAULT_END_FADE_OUT.audioDuration;
   return {
     enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_END_FADE_OUT.enabled,
-    duration: Number(Math.min(5.0, Math.max(0.5, rawDur)).toFixed(2)),
+    duration: Number(Math.min(5.0, Math.max(0.1, rawDur)).toFixed(2)),
+    blackTailDuration: Number(Math.min(1.0, Math.max(0, rawTail)).toFixed(2)),
+    audioDuration: Number(Math.min(5.0, Math.max(0.1, rawAudioDur)).toFixed(2)),
     fadeVideo:
       typeof raw?.fadeVideo === 'boolean' ? raw.fadeVideo : DEFAULT_END_FADE_OUT.fadeVideo,
     fadeAudio:

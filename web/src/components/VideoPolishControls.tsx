@@ -784,8 +784,8 @@ export default function VideoPolishControls({
               }`}
             >
               <AppleSlider
-                label="Thời lượng Fade Out"
-                min={0.5}
+                label="Fade hình (Về đen +0.1s)"
+                min={0.1}
                 max={5.0}
                 step={0.1}
                 defaultValue={DEFAULT_END_FADE_OUT.duration}
@@ -796,7 +796,26 @@ export default function VideoPolishControls({
                     ...prev,
                     fadeOut: {
                       ...resolveEndFadeOut(prev.fadeOut),
-                      duration: Number(dur.toFixed(1)),
+                      duration: Number(dur.toFixed(2)),
+                    },
+                  }))
+                }
+              />
+
+              <AppleSlider
+                label="Fade nhạc (BGM)"
+                min={0.1}
+                max={5.0}
+                step={0.1}
+                defaultValue={DEFAULT_END_FADE_OUT.audioDuration}
+                value={fadeOut.audioDuration}
+                formatValue={(v) => `${v.toFixed(1)}s`}
+                onChange={(dur) =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    fadeOut: {
+                      ...resolveEndFadeOut(prev.fadeOut),
+                      audioDuration: Number(dur.toFixed(2)),
                     },
                   }))
                 }

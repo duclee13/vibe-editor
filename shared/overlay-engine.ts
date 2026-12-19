@@ -50,6 +50,24 @@ export function easeCosineFadeOut(t: number): number {
 }
 
 /**
+ * Smooth cosine ease-in-out ramp (`0 -> 1`) for the unified Master Visual Fade-to-Black curtain:
+ * `0.5 * (1 - cos(PI * t))`.
+ */
+export function easeMasterBlackFade(t: number): number {
+  const x = clamp(t, 0, 1);
+  return 0.5 * (1 - Math.cos(Math.PI * x));
+}
+
+/**
+ * Smooth quarter-sine audio fade-out curve (`1 -> 0`): `cos((PI / 2) * t)`.
+ * Matches FFmpeg `afade=t=out:curve=qsin` exactly across Browser Preview and 4K Export.
+ */
+export function easeQuarterSineFadeOut(t: number): number {
+  const x = clamp(t, 0, 1);
+  return Math.cos((Math.PI / 2) * x);
+}
+
+/**
  * Minimal Canvas2D interface shared by both Browser CanvasRenderingContext2D
  * and @napi-rs/canvas SKRSContext2D so 100% of overlay math is identical.
  */
@@ -140,6 +158,7 @@ export interface TimelineEnvelope {
   unblurDuration: number;
   blackFadeStart: number;
   blackFadeDuration: number;
+  blackTailDuration: number;
 }
 
 export function computeTimelineEnvelope(
@@ -152,7 +171,7 @@ export function computeTimelineEnvelope(
   const endFade = resolveEndFadeOut(config.fadeOut);
   const hasMasterBlackFade = endFade.enabled && endFade.fadeVideo && totalDuration > 0.1;
 
-  // 0. Video 01 smooth Fade-In (0.00s default) & Fade-Out (1.80s default)
+  // 0. Video 01 smooth Fade-In (0.00s default) & optional per-clip Fade-Out (0.00s default)
   const defaultV1Fade = resolveVideo01Fade(config.video01);
   let video01Alpha = 1;
   let video01FadeInDuration = defaultV1Fade.fadeIn;
@@ -201,7 +220,7 @@ export function computeTimelineEnvelope(
     video01Alpha = clamp(inA * outA, 0, 1);
   }
 
-  // 1 & 2. Music Bar (Video 02 + Row 2 White Glow) & Background Blur Fade-In (0.35s) / Fade-Out (1.50s)
+  // 1 & 2. Music Bar (Video 02 + Row 2 White Glow) & Background Blur Fade-In (0.35s default) / optional per-clip Fade-Out (0.00s default)
   const defaultV2Fade = resolveMusicBarFade(
     config.video02,
     config.activeBar,
@@ -299,14 +318,24 @@ export function computeTimelineEnvelope(
   const overlayOutroFactor = 1;
   let blackFadeStart = totalDuration;
   let blackFadeDuration = 0.05;
+  let blackTailDuration = 0;
   let blackFadeAlpha = 0;
 
   if (hasMasterBlackFade) {
-    const effFadeDur = Math.min(totalDuration, clamp(endFade.duration, 0.5, 5.0));
-    blackFadeStart = Math.max(0, totalDuration - effFadeDur);
+    const reqTail = clamp(endFade.blackTailDuration, 0, Math.max(0, totalDuration * 0.25));
+    const maxFadeAvail = Math.max(0.05, totalDuration - reqTail);
+    const effFadeDur = Math.min(maxFadeAvail, clamp(endFade.duration, 0.1, 5.0));
+    blackTailDuration = Number(
+      Math.min(reqTail, Math.max(0, totalDuration - effFadeDur)).toFixed(4)
+    );
     blackFadeDuration = Math.max(0.05, effFadeDur);
-    if (timeSec >= blackFadeStart) {
-      blackFadeAlpha = clamp((timeSec - blackFadeStart) / blackFadeDuration, 0, 1);
+    blackFadeStart = Math.max(0, totalDuration - blackFadeDuration - blackTailDuration);
+    const blackHoldStart = blackFadeStart + blackFadeDuration;
+
+    if (timeSec >= blackHoldStart - 1e-6) {
+      blackFadeAlpha = 1;
+    } else if (timeSec > blackFadeStart) {
+      blackFadeAlpha = easeMasterBlackFade((timeSec - blackFadeStart) / blackFadeDuration);
     }
   }
 
@@ -329,6 +358,7 @@ export function computeTimelineEnvelope(
     unblurDuration,
     blackFadeStart,
     blackFadeDuration,
+    blackTailDuration,
   };
 }
 
@@ -2317,7 +2347,12 @@ export function renderOverlayFrame(
 
   if (options?.applyBlackFadeInCanvas && envelope.blackFadeAlpha > 0.001) {
     ctx.save();
-    ctx.fillStyle = `rgba(0, 0, 0, ${envelope.blackFadeAlpha.toFixed(4)})`;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle =
+      envelope.blackFadeAlpha >= 0.999
+        ? '#000000'
+        : `rgba(0, 0, 0, ${envelope.blackFadeAlpha.toFixed(4)})`;
     ctx.fillRect(0, 0, width, height);
     ctx.restore();
   }

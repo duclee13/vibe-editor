@@ -1085,7 +1085,7 @@ export function renderLiveCompositePreview(
   ctx.clearRect(0, 0, width, height);
   ctx.drawImage(baseCanvas, 0, 0);
 
-  // 1. Background Blur + Dim ramp (fadeIn default 0.35s, fadeOut default 1.50s)
+  // 1. Background Blur + Dim ramp (fadeIn default 0.35s; stays cleanly active through end until unified master fade-to-black)
   if (envelope.activeLayerAlpha > 0.002) {
     drawBlurredDimmedBackground(
       ctx,

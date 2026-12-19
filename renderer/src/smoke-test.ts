@@ -28,6 +28,9 @@ import {
   DEFAULT_HEADER_TITLE_FADE_OUT,
   DEFAULT_HEADER_TITLE_FONT,
   DEFAULT_HEADER_TITLE_SIZE,
+  DEFAULT_MASTER_AUDIO_FADE_OUT,
+  DEFAULT_MASTER_BLACK_TAIL,
+  DEFAULT_MASTER_VIDEO_FADE_OUT,
   DEFAULT_MUSIC_BAR_FADE_IN,
   DEFAULT_MUSIC_BAR_FADE_OUT,
   DEFAULT_MUSIC_BAR_GLOW,
@@ -71,7 +74,9 @@ import {
   computeStaggeredWordStarts,
   computeTimelineEnvelope,
   easeCosineFadeOut,
+  easeMasterBlackFade,
   easeOutFadeIn,
+  easeQuarterSineFadeOut,
   renderOverlayFrame,
 } from '../../shared/overlay-engine';
 import {
@@ -273,41 +278,44 @@ async function runSmokeTest(): Promise<void> {
     VIDEO02_CROSSFADE_DURATION !== 0.35 ||
     BLUR_RAMP_DELAY_OFFSET !== 0.12 ||
     DEFAULT_MUSIC_BAR_FADE_IN !== 0.35 ||
-    DEFAULT_MUSIC_BAR_FADE_OUT !== 1.5 ||
+    DEFAULT_MUSIC_BAR_FADE_OUT !== 0.0 ||
     DEFAULT_HEADER_TITLE_FADE_IN !== 0.55 ||
-    DEFAULT_HEADER_TITLE_FADE_OUT !== 0.6 ||
+    DEFAULT_HEADER_TITLE_FADE_OUT !== 0.0 ||
     DEFAULT_HEADER_SUBTITLE_FADE_IN !== 0.5 ||
-    DEFAULT_HEADER_SUBTITLE_FADE_OUT !== 0.5 ||
+    DEFAULT_HEADER_SUBTITLE_FADE_OUT !== 0.0 ||
     DEFAULT_HEADER_CREDIT_FADE_IN !== 0.6 ||
-    DEFAULT_HEADER_CREDIT_FADE_OUT !== 0.55 ||
+    DEFAULT_HEADER_CREDIT_FADE_OUT !== 0.0 ||
     DEFAULT_HEADER_STAR_FADE_IN !== 0.65 ||
-    DEFAULT_HEADER_STAR_FADE_OUT !== 0.55 ||
+    DEFAULT_HEADER_STAR_FADE_OUT !== 0.0 ||
     DEFAULT_CUSTOM_TEXT_FADE_IN !== 0.4 ||
     DEFAULT_CUSTOM_TEXT_FADE_OUT !== 0.4 ||
     DEFAULT_VIDEO01_FADE_IN !== 0.0 ||
-    DEFAULT_VIDEO01_FADE_OUT !== 1.8 ||
+    DEFAULT_VIDEO01_FADE_OUT !== 0.0 ||
     DEFAULT_BGM_FADE_IN !== 0.0 ||
-    DEFAULT_BGM_FADE_OUT !== 1.8
+    DEFAULT_BGM_FADE_OUT !== 0.0 ||
+    DEFAULT_MASTER_VIDEO_FADE_OUT !== 0.8 ||
+    DEFAULT_MASTER_BLACK_TAIL !== 0.1 ||
+    DEFAULT_MASTER_AUDIO_FADE_OUT !== 1.4
   ) {
-    throw new Error('Unexpected cinematic fadeIn/fadeOut or beat-drop constants in shared/schema.ts');
+    throw new Error('Unexpected cinematic fadeIn/fadeOut or master end fade constants in shared/schema.ts');
   }
   if (
     defaultProjCheck.blurRampDuration !== 0.35 ||
     defaultProjCheck.activeBar.blurRampDuration !== 0.35 ||
     defaultProjCheck.video02.fadeIn !== 0.35 ||
-    defaultProjCheck.video02.fadeOut !== 1.5 ||
+    defaultProjCheck.video02.fadeOut !== 0.0 ||
     defaultProjCheck.video01.fadeIn !== 0.0 ||
-    defaultProjCheck.video01.fadeOut !== 1.8 ||
+    defaultProjCheck.video01.fadeOut !== 0.0 ||
     defaultProjCheck.bgm.fadeIn !== 0.0 ||
-    defaultProjCheck.bgm.fadeOut !== 1.8 ||
+    defaultProjCheck.bgm.fadeOut !== 0.0 ||
     defaultProjCheck.header.titleFadeIn !== 0.55 ||
-    defaultProjCheck.header.titleFadeOut !== 0.6 ||
+    defaultProjCheck.header.titleFadeOut !== 0.0 ||
     defaultProjCheck.header.subtitleFadeIn !== 0.5 ||
-    defaultProjCheck.header.subtitleFadeOut !== 0.5 ||
+    defaultProjCheck.header.subtitleFadeOut !== 0.0 ||
     defaultProjCheck.header.creditFadeIn !== 0.6 ||
-    defaultProjCheck.header.creditFadeOut !== 0.55 ||
+    defaultProjCheck.header.creditFadeOut !== 0.0 ||
     defaultProjCheck.header.starFadeIn !== 0.65 ||
-    defaultProjCheck.header.starFadeOut !== 0.55 ||
+    defaultProjCheck.header.starFadeOut !== 0.0 ||
     defaultProjCheck.header.starRotationSpeed !== DEFAULT_STAR_ROTATION_SPEED ||
     defaultStyleCheck.totalInDuration !== 0.4 ||
     defaultStyleCheck.totalOutDuration !== 0.4 ||
@@ -318,12 +326,14 @@ async function runSmokeTest(): Promise<void> {
     );
   }
   if (
-    defaultProjCheck.fadeOut?.enabled !== DEFAULT_END_FADE_OUT.enabled ||
-    defaultProjCheck.fadeOut.duration !== DEFAULT_END_FADE_OUT.duration ||
+    defaultProjCheck.fadeOut?.enabled !== true ||
+    defaultProjCheck.fadeOut.duration !== 0.8 ||
+    defaultProjCheck.fadeOut.blackTailDuration !== 0.1 ||
+    defaultProjCheck.fadeOut.audioDuration !== 1.4 ||
     !defaultProjCheck.fadeOut.fadeVideo ||
     !defaultProjCheck.fadeOut.fadeAudio
   ) {
-    throw new Error(`Unexpected default fadeOut: ${JSON.stringify(defaultProjCheck.fadeOut)}`);
+    throw new Error(`Unexpected default master fadeOut: ${JSON.stringify(defaultProjCheck.fadeOut)}`);
   }
 
   // Verify permanent silent Video 02 crop lock to Video 01 (ignores tampered V2 crop/offsets)
@@ -480,8 +490,8 @@ async function runSmokeTest(): Promise<void> {
       trimEnd: 4.0,
       speed: 1,
       volume: 1,
-      fadeIn: 0.0,
-      fadeOut: 1.8,
+      fadeIn: DEFAULT_BGM_FADE_IN,
+      fadeOut: DEFAULT_BGM_FADE_OUT,
     },
     video01: {
       fileName: 'video01.mp4',
@@ -492,8 +502,8 @@ async function runSmokeTest(): Promise<void> {
       trimEnd: 4.0,
       speed: 1,
       crop,
-      fadeIn: 0.0,
-      fadeOut: 1.8,
+      fadeIn: DEFAULT_VIDEO01_FADE_IN,
+      fadeOut: DEFAULT_VIDEO01_FADE_OUT,
     },
     video02: {
       fileName: 'video02.mp4',
@@ -504,17 +514,17 @@ async function runSmokeTest(): Promise<void> {
       trimEnd: 1.85,
       speed: 1,
       crop,
-      fadeIn: 0.35,
-      fadeOut: 1.5,
+      fadeIn: DEFAULT_MUSIC_BAR_FADE_IN,
+      fadeOut: DEFAULT_MUSIC_BAR_FADE_OUT,
     },
     activeBar: {
       aspectRatio: (145 / 108) * 5,
       yNormalized: 0.2,
       activateAt: 0.85,
-      blurTransitionDuration: 0.35,
-      blurRampDuration: 0.35,
-      fadeInDuration: 0.35,
-      fadeOutDuration: 1.5,
+      blurTransitionDuration: DEFAULT_BLUR_RAMP_DURATION,
+      blurRampDuration: DEFAULT_BLUR_RAMP_DURATION,
+      fadeInDuration: DEFAULT_MUSIC_BAR_FADE_IN,
+      fadeOutDuration: DEFAULT_MUSIC_BAR_FADE_OUT,
       blurStrength: 26,
       dimOpacity: 0.28,
       video2OffsetX: 0,
@@ -547,12 +557,7 @@ async function runSmokeTest(): Promise<void> {
       outroMode: 'fade-to-black',
       outroDuration: 1.0,
     },
-    fadeOut: {
-      enabled: true,
-      duration: 1.0,
-      fadeVideo: true,
-      fadeAudio: true,
-    },
+    fadeOut: { ...DEFAULT_END_FADE_OUT },
     colorGrade: { ...DEFAULT_COLOR_GRADE },
     musicBarShadow: { ...DEFAULT_MUSIC_BAR_SHADOW },
     musicBarGlow: { ...DEFAULT_MUSIC_BAR_GLOW },
@@ -926,7 +931,8 @@ async function runSmokeTest(): Promise<void> {
     );
   }
 
-  // Verify 0.35s silky ease-out V2 & Blur fade-in, 1.50s cosine fade-out, master fadeOut, and Pure Fade-In/Out 4-Object Header Choreography
+  // Verify 0.35s silky ease-out V2 & Blur fade-in, default elements staying active through end (fadeOut=0),
+  // Unified Master Visual Fade-to-Black (0.80s cosine + 0.10s pure black tail), qsin audio curve, and manual per-clip fadeOut overrides
   {
     const t0 = testConfig.activeBar.activateAt; // 0.85s
     const envBeforeT0 = computeTimelineEnvelope(t0 - 0.05, testConfig);
@@ -935,69 +941,93 @@ async function runSmokeTest(): Promise<void> {
     const envEndV2 = computeTimelineEnvelope(t0 + 0.35, testConfig);
     const envMidBlurRamp = computeTimelineEnvelope(t0 + 0.12 + 0.175, testConfig); // midpoint of 0.35s easeOutFadeIn -> 0.75
     const envFullBlurRamp = computeTimelineEnvelope(t0 + 0.48, testConfig); // >= T0 + 0.47s
-    const envMidV2Out = computeTimelineEnvelope(4.0 - 0.75, testConfig); // midpoint of 1.50s cosine fade-out -> 0.50
-    const envMidFadeOut = computeTimelineEnvelope(3.5, testConfig);
+    // Unified Master Visual Fade-to-Black for T=4.0s: fade [3.10s -> 3.90s], pure black hold [3.90s -> 4.00s]
+    const envPreMasterFade = computeTimelineEnvelope(3.09, testConfig);
+    const envMidMasterFade = computeTimelineEnvelope(3.5, testConfig); // exact midpoint of [3.10, 3.90] -> 0.50
+    const envBlackTailStart = computeTimelineEnvelope(3.9, testConfig); // T - 0.10s -> 1.0 pure black!
+    const envBlackTailMid = computeTimelineEnvelope(3.95, testConfig); // inside 0.10s pure black tail -> 1.0!
     const envEnd = computeTimelineEnvelope(4.0, testConfig);
 
     if (
       envBeforeT0.video02Alpha !== 0 ||
       Math.abs(envMidV2.video02Alpha - easeOutFadeIn(0.5)) > 0.02 ||
       Math.abs(envEndV2.video02Alpha - 1) > 1e-4 ||
-      Math.abs(envMidV2Out.video02Alpha - easeCosineFadeOut(0.5)) > 0.02 ||
-      envEnd.video02Alpha > 1e-4
+      Math.abs(envMidMasterFade.video02Alpha - 1) > 1e-4 ||
+      Math.abs(envEnd.video02Alpha - 1) > 1e-4
     ) {
       throw new Error(
-        `Video 02 0.35s/1.50s silky fade mismatch: pre=${envBeforeT0.video02Alpha}, midIn=${envMidV2.video02Alpha}, endIn=${envEndV2.video02Alpha}, midOut=${envMidV2Out.video02Alpha}, end=${envEnd.video02Alpha}`
+        `Video 02 0.35s fade-in / stay-active default mismatch: pre=${envBeforeT0.video02Alpha}, midIn=${envMidV2.video02Alpha}, endIn=${envEndV2.video02Alpha}, midMaster=${envMidMasterFade.video02Alpha}, end=${envEnd.video02Alpha}`
       );
     }
     if (
       envMidV2PreBlur.activeLayerAlpha !== 0 ||
       Math.abs(envMidBlurRamp.activeLayerAlpha - easeOutFadeIn(0.5)) > 0.02 ||
       Math.abs(envFullBlurRamp.activeLayerAlpha - 1) > 1e-4 ||
-      Math.abs(envMidV2Out.activeLayerAlpha - easeCosineFadeOut(0.5)) > 0.02 ||
-      envEnd.activeLayerAlpha > 1e-4
+      Math.abs(envMidMasterFade.activeLayerAlpha - 1) > 1e-4 ||
+      Math.abs(envEnd.activeLayerAlpha - 1) > 1e-4
     ) {
       throw new Error(
-        `0.35s/1.50s blur ramp & fade-out mismatch: pre=${envMidV2PreBlur.activeLayerAlpha}, midIn=${envMidBlurRamp.activeLayerAlpha}, full=${envFullBlurRamp.activeLayerAlpha}, midOut=${envMidV2Out.activeLayerAlpha}, end=${envEnd.activeLayerAlpha}`
+        `0.35s blur ramp / stay-active default mismatch: pre=${envMidV2PreBlur.activeLayerAlpha}, midIn=${envMidBlurRamp.activeLayerAlpha}, full=${envFullBlurRamp.activeLayerAlpha}, midMaster=${envMidMasterFade.activeLayerAlpha}, end=${envEnd.activeLayerAlpha}`
       );
     }
     if (
-      !(envMidFadeOut.blackFadeAlpha > 0.4 && envMidFadeOut.blackFadeAlpha < 0.6) ||
+      Math.abs(envEnd.blackFadeStart - 3.1) > 1e-4 ||
+      Math.abs(envEnd.blackFadeDuration - 0.8) > 1e-4 ||
+      Math.abs(envEnd.blackTailDuration - 0.1) > 1e-4 ||
+      envPreMasterFade.blackFadeAlpha !== 0 ||
+      Math.abs(envMidMasterFade.blackFadeAlpha - easeMasterBlackFade(0.5)) > 1e-3 ||
+      Math.abs(envBlackTailStart.blackFadeAlpha - 1) > 1e-4 ||
+      Math.abs(envBlackTailMid.blackFadeAlpha - 1) > 1e-4 ||
       Math.abs(envEnd.blackFadeAlpha - 1) > 1e-4
     ) {
       throw new Error(
-        `Master end fadeOut envelope mismatch: mid=${envMidFadeOut.blackFadeAlpha}, end=${envEnd.blackFadeAlpha}`
+        `Unified Master Fade-to-Black (0.80s + 0.10s tail) mismatch: start=${envEnd.blackFadeStart}, dur=${envEnd.blackFadeDuration}, tail=${envEnd.blackTailDuration}, pre=${envPreMasterFade.blackFadeAlpha}, mid=${envMidMasterFade.blackFadeAlpha}, tailStart=${envBlackTailStart.blackFadeAlpha}, tailMid=${envBlackTailMid.blackFadeAlpha}, end=${envEnd.blackFadeAlpha}`
+      );
+    }
+    // Verify quarter-sine audio fade-out curve matches FFmpeg afade curve=qsin
+    if (
+      Math.abs(easeQuarterSineFadeOut(0) - 1) > 1e-6 ||
+      Math.abs(easeQuarterSineFadeOut(0.5) - Math.SQRT1_2) > 1e-4 ||
+      Math.abs(easeQuarterSineFadeOut(1) - 0) > 1e-6
+    ) {
+      throw new Error(
+        `easeQuarterSineFadeOut curve mismatch: 0=${easeQuarterSineFadeOut(0)}, 0.5=${easeQuarterSineFadeOut(0.5)}, 1=${easeQuarterSineFadeOut(1)}`
       );
     }
 
-    // Also verify Video 01 0.00s / 1.80s cosine fade-out when master fadeOut curtain is OFF (default)
+    // Also verify manual per-clip fadeOut overrides still work smoothly when configured by user
     {
-      const v1OnlyFadeCfg: ProjectConfig = {
+      const manualFadeCfg: ProjectConfig = {
         ...testConfig,
-        fadeOut: { enabled: false, duration: 1.8, fadeVideo: true, fadeAudio: true },
+        video01: { ...testConfig.video01, fadeOut: 1.8 },
+        video02: { ...testConfig.video02, fadeOut: 1.5 },
+        fadeOut: { enabled: false, duration: 0.8, blackTailDuration: 0.1, audioDuration: 1.4, fadeVideo: true, fadeAudio: true },
       };
-      const v1StartEnv = computeTimelineEnvelope(0.0, v1OnlyFadeCfg);
-      const v1MidOutEnv = computeTimelineEnvelope(4.0 - 0.9, v1OnlyFadeCfg); // midpoint of 1.80s cosine fade-out -> 0.50
-      const v1EndEnv = computeTimelineEnvelope(4.0, v1OnlyFadeCfg);
+      const v1StartEnv = computeTimelineEnvelope(0.0, manualFadeCfg);
+      const v1MidOutEnv = computeTimelineEnvelope(4.0 - 0.9, manualFadeCfg); // midpoint of 1.80s cosine fade-out -> 0.50
+      const v2MidOutEnv = computeTimelineEnvelope(4.0 - 0.75, manualFadeCfg); // midpoint of 1.50s cosine fade-out -> 0.50
+      const v1EndEnv = computeTimelineEnvelope(4.0, manualFadeCfg);
       if (
         Math.abs(v1StartEnv.video01Alpha - 1) > 1e-4 ||
-        Math.abs(v1MidOutEnv.video01Alpha - 0.5) > 0.02 ||
-        v1EndEnv.video01Alpha > 1e-4
+        Math.abs(v1MidOutEnv.video01Alpha - easeCosineFadeOut(0.5)) > 0.02 ||
+        Math.abs(v2MidOutEnv.video02Alpha - easeCosineFadeOut(0.5)) > 0.02 ||
+        v1EndEnv.video01Alpha > 1e-4 ||
+        v1EndEnv.video02Alpha > 1e-4
       ) {
         throw new Error(
-          `Video 01 0.00s/1.80s fade mismatch: start=${v1StartEnv.video01Alpha}, midOut=${v1MidOutEnv.video01Alpha}, end=${v1EndEnv.video01Alpha}`
+          `Manual per-clip fadeOut override mismatch: v1Start=${v1StartEnv.video01Alpha}, v1Mid=${v1MidOutEnv.video01Alpha}, v2Mid=${v2MidOutEnv.video02Alpha}, v1End=${v1EndEnv.video01Alpha}, v2End=${v1EndEnv.video02Alpha}`
         );
       }
     }
 
-    // Skia Pure Fade-In / Cosine Fade-Out 4-Object Staggered Header Choreography checks (`Title -> 『subtitle』 -> ★ -> — CREDIT —`)
+    // Skia Pure Fade-In / Optional Cosine Fade-Out 4-Object Staggered Header Choreography checks (`Title -> 『subtitle』 -> — CREDIT — -> ★`)
     const hw = 720;
     const hh = 540;
     const baseHeaderCfg: ProjectConfig = {
       ...testConfig,
       musicBarShadow: { enabled: false, opacity: 0, spread: 0 },
       musicBarGlow: { enabled: false, color: '#FFFFFF', intensity: 0, spread: 40 },
-      fadeOut: { enabled: false, duration: 1.8, fadeVideo: false, fadeAudio: false },
+      fadeOut: { enabled: false, duration: 0.8, blackTailDuration: 0.1, audioDuration: 1.4, fadeVideo: false, fadeAudio: false },
       lyrics: [],
     };
 
@@ -1042,15 +1072,21 @@ async function runSmokeTest(): Promise<void> {
       throw new Error(`Expected 0 header/shooting-star pixels before T0+0.17s, got ${preTitle.litCount}`);
     }
 
-    // 2) Object 1 Title Pure Smooth Fade-In (0.55s) & Cosine Fade-Out (0.60s) (NO scale shrink!)
+    // 2) Object 1 Title Pure Smooth Fade-In (0.55s) stays active through end by default (titleFadeOut=0.0)
+    //    AND respects manual per-element titleFadeOut when explicitly set
     const titleOnlyCfg: ProjectConfig = {
       ...baseHeaderCfg,
       header: { ...baseHeaderCfg.header, subtitle: '', artistName: '', showStar: false },
     };
     const titleEarly = inspectFrame(titleOnlyCfg, t0 + 0.22, 10);
     const titleSettled = inspectFrame(titleOnlyCfg, t0 + 0.85, 10);
-    const titleMidOut = inspectFrame(titleOnlyCfg, 4.0 - 0.3, 10); // midpoint of 0.60s cosine fade-out
-    const titleEndOut = inspectFrame(titleOnlyCfg, 4.0, 10);
+    const titleNearEndDefault = inspectFrame(titleOnlyCfg, 3.85, 10); // default fadeOut=0 -> stays full opacity until master fade-to-black!
+    const titleManualFadeOutCfg: ProjectConfig = {
+      ...titleOnlyCfg,
+      header: { ...titleOnlyCfg.header, titleFadeOut: 0.6 },
+    };
+    const titleMidOut = inspectFrame(titleManualFadeOutCfg, 4.0 - 0.3, 10); // midpoint of explicit 0.60s cosine fade-out
+    const titleEndOut = inspectFrame(titleManualFadeOutCfg, 4.0, 10);
     const earlySpanX = titleEarly.maxX - titleEarly.minX;
     const settledSpanX = titleSettled.maxX - titleSettled.minX;
     if (
@@ -1058,13 +1094,14 @@ async function runSmokeTest(): Promise<void> {
         titleEarly.litCount > 0 &&
         titleSettled.maxAlpha > titleEarly.maxAlpha &&
         Math.abs(earlySpanX - settledSpanX) <= 12 &&
+        titleNearEndDefault.maxAlpha === titleSettled.maxAlpha &&
         titleMidOut.maxAlpha < titleSettled.maxAlpha &&
         titleMidOut.maxAlpha > 30 &&
         titleEndOut.litCount === 0
       )
     ) {
       throw new Error(
-        `Title Pure Fade-In/Out check failed: earlySpanX=${earlySpanX}, settledSpanX=${settledSpanX}, earlyMaxA=${titleEarly.maxAlpha}, settledMaxA=${titleSettled.maxAlpha}, midOutMaxA=${titleMidOut.maxAlpha}, endLit=${titleEndOut.litCount}`
+        `Title Pure Fade-In/Out check failed: earlySpanX=${earlySpanX}, settledSpanX=${settledSpanX}, earlyMaxA=${titleEarly.maxAlpha}, settledMaxA=${titleSettled.maxAlpha}, nearEndDefaultMaxA=${titleNearEndDefault.maxAlpha}, midOutMaxA=${titleMidOut.maxAlpha}, endLit=${titleEndOut.litCount}`
       );
     }
 
@@ -1322,6 +1359,49 @@ async function runSmokeTest(): Promise<void> {
     'scale=960:-2',
     frameActivePath,
   ]);
+
+  // Verify rendered 4K MP4 stays full-brightness before T-0.90s (t=3.00s) and holds pure black during final 0.10s tail (t=3.95s)
+  {
+    const probeMaxRgbAt = (sec: number): number => {
+      const buf = execFileSync(
+        'ffmpeg',
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-ss',
+          sec.toFixed(3),
+          '-i',
+          out4kPath,
+          '-frames:v',
+          '1',
+          '-vf',
+          'scale=160:-2',
+          '-f',
+          'rawvideo',
+          '-pix_fmt',
+          'rgb24',
+          'pipe:1',
+        ],
+        { maxBuffer: 4 * 1024 * 1024 }
+      );
+      let maxVal = 0;
+      for (let i = 0; i < buf.length; i++) {
+        if (buf[i] > maxVal) maxVal = buf[i];
+      }
+      return maxVal;
+    };
+    const preFadeMaxRgb = probeMaxRgbAt(3.0);
+    const tailBlackMaxRgb = probeMaxRgbAt(3.95);
+    if (preFadeMaxRgb < 150 || tailBlackMaxRgb > 6) {
+      throw new Error(
+        `Rendered 4K Master Fade-to-Black (+0.10s pure black tail) verification failed: t=3.00s maxRGB=${preFadeMaxRgb} (expected >=150), t=3.95s maxRGB=${tailBlackMaxRgb} (expected <=6)`
+      );
+    }
+    console.log(
+      `[smoke-test] 4K MP4 Master Fade-to-Black (0.80s + 0.10s pure black tail) PASSED (t=3.00s maxRGB=${preFadeMaxRgb}, t=3.95s pure-black tail maxRGB=${tailBlackMaxRgb}).`
+    );
+  }
 
   // 4. Verify Universal Multi-Clip Editing (BGM, Video 01, Video 02, Header) + Cross-Type Group Move/Delete + Multi-Clip FFmpeg Parity
   console.log('[smoke-test] 4. Verifying universal multi-clip editing (split/move/trim/duplicate/paste/delete/unified-group) & FFmpeg multi-clip render...');

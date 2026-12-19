@@ -35,7 +35,7 @@ import {
   resolveVideo02LoopWindow,
 } from '../../../shared/schema';
 import { clamp } from '../../../shared/easing';
-import { easeCosineFadeOut, easeOutFadeIn } from '../../../shared/overlay-engine';
+import { easeOutFadeIn, easeQuarterSineFadeOut } from '../../../shared/overlay-engine';
 import {
   cloneSegmentAtTime,
   deleteLyricLayer,
@@ -867,7 +867,7 @@ export default function VibeEditorStudio() {
           fadeGain *= easeOutFadeIn(clipLocal / effIn);
         }
         if (effOut > 0.01 && clipRemaining < effOut) {
-          fadeGain *= easeCosineFadeOut(1 - clipRemaining / effOut);
+          fadeGain *= easeQuarterSineFadeOut(1 - clipRemaining / effOut);
         }
       }
       const endFade = resolveEndFadeOut(config.fadeOut);
@@ -877,10 +877,10 @@ export default function VibeEditorStudio() {
         endFade.fadeAudio &&
         programDuration > 0.05
       ) {
-        const masterDur = Math.min(programDuration, clamp(endFade.duration, 0.5, 5.0));
+        const masterDur = Math.min(programDuration, clamp(endFade.audioDuration, 0.1, 5.0));
         const masterStart = Math.max(0, programDuration - masterDur);
         if (masterDur > 0.02 && timeSec > masterStart) {
-          fadeGain *= easeCosineFadeOut((timeSec - masterStart) / masterDur);
+          fadeGain *= easeQuarterSineFadeOut((timeSec - masterStart) / masterDur);
         }
       }
       return fadeGain;

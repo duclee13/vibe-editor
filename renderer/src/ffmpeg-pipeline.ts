@@ -24,10 +24,7 @@ import {
   resolveVideo02LoopWindow,
   roundEven,
 } from '../../shared/schema';
-import {
-  computeActiveBarRect,
-  computeTimelineEnvelope,
-} from '../../shared/overlay-engine';
+import { computeActiveBarRect } from '../../shared/overlay-engine';
 import { clamp } from './easing';
 import { streamOverlayFramesToPipe } from './overlay-renderer';
 
@@ -272,7 +269,6 @@ export async function runHybridRenderPipeline(
 
   const effectiveConfig: ProjectConfig = baseConfig;
 
-  const envelope = computeTimelineEnvelope(totalDur * 0.5, effectiveConfig);
   const activateAt = clamp(config.activeBar.activateAt || 0, 0, totalDur);
   const blurStartAt = clamp(activateAt + BLUR_RAMP_DELAY_OFFSET, 0, totalDur);
   const defaultV2Fade = resolveMusicBarFade(
@@ -308,9 +304,20 @@ export async function runHybridRenderPipeline(
   const endFade = resolveEndFadeOut(config.fadeOut);
   const hasVideoEndFade = endFade.enabled && endFade.fadeVideo && totalDur > 0.1;
 
-  const finalBlackFadeClause = hasVideoEndFade
-    ? `,fade=t=out:st=${envelope.blackFadeStart.toFixed(4)}:d=${envelope.blackFadeDuration.toFixed(4)}:color=black`
-    : '';
+  let finalBlackFadeClause = '';
+  if (hasVideoEndFade) {
+    const reqBlackTail = clamp(endFade.blackTailDuration, 0, Math.max(0, totalDur * 0.25));
+    const maxFadeAvail = Math.max(0.05, totalDur - reqBlackTail);
+    const effBlackFadeDur = Math.max(
+      0.05,
+      Math.min(maxFadeAvail, clamp(endFade.duration, 0.1, 5.0))
+    );
+    const effBlackTail = Number(
+      Math.min(reqBlackTail, Math.max(0, totalDur - effBlackFadeDur)).toFixed(4)
+    );
+    const effBlackFadeStart = Math.max(0, totalDur - effBlackFadeDur - effBlackTail);
+    finalBlackFadeClause = `,fade=t=out:st=${effBlackFadeStart.toFixed(4)}:d=${effBlackFadeDur.toFixed(4)}:color=black`;
+  }
 
   const colorGradeClause = buildFfmpegColorGradeClause(effectiveConfig);
   const filterClauses: string[] = [];
@@ -638,19 +645,19 @@ export async function runHybridRenderPipeline(
     }
     if (effBgmOut > 0.01) {
       const foStart = Math.max(0, bgmActiveDur - effBgmOut);
-      audioFilters.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${effBgmOut.toFixed(4)}:curve=hsin`);
+      audioFilters.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${effBgmOut.toFixed(4)}:curve=qsin`);
     }
     if (totalDur > bgmEffDur + 0.02) {
       audioFilters.push(`apad=whole_dur=${totalDur.toFixed(4)}`);
     }
     audioFilters.push(`atrim=0:${totalDur.toFixed(4)}`, 'asetpts=PTS-STARTPTS');
-    // Only apply legacy master audio fade-out when BGM clip itself has no fadeOut (zero double-fading)
+    // Unified Master Audio Fade-Out (default 1.40s ending cleanly at T with curve=qsin; skipped if BGM clip already has custom fadeOut)
     if (effBgmOut <= 0.01 && endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
-      const endAudioDur = Math.min(totalDur, clamp(endFade.duration, 0.5, 5.0));
+      const endAudioDur = Math.min(totalDur, clamp(endFade.audioDuration, 0.1, 5.0));
       const endAudioStart = Math.max(0, totalDur - endAudioDur);
       if (endAudioDur > 0.02) {
         audioFilters.push(
-          `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=hsin`
+          `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=qsin`
         );
       }
     }
@@ -711,7 +718,7 @@ export async function runHybridRenderPipeline(
         }
         if (effOut > 0.01) {
           const foStart = Math.max(0, clipDur - effOut);
-          parts.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${effOut.toFixed(4)}:curve=hsin`);
+          parts.push(`afade=t=out:st=${foStart.toFixed(4)}:d=${effOut.toFixed(4)}:curve=qsin`);
         }
         if (delayMs > 0) {
           parts.push(`adelay=${delayMs}|${delayMs}`);
@@ -733,11 +740,11 @@ export async function runHybridRenderPipeline(
         'asetpts=PTS-STARTPTS',
       ];
       if (!endingClipHasOwnFadeOut && endFade.enabled && endFade.fadeAudio && totalDur > 0.1) {
-        const endAudioDur = Math.min(totalDur, clamp(endFade.duration, 0.5, 5.0));
+        const endAudioDur = Math.min(totalDur, clamp(endFade.audioDuration, 0.1, 5.0));
         const endAudioStart = Math.max(0, totalDur - endAudioDur);
         if (endAudioDur > 0.02) {
           masterTail.push(
-            `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=hsin`
+            `afade=t=out:st=${endAudioStart.toFixed(4)}:d=${endAudioDur.toFixed(4)}:curve=qsin`
           );
         }
       }

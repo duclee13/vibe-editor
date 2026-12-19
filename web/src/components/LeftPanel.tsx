@@ -1010,11 +1010,11 @@ export default function LeftPanel({
 
                       <div className={!fo.enabled ? 'opacity-40 pointer-events-none space-y-2' : 'space-y-2'}>
                         <AppleSlider
-                          label="Thời lượng Fade Out"
-                          min={0.5}
+                          label="Fade hình (Về đen +0.1s)"
+                          min={0.1}
                           max={5}
                           step={0.1}
-                          defaultValue={1.8}
+                          defaultValue={0.8}
                           value={fo.duration}
                           formatValue={(v) => `${v.toFixed(1)}s`}
                           onChange={(dur) =>
@@ -1022,7 +1022,25 @@ export default function LeftPanel({
                               ...prev,
                               fadeOut: {
                                 ...resolveEndFadeOut(prev.fadeOut),
-                                duration: Number(dur.toFixed(1)),
+                                duration: Number(dur.toFixed(2)),
+                              },
+                            }))
+                          }
+                        />
+                        <AppleSlider
+                          label="Fade nhạc (BGM)"
+                          min={0.1}
+                          max={5}
+                          step={0.1}
+                          defaultValue={1.4}
+                          value={fo.audioDuration}
+                          formatValue={(v) => `${v.toFixed(1)}s`}
+                          onChange={(dur) =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              fadeOut: {
+                                ...resolveEndFadeOut(prev.fadeOut),
+                                audioDuration: Number(dur.toFixed(2)),
                               },
                             }))
                           }
