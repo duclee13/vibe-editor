@@ -777,11 +777,11 @@ async function runSmokeTest(): Promise<void> {
     const inMidPx = gCtx.getImageData(cw >> 1, Math.round((barTop + barBottom) / 2), 1, 1).data;
     const inBotPx = gCtx.getImageData(cw >> 1, barBottom - 1, 1, 1).data;
 
-    // Outward sheer halo from barTop upward and barBottom downward
-    const topEdgePx = gCtx.getImageData(cw >> 1, barTop - 1, 1, 1).data; // ~0.12% H -> soft peak ~0.78-0.82 (195..215)
-    const topMidPx = gCtx.getImageData(cw >> 1, barTop - 5, 1, 1).data; // ~1.1% H -> ~0.41 (~105)
-    const topFarPx = gCtx.getImageData(cw >> 1, barTop - 20, 1, 1).data; // ~4.9% H -> ~0.12 (~31)
-    const topTailPx = gCtx.getImageData(cw >> 1, barTop - 40, 1, 1).data; // ~9.8% H -> ~0.03 (~7)
+    // Outward sheer halo from tucked top anchor (yTop = barTop + Math.round(2*H/1080)) upward and yBot = barBottom downward
+    const topEdgePx = gCtx.getImageData(cw >> 1, barTop - 1, 1, 1).data; // tucked +1px @ H=402 -> soft peak ~170..195
+    const topMidPx = gCtx.getImageData(cw >> 1, barTop - 5, 1, 1).data; // ~1.35% H -> ~95
+    const topFarPx = gCtx.getImageData(cw >> 1, barTop - 20, 1, 1).data; // ~5.1% H -> ~29
+    const topTailPx = gCtx.getImageData(cw >> 1, barTop - 40, 1, 1).data; // ~10.1% H -> ~6
     const topClearPx = gCtx.getImageData(cw >> 1, barTop - 64, 1, 1).data; // > 15% H -> 0
     const botEdgePx = gCtx.getImageData(cw >> 1, barBottom, 1, 1).data;
     const botMidPx = gCtx.getImageData(cw >> 1, barBottom + 4, 1, 1).data;
@@ -796,13 +796,14 @@ async function runSmokeTest(): Promise<void> {
         topEdgePx[0] === 255 &&
         topEdgePx[1] === 255 &&
         topEdgePx[2] === 255 &&
-        topEdgePx[3] >= 180 &&
-        topEdgePx[3] <= 218 &&
+        topEdgePx[3] >= 165 &&
+        topEdgePx[3] <= 205 &&
+        topEdgePx[3] < botEdgePx[3] &&
         topEdgePx[3] > topMidPx[3] &&
-        topMidPx[3] >= 85 &&
-        topMidPx[3] <= 135 &&
+        topMidPx[3] >= 75 &&
+        topMidPx[3] <= 125 &&
         topMidPx[3] > topFarPx[3] &&
-        topFarPx[3] >= 22 &&
+        topFarPx[3] >= 20 &&
         topFarPx[3] > topTailPx[3] &&
         topTailPx[3] >= 4 &&
         topClearPx[3] === 0 &&
@@ -833,7 +834,7 @@ async function runSmokeTest(): Promise<void> {
 
     // 3b) 4K-Height (H=2860) Parity & Smoothness Verification:
     //     - Zero glow pixels inside Row 2 y in [572, 1143]
-    //     - Soft non-clamped peak (~209/255) at y=571 & y=1144 (never a clamped 255 solid stripe)
+    //     - Top anchor tucked +5px down (yTop=577), so y=571 peak (~196/255) is softly tucked vs y=1144 (~209/255)
     //     - Smooth 1px gradient slope across the entire outward 15% H (429px) falloff
     const c4kStrip = createCanvas(8, 2860);
     renderOverlayFrame(
@@ -851,7 +852,7 @@ async function runSmokeTest(): Promise<void> {
     const peak4kTop = col4k[571 * 4 + 3];
     const peak4kBot = col4k[1144 * 4 + 3];
     let maxOutwardStep4k = 0;
-    for (let y = 140; y <= 571; y++) {
+    for (let y = 148; y <= 571; y++) {
       const diff = Math.abs(col4k[y * 4 + 3] - col4k[(y - 1) * 4 + 3]);
       if (diff > maxOutwardStep4k) maxOutwardStep4k = diff;
     }
@@ -861,8 +862,9 @@ async function runSmokeTest(): Promise<void> {
     }
     if (
       maxInterior4k !== 0 ||
-      peak4kTop < 195 ||
-      peak4kTop > 218 ||
+      peak4kTop < 180 ||
+      peak4kTop > 208 ||
+      peak4kTop >= peak4kBot ||
       peak4kBot < 195 ||
       peak4kBot > 218 ||
       maxOutwardStep4k > 6
@@ -891,9 +893,9 @@ async function runSmokeTest(): Promise<void> {
     const combOutEdge = combCtx.getImageData(cw >> 1, barTop - 1, 1, 1).data;
     if (
       combInterior[3] !== 0 ||
-      combOutEdge[0] < 190 ||
-      combOutEdge[1] < 190 ||
-      combOutEdge[2] < 190
+      combOutEdge[0] < 170 ||
+      combOutEdge[1] < 170 ||
+      combOutEdge[2] < 170
     ) {
       throw new Error(
         `Combined shadow + outward glow check failed! combInterior=${Array.from(
@@ -917,7 +919,7 @@ async function runSmokeTest(): Promise<void> {
       throw new Error(`End fade-out did not fade white glow to pure black: ${Array.from(endPx)}`);
     }
     console.log(
-      `[smoke-test] Row 2 Outward-Only Sheer White Backlit Glow (41 stops, halfSpan=15%H, zero interior haze, source-over) PASSED (interiorA=0, edgeA=${topEdgePx[3]}, mid1.1%=${topMidPx[3]}, far4.9%=${topFarPx[3]}, tail9.8%=${topTailPx[3]}, 4K peak=${peak4kTop}/${peak4kBot}, max4kStep=${maxOutwardStep4k}/px, combinedOutRGB=${combOutEdge[0]}).`
+      `[smoke-test] Row 2 Outward-Only Sheer White Backlit Glow (top tucked +2px@1080p/+5px@4K, 41 stops, halfSpan=15%H, zero interior haze, source-over) PASSED (interiorA=0, edgeA=${topEdgePx[3]}/${botEdgePx[3]}, mid=${topMidPx[3]}, far=${topFarPx[3]}, tail=${topTailPx[3]}, 4K peak=${peak4kTop}/${peak4kBot}, max4kStep=${maxOutwardStep4k}/px, combinedOutRGB=${combOutEdge[0]}).`
     );
   }
 

@@ -590,11 +590,12 @@ export function drawMusicBarOuterShadow(
 
 /**
  * Draws 2 resolution-independent sheer white backlit halos radiating STRICTLY OUTWARD from Row 2
- * boundaries (`yTop = barRect.y ≈ H * 0.20` upward to `yTop - 0.15*H`, and `yBot = barRect.y + barRect.height ≈ H * 0.40`
- * downward to `yBot + 0.15*H`), leaving the Row 2 interior `y ∈ [yTop, yBot)` 100% untouched (alpha = 0)
- * so album art and Spotify text stay crisp with zero white haze.
- * Uses a smooth, sheer, non-clamped 41-stop 3-layer exponential falloff with standard `source-over`
- * compositing for pixel-identical parity between Browser Preview (drawn underneath Video 02) and 4K Skia.
+ * boundaries:
+ * - Top halo anchor `yTop` is tucked downward by `Math.round(2 * (H / 1080))` (+2px @ 1080p, +5px @ 4K 2860px)
+ *   behind Video 02's top edge (`barRect.y`), while its visible fill clips strictly above `barRect.y`.
+ * - Bottom halo anchor `yBot = barRect.y + barRect.height` (H * 0.40) radiates downward to `yBot + 0.15*H`.
+ * Row 2 interior `y ∈ [barRect.y, yBot)` stays 100% untouched (alpha = 0) so album art and Spotify text
+ * stay crisp with zero white haze in both Browser Preview (drawn underneath Video 02) and 4K Skia.
  */
 export function drawMusicBarBacklitGlow(
   ctx: OverlayCanvasContext,
@@ -611,7 +612,8 @@ export function drawMusicBarBacklitGlow(
   if (barOpacity <= 0.002) return;
 
   const barRect = computeActiveBarRect(width, height, config.activeBar);
-  const yTop = barRect.y; // Exact Row 2 top pixel boundary (H * 0.20)
+  const topAnchorOffsetPx = Math.round(2 * (height / 1080));
+  const yTop = barRect.y + topAnchorOffsetPx; // Tucked +2px@1080p (+5px@4K) below Row 2 top edge
   const yBot = barRect.y + barRect.height; // Exact Row 2 bottom pixel boundary (H * 0.40)
   const halfSpan = height * 0.15;
   const rgb = hexToRgb(glow.color || '#FFFFFF');
@@ -640,14 +642,14 @@ export function drawMusicBarBacklitGlow(
   ctx.shadowOffsetX = 0;
   ctx.shadowOffsetY = 0;
 
-  // 1. Top backlit halo: strictly upward y in [yTop - halfSpan, yTop) — ZERO pixels below yTop
+  // 1. Top backlit halo: anchored at yTop (tucked behind Video 02 top edge), filled strictly above barRect.y
   const topStart = Math.max(0, yTop - halfSpan);
-  const topH = yTop - topStart;
-  if (topH > 0.5) {
+  const topVisibleH = barRect.y - topStart;
+  if (topVisibleH > 0.5) {
     const topGrad = ctx.createLinearGradient(0, yTop, 0, yTop - halfSpan);
     addOutwardSheerStops(topGrad);
     ctx.fillStyle = topGrad;
-    ctx.fillRect(0, topStart, width, topH);
+    ctx.fillRect(0, topStart, width, topVisibleH);
   }
 
   // 2. Bottom backlit halo: strictly downward y in [yBot, yBot + halfSpan] — ZERO pixels above yBot
