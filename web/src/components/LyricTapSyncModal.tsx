@@ -400,7 +400,7 @@ export default function LyricTapSyncModal({
   return (
     <div
       id="lyric-tapsync-modal"
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md animate-apple-backdrop flex items-center justify-center p-4"
     >
       <audio
         ref={modalAudioRef}
@@ -408,12 +408,12 @@ export default function LyricTapSyncModal({
         onEnded={() => setIsAudioPlaying(false)}
       />
 
-      <div className="w-full max-w-5xl max-h-[90vh] apple-glass shadow-apple-sheet rounded-[22px] flex flex-col overflow-hidden">
+      <div className="w-full max-w-5xl max-h-[90vh] apple-glass shadow-apple-sheet animate-apple-sheet rounded-[22px] flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="h-12 px-5 border-b border-white/[0.08] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Mic2 className="w-4 h-4 text-[#0A84FF]" />
-            <h2 className="text-[14px] font-semibold text-white">
+            <Mic2 className="w-4 h-4 text-[#0A84FF]" strokeWidth={1.85} />
+            <h2 className="text-[14px] font-semibold tracking-[-0.018em] text-white">
               Gõ nhịp Lyrics (Tap-to-Sync)
             </h2>
           </div>
@@ -441,9 +441,9 @@ export default function LyricTapSyncModal({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              className="h-7 px-2.5 rounded-lg bg-white/[0.055] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+              className="h-7 px-2.5 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.97] border border-white/[0.08] shadow-apple-sm text-xs text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,color] duration-150"
             >
-              <FileUp className="w-3.5 h-3.5" />
+              <FileUp className="w-3.5 h-3.5 text-[#0A84FF]" strokeWidth={1.75} />
               <span>Import JSON</span>
             </button>
             <button
@@ -460,17 +460,17 @@ export default function LyricTapSyncModal({
                 a.click();
                 URL.revokeObjectURL(url);
               }}
-              className="h-7 px-2.5 rounded-lg bg-white/[0.055] hover:bg-white/[0.09] border border-white/[0.08] text-xs text-white/80 hover:text-white flex items-center gap-1 transition-colors"
+              className="h-7 px-2.5 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.97] border border-white/[0.08] shadow-apple-sm text-xs text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,color] duration-150"
             >
-              <FileDown className="w-3.5 h-3.5" />
+              <FileDown className="w-3.5 h-3.5 text-[#0A84FF]" strokeWidth={1.75} />
               <span>Export JSON</span>
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/55 hover:text-white transition-colors"
+              className="w-7 h-7 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/55 hover:text-white transition-[transform,background-color,color] duration-150"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={1.75} />
             </button>
           </div>
         </div>
@@ -480,7 +480,7 @@ export default function LyricTapSyncModal({
           {/* Left Column: Text Input & Mode */}
           <div className="lg:col-span-5 border-r border-white/[0.08] p-4 flex flex-col gap-3.5 overflow-y-auto">
             <div className="flex items-center justify-between">
-              <label className="text-[12.5px] font-semibold text-white">
+              <label className="text-[12.5px] font-semibold tracking-[-0.015em] text-white">
                 1. Lời bài hát (2 dòng / đoạn, cách 1 dòng trống)
               </label>
               <span className="text-[11px] font-mono tabular-nums text-[#0A84FF]">
@@ -498,7 +498,7 @@ export default function LyricTapSyncModal({
             />
 
             <div className="space-y-1.5">
-              <span className="text-[12.5px] font-semibold text-white block">
+              <span className="text-[12.5px] font-semibold tracking-[-0.015em] text-white block">
                 2. Chế độ gõ nhịp
               </span>
               <SegmentedControl<RevealMode>
@@ -514,7 +514,7 @@ export default function LyricTapSyncModal({
             </div>
 
             <div className="pt-1 flex items-center justify-between gap-2">
-              <span className="text-[12px] text-white/75">
+              <span className="text-[12px] text-[rgba(235,235,245,0.72)] tabular-nums">
                 Phát trước mốc Blur ({Math.max(0, config.activeBar.activateAt - 0.8).toFixed(2)}s)
               </span>
               <AppleSwitch
@@ -527,18 +527,18 @@ export default function LyricTapSyncModal({
           {/* Right Column: Tap Stage & Direct Timestamp Grid */}
           <div className="lg:col-span-7 p-4 flex flex-col gap-3 overflow-hidden">
             {/* Transport + Big Tap Button */}
-            <div className="rounded-xl bg-[#16161A] border border-white/[0.08] p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-[12px] bg-[#16161A] border border-white/[0.08] shadow-apple-card p-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <button
                   id="tapsync-play-btn"
                   type="button"
                   onClick={toggleModalAudio}
-                  className="h-9 px-3.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.11] border border-white/[0.08] text-xs font-medium text-white flex items-center gap-1.5 transition-colors"
+                  className="h-9 px-3.5 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-xs font-medium text-white flex items-center gap-1.5 transition-[transform,background-color] duration-150"
                 >
                   {isAudioPlaying ? (
-                    <Pause className="w-4 h-4 text-[#0A84FF]" />
+                    <Pause className="w-4 h-4 text-[#0A84FF]" strokeWidth={1.85} />
                   ) : (
-                    <Play className="w-4 h-4 text-[#0A84FF]" />
+                    <Play className="w-4 h-4 text-[#0A84FF]" strokeWidth={1.85} />
                   )}
                   <span>{isAudioPlaying ? 'Tạm dừng BGM' : 'Phát nhạc BGM'}</span>
                 </button>
@@ -558,7 +558,7 @@ export default function LyricTapSyncModal({
                       handleTapBeat();
                     }
                   }}
-                  className="h-9 px-4 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white font-semibold text-xs flex items-center gap-1.5 shadow-apple-sm transition-colors"
+                  className="h-9 px-4 rounded-full bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.975] text-white font-semibold text-xs flex items-center gap-1.5 shadow-[0_4px_14px_rgba(10,132,255,0.30),inset_0_1px_0_rgba(255,255,255,0.20)] transition-[transform,background-color] duration-150"
                 >
                   <span>
                     {cursorIdx >= tapUnits.length
@@ -573,9 +573,9 @@ export default function LyricTapSyncModal({
                   type="button"
                   onClick={handleUndoBeat}
                   title="Lùi lại 1 nhịp (Backspace)"
-                  className="h-9 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-white/80 flex items-center gap-1 transition-colors"
+                  className="h-9 px-2.5 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-xs text-white/85 flex items-center gap-1 transition-[transform,background-color] duration-150"
                 >
-                  <Undo2 className="w-3.5 h-3.5" />
+                  <Undo2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                   <span>Lùi</span>
                 </button>
 
@@ -583,9 +583,9 @@ export default function LyricTapSyncModal({
                   type="button"
                   onClick={handleResetAllTaps}
                   title="Đặt lại toàn bộ nhịp"
-                  className="h-9 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-[#FF453A] flex items-center gap-1 transition-colors"
+                  className="h-9 px-2.5 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-xs text-[#FF453A] flex items-center gap-1 transition-[transform,background-color] duration-150"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.75} />
                 </button>
               </div>
             </div>
@@ -595,15 +595,15 @@ export default function LyricTapSyncModal({
               {draftSegments.map((seg, sIdx) => (
                 <div
                   key={`draft-seg-${sIdx}`}
-                  className="rounded-lg bg-studio-surface/60 border border-studio-border p-3 space-y-2"
+                  className="rounded-[12px] bg-[#16161A] border border-white/[0.08] shadow-apple-card p-3 space-y-2"
                 >
-                  <div className="text-[11px] font-mono text-slate-400">
+                  <div className="apple-section-label tabular-nums">
                     Đoạn #{sIdx + 1}
                   </div>
 
                   {seg.lines.map((ln, lIdx) => (
-                    <div key={`draft-ln-${sIdx}-${lIdx}`} className="space-y-1">
-                      <div className="text-[11px] text-slate-300 font-semibold uppercase font-montserrat">
+                    <div key={`draft-ln-${sIdx}-${lIdx}`} className="space-y-1.5">
+                      <div className="text-[11.5px] text-[rgba(235,235,245,0.82)] font-medium">
                         {ln.text}
                       </div>
 
@@ -621,15 +621,15 @@ export default function LyricTapSyncModal({
                               <div
                                 key={`unit-${globalIdx}`}
                                 onClick={() => setCursorIdx(globalIdx)}
-                                className={`rounded border px-2 py-1 flex items-center gap-1.5 cursor-pointer transition-all ${
+                                className={`rounded-[8px] border px-2 py-1 flex items-center gap-1.5 cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                                   isNext
-                                    ? 'bg-studio-cyan/20 border-studio-cyan ring-1 ring-studio-cyan'
+                                    ? 'bg-[#0A84FF]/18 border-[#0A84FF] ring-1 ring-[#0A84FF]/60'
                                     : val !== null
-                                      ? 'bg-emerald-950/40 border-emerald-500/40'
-                                      : 'bg-studio-bg border-studio-border'
+                                      ? 'bg-[#30D158]/12 border-[#30D158]/40'
+                                      : 'bg-[#1F1F24] border-white/[0.08] hover:bg-[#28282F]'
                                 }`}
                               >
-                                <span className="text-xs font-semibold text-white">
+                                <span className="text-xs font-medium text-white">
                                   {u.label}
                                 </span>
                                 <input
@@ -648,7 +648,7 @@ export default function LyricTapSyncModal({
                                       return copy;
                                     });
                                   }}
-                                  className="w-14 bg-studio-panel/80 border border-studio-border rounded px-1 py-0.5 text-[11px] font-mono text-studio-cyan focus:outline-none"
+                                  className="w-14 h-6 px-1.5 text-[11px] font-mono tabular-nums text-[#0A84FF] apple-input"
                                 />
                               </div>
                             );
@@ -664,14 +664,14 @@ export default function LyricTapSyncModal({
 
         {/* Modal Footer */}
         <div className="h-14 px-5 border-t border-white/[0.08] flex items-center justify-between">
-          <span className="text-[12px] text-white/45 hidden sm:inline">
+          <span className="text-[12px] text-[rgba(235,235,245,0.52)] hidden sm:inline">
             Các dòng chưa gõ nhịp sẽ tự động chia đều mượt theo thời lượng dòng.
           </span>
           <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={onClose}
-              className="h-9 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-xs font-medium text-white/85 transition-colors"
+              className="h-9 px-4 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-xs font-medium text-white/85 transition-[transform,background-color] duration-150"
             >
               Đóng
             </button>
@@ -684,9 +684,9 @@ export default function LyricTapSyncModal({
                 onApplySegments(buildOutputSegments());
                 onClose();
               }}
-              className="h-9 px-5 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white font-semibold text-xs flex items-center gap-1.5 shadow-apple-sm transition-colors"
+              className="h-9 px-5 rounded-full bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.975] text-white font-semibold text-xs tabular-nums flex items-center gap-1.5 shadow-[0_4px_14px_rgba(10,132,255,0.30),inset_0_1px_0_rgba(255,255,255,0.20)] transition-[transform,background-color] duration-150"
             >
-              <Check className="w-4 h-4" />
+              <Check className="w-4 h-4" strokeWidth={2} />
               <span>Áp dụng ({draftSegments.length} đoạn)</span>
             </button>
           </div>

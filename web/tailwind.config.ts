@@ -11,20 +11,23 @@ const config: Config = {
       colors: {
         studio: {
           stage: '#070709',
-          bg: '#09090B',
-          panel: '#111114',
-          surface: '#18181C',
-          elevated: '#222228',
+          bg: '#111114',
+          panel: '#16161A',
+          surface: '#16161A',
+          elevated: '#1F1F24',
+          elevatedHover: '#28282F',
+          elevatedActive: '#2F2F38',
           border: 'rgba(255, 255, 255, 0.08)',
           borderStrong: 'rgba(255, 255, 255, 0.14)',
           accent: '#0A84FF',
-          accentHover: '#2994FF',
+          accentHover: '#2094FF',
           cyan: '#0A84FF',
           green: '#30D158',
           spotify: '#30D158',
           red: '#FF453A',
           crimson: '#D93838',
-          amber: '#FFD60A',
+          amber: '#FF9F0A',
+          orange: '#FF9F0A',
         },
       },
       fontFamily: {
@@ -33,6 +36,7 @@ const config: Config = {
           'BlinkMacSystemFont',
           '"SF Pro Display"',
           '"SF Pro Text"',
+          '"Inter"',
           'var(--font-inter)',
           'system-ui',
           'sans-serif',
@@ -47,11 +51,16 @@ const config: Config = {
         ],
       },
       boxShadow: {
-        'apple-sm': '0 1px 2px rgba(0, 0, 0, 0.4), inset 0 0.5px 0 rgba(255, 255, 255, 0.08)',
+        'apple-sm':
+          '0 1px 2px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+        'apple-card':
+          '0 2px 8px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
         'apple-pill':
-          '0 1px 3px rgba(0, 0, 0, 0.48), inset 0 0.5px 0 rgba(255, 255, 255, 0.14)',
+          '0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10)',
         'apple-sheet':
-          '0 24px 72px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08)',
+          '0 20px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+        'apple-stage':
+          '0 24px 64px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(255, 255, 255, 0.08)',
       },
     },
   },

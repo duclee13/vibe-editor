@@ -196,6 +196,28 @@ export default function AnimationDurationBar({
     }
   };
 
+  const [nudgedField, setNudgedField] = useState<'in' | 'out' | null>(null);
+  const nudgeTimerRef = useRef<number | null>(null);
+
+  const pulseNudge = (field: 'in' | 'out') => {
+    setNudgedField(field);
+    if (nudgeTimerRef.current !== null) {
+      window.clearTimeout(nudgeTimerRef.current);
+    }
+    nudgeTimerRef.current = window.setTimeout(() => {
+      setNudgedField(null);
+      nudgeTimerRef.current = null;
+    }, 180);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (nudgeTimerRef.current !== null) {
+        window.clearTimeout(nudgeTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleFieldKeyDown = (
     field: 'in' | 'out',
     e: React.KeyboardEvent<HTMLInputElement>
@@ -212,6 +234,7 @@ export default function AnimationDurationBar({
         );
         onChange({ fadeIn: nextIn, fadeOut: Number(safeOut.toFixed(2)) });
         setInDraft(nextIn.toFixed(2));
+        pulseNudge('in');
       } else if (field === 'out' && !disabledOut) {
         const maxOut = Math.max(0, safeClip - safeIn);
         const nextOut = clamp(
@@ -221,6 +244,7 @@ export default function AnimationDurationBar({
         );
         onChange({ fadeIn: Number(safeIn.toFixed(2)), fadeOut: nextOut });
         setOutDraft(nextOut.toFixed(2));
+        pulseNudge('out');
       }
     } else if (e.key === 'Enter') {
       e.currentTarget.blur();
@@ -260,9 +284,9 @@ export default function AnimationDurationBar({
 
   return (
     <div
-      className={`rounded-xl bg-white/[0.025] border border-white/[0.07] ${
+      className={`rounded-[11px] bg-[#1F1F24]/85 border border-white/[0.08] shadow-apple-sm ${
         compact ? 'p-2.5 space-y-2' : 'p-3 space-y-2.5'
-      } select-none`}
+      } select-none tabular-nums`}
     >
       {/* Optional header row */}
       {(label || badge || hasDefaults) && (
@@ -271,20 +295,20 @@ export default function AnimationDurationBar({
             {label && (
               <span
                 className={`${
-                  compact ? 'text-[11px]' : 'text-[11.5px]'
-                } font-semibold text-white/90 truncate`}
+                  compact ? 'text-[11.5px]' : 'text-[12px]'
+                } font-medium text-white/92 tracking-[-0.01em] truncate`}
               >
                 {label}
               </span>
             )}
             {badge && (
-              <span className="text-[9.5px] font-mono text-white/40 bg-white/[0.05] px-1.5 py-0.5 rounded shrink-0">
+              <span className="text-[9.5px] font-mono tabular-nums text-[rgba(235,235,245,0.55)] bg-white/[0.06] px-1.5 py-0.5 rounded shrink-0">
                 {badge}
               </span>
             )}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[10px] font-mono tabular-nums text-white/40">
+            <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.48)]">
               {safeClip.toFixed(2)}s
             </span>
             {hasDefaults && (
@@ -292,7 +316,7 @@ export default function AnimationDurationBar({
                 type="button"
                 onClick={handleResetDefaults}
                 title={`Đặt lại mặc định (${defaultFadeIn?.toFixed(2)}s / ${defaultFadeOut?.toFixed(2)}s)`}
-                className="w-5 h-5 rounded-md bg-white/[0.05] hover:bg-white/[0.12] text-white/55 hover:text-white flex items-center justify-center transition-colors"
+                className="w-5 h-5 rounded-md bg-white/[0.06] hover:bg-white/[0.13] active:scale-95 text-white/60 hover:text-white flex items-center justify-center transition-all duration-150"
               >
                 <RotateCcw className="w-2.5 h-2.5" />
               </button>
@@ -301,43 +325,45 @@ export default function AnimationDurationBar({
         </div>
       )}
 
-      {/* Single CapCut-style Dual-Thumb Track */}
+      {/* Sleek Apple Dual-Thumb Animation Track (4px recessed rail + crisp In/Out fills + 14px white circular thumbs) */}
       <div
         ref={trackRef}
         onPointerDown={handleTrackPointerDown}
-        className={`relative ${
+        className={`group/track relative ${
           compact ? 'h-6' : 'h-7'
-        } rounded-lg bg-[#101014] border border-white/[0.1] cursor-pointer touch-none overflow-visible`}
+        } flex items-center cursor-pointer touch-none`}
       >
-        {/* Left fill: Vào (Fade-In) from 0% rightward */}
-        {!disabledIn && inPct > 0.15 && (
-          <div
-            className="absolute inset-y-0 left-0 rounded-l-[7px] bg-gradient-to-r from-[#0A84FF]/70 via-[#0A84FF]/45 to-[#0A84FF]/25 border-r border-[#38A1FF]/70 pointer-events-none"
-            style={{ width: `${inPct}%` }}
-          />
-        )}
+        <div className="relative w-full h-[6px] rounded-full bg-white/[0.14] overflow-hidden shadow-[inset_0_0.5px_1px_rgba(0,0,0,0.4)]">
+          {/* Left fill: Vào (Fade-In) from 0% rightward */}
+          {!disabledIn && inPct > 0.15 && (
+            <div
+              className="absolute inset-y-0 left-0 bg-[#0A84FF] pointer-events-none"
+              style={{ width: `${inPct}%` }}
+            />
+          )}
 
-        {/* Middle Hold readout */}
-        {holdPct >= 26 && (
+          {/* Right fill: Ra (Fade-Out) anchored at right end moving leftward */}
+          {!disabledOut && outPct > 0.15 && (
+            <div
+              className="absolute inset-y-0 right-0 bg-[#FF9F0A] pointer-events-none"
+              style={{ width: `${outPct}%` }}
+            />
+          )}
+        </div>
+
+        {/* Subtle Middle Hold readout when ample hold window exists */}
+        {holdPct >= 34 && (
           <div
-            className="absolute inset-y-0 flex items-center justify-center pointer-events-none overflow-hidden"
+            className="pointer-events-none absolute -top-2 flex items-center justify-center overflow-hidden"
             style={{ left: `${inPct}%`, width: `${holdPct}%` }}
           >
-            <span className="text-[9.5px] font-mono tabular-nums text-white/30 truncate px-1">
+            <span className="text-[9px] font-mono tabular-nums text-[rgba(235,235,245,0.38)] truncate px-1">
               Giữ {holdDur.toFixed(1)}s
             </span>
           </div>
         )}
 
-        {/* Right fill: Ra (Fade-Out) anchored at right end moving leftward */}
-        {!disabledOut && outPct > 0.15 && (
-          <div
-            className="absolute inset-y-0 right-0 rounded-r-[7px] bg-gradient-to-l from-[#BF5AF2]/70 via-[#BF5AF2]/45 to-[#BF5AF2]/25 border-l border-[#D88BFF]/70 pointer-events-none"
-            style={{ width: `${outPct}%` }}
-          />
-        )}
-
-        {/* Left Draggable Thumb (Vào / Fade-In) */}
+        {/* Left Draggable Thumb (Vào / Fade-In) — Pure white 14px circular thumb */}
         {!disabledIn && (
           <button
             type="button"
@@ -367,28 +393,30 @@ export default function AnimationDurationBar({
                   fadeIn: Number(clamp(safeIn + step, 0, maxIn).toFixed(2)),
                   fadeOut: Number(safeOut.toFixed(2)),
                 });
+                pulseNudge('in');
               } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
                 e.preventDefault();
                 onChange({
                   fadeIn: Number(clamp(safeIn - step, 0, safeClip).toFixed(2)),
                   fadeOut: Number(safeOut.toFixed(2)),
                 });
+                pulseNudge('in');
               }
             }}
-            style={{ left: `${inPct}%` }}
-            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 ${
-              compact ? 'w-3.5 h-5' : 'w-4 h-5.5'
-            } rounded-md bg-white border-2 border-[#0A84FF] shadow-[0_2px_8px_rgba(10,132,255,0.5)] flex items-center justify-center transition-transform ${
+            style={{
+              left: `${inPct}%`,
+              transition:
+                'transform 150ms var(--ease-apple-spring), box-shadow 150ms var(--ease-apple-snappy)',
+            }}
+            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-[14px] h-[14px] rounded-full bg-white border-[1.5px] border-[#0A84FF] shadow-[0_1px_4px_rgba(0,0,0,0.45)] flex items-center justify-center will-change-transform ${
               draggingThumb === 'in'
-                ? 'scale-110 ring-2 ring-[#0A84FF]/40 cursor-grabbing'
-                : 'hover:scale-105 cursor-ew-resize'
+                ? 'scale-[1.15] shadow-[0_2px_6px_rgba(0,0,0,0.55),0_0_0_3px_rgba(10,132,255,0.32)] cursor-grabbing'
+                : 'hover:scale-[1.12] cursor-ew-resize'
             }`}
-          >
-            <span className="w-[2px] h-2.5 rounded-full bg-[#0A84FF]" />
-          </button>
+          />
         )}
 
-        {/* Right Draggable Thumb (Ra / Fade-Out) */}
+        {/* Right Draggable Thumb (Ra / Fade-Out) — Pure white 14px circular thumb */}
         {!disabledOut && (
           <button
             type="button"
@@ -418,42 +446,46 @@ export default function AnimationDurationBar({
                   fadeIn: Number(safeIn.toFixed(2)),
                   fadeOut: Number(clamp(safeOut + step, 0, maxOut).toFixed(2)),
                 });
+                pulseNudge('out');
               } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
                 e.preventDefault();
                 onChange({
                   fadeIn: Number(safeIn.toFixed(2)),
                   fadeOut: Number(clamp(safeOut - step, 0, safeClip).toFixed(2)),
                 });
+                pulseNudge('out');
               }
             }}
-            style={{ left: `${rightThumbLeftPct}%` }}
-            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 ${
-              compact ? 'w-3.5 h-5' : 'w-4 h-5.5'
-            } rounded-md bg-white border-2 border-[#BF5AF2] shadow-[0_2px_8px_rgba(191,90,242,0.5)] flex items-center justify-center transition-transform ${
+            style={{
+              left: `${rightThumbLeftPct}%`,
+              transition:
+                'transform 150ms var(--ease-apple-spring), box-shadow 150ms var(--ease-apple-snappy)',
+            }}
+            className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 w-[14px] h-[14px] rounded-full bg-white border-[1.5px] border-[#FF9F0A] shadow-[0_1px_4px_rgba(0,0,0,0.45)] flex items-center justify-center will-change-transform ${
               draggingThumb === 'out'
-                ? 'scale-110 ring-2 ring-[#BF5AF2]/40 cursor-grabbing'
-                : 'hover:scale-105 cursor-ew-resize'
+                ? 'scale-[1.15] shadow-[0_2px_6px_rgba(0,0,0,0.55),0_0_0_3px_rgba(255,159,10,0.32)] cursor-grabbing'
+                : 'hover:scale-[1.12] cursor-ew-resize'
             }`}
-          >
-            <span className="w-[2px] h-2.5 rounded-full bg-[#BF5AF2]" />
-          </button>
+          />
         )}
       </div>
 
       {/* Paired Numeric Inputs: Vào (s) on left, Ra (s) on right */}
       <div className="grid grid-cols-2 gap-2">
         <label
-          className={`flex items-center justify-between gap-1.5 rounded-lg bg-[#121216] border px-2 ${
+          className={`flex items-center justify-between gap-1.5 rounded-[8px] bg-[#16161A] border px-2.5 ${
             compact ? 'h-7' : 'h-8'
-          } transition-colors ${
+          } transition-all duration-150 ${
             disabledIn
               ? 'opacity-40 border-white/[0.05] pointer-events-none'
-              : editingField === 'in'
-                ? 'border-[#0A84FF]/70 bg-[#0A84FF]/[0.06]'
-                : 'border-white/[0.08] hover:border-white/[0.16]'
+              : nudgedField === 'in'
+                ? 'border-[#0A84FF] bg-[#0A84FF]/12 shadow-[0_0_0_3px_rgba(10,132,255,0.28)]'
+                : editingField === 'in'
+                  ? 'border-[#0A84FF] bg-[#191920] shadow-[0_0_0_3px_rgba(10,132,255,0.32)]'
+                  : 'border-white/[0.08] hover:border-white/[0.15] hover:bg-[#1B1B20]'
           }`}
         >
-          <span className="flex items-center gap-1 text-[10px] font-medium text-[#64B5FF] shrink-0">
+          <span className="flex items-center gap-1.5 text-[10.5px] font-medium text-[rgba(235,235,245,0.68)] shrink-0">
             <span className="w-1.5 h-1.5 rounded-full bg-[#0A84FF]" />
             Vào (s)
           </span>
@@ -481,23 +513,25 @@ export default function AnimationDurationBar({
               commitField('in', inDraft);
             }}
             onKeyDown={(e) => handleFieldKeyDown('in', e)}
-            className="w-12 bg-transparent text-right font-mono tabular-nums text-[11px] font-semibold text-white outline-none"
+            className="w-12 bg-transparent text-right font-mono tabular-nums text-[11.5px] font-semibold text-white outline-none"
           />
         </label>
 
         <label
-          className={`flex items-center justify-between gap-1.5 rounded-lg bg-[#121216] border px-2 ${
+          className={`flex items-center justify-between gap-1.5 rounded-[8px] bg-[#16161A] border px-2.5 ${
             compact ? 'h-7' : 'h-8'
-          } transition-colors ${
+          } transition-all duration-150 ${
             disabledOut
               ? 'opacity-40 border-white/[0.05] pointer-events-none'
-              : editingField === 'out'
-                ? 'border-[#BF5AF2]/70 bg-[#BF5AF2]/[0.06]'
-                : 'border-white/[0.08] hover:border-white/[0.16]'
+              : nudgedField === 'out'
+                ? 'border-[#FF9F0A] bg-[#FF9F0A]/12 shadow-[0_0_0_3px_rgba(255,159,10,0.28)]'
+                : editingField === 'out'
+                  ? 'border-[#0A84FF] bg-[#191920] shadow-[0_0_0_3px_rgba(10,132,255,0.32)]'
+                  : 'border-white/[0.08] hover:border-white/[0.15] hover:bg-[#1B1B20]'
           }`}
         >
-          <span className="flex items-center gap-1 text-[10px] font-medium text-[#DA9CFF] shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#BF5AF2]" />
+          <span className="flex items-center gap-1.5 text-[10.5px] font-medium text-[rgba(235,235,245,0.68)] shrink-0">
+            <span className="w-1.5 h-1.5 rounded-full bg-[#FF9F0A]" />
             Ra (s)
           </span>
           <input
@@ -524,7 +558,7 @@ export default function AnimationDurationBar({
               commitField('out', outDraft);
             }}
             onKeyDown={(e) => handleFieldKeyDown('out', e)}
-            className="w-12 bg-transparent text-right font-mono tabular-nums text-[11px] font-semibold text-white outline-none"
+            className="w-12 bg-transparent text-right font-mono tabular-nums text-[11.5px] font-semibold text-white outline-none"
           />
         </label>
       </div>

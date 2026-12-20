@@ -65,7 +65,7 @@ export default function ProjectManagerDrawer({
   return (
     <div
       id="project-manager-drawer"
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-md flex justify-start"
+      className="fixed inset-0 z-50 bg-black/68 backdrop-blur-md animate-apple-backdrop flex justify-start"
       onClick={onClose}
     >
       <input
@@ -85,13 +85,13 @@ export default function ProjectManagerDrawer({
 
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md h-full bg-[#111114]/95 backdrop-blur-2xl border-r border-white/[0.08] shadow-apple-sheet flex flex-col"
+        className="w-full max-w-md h-full apple-glass border-r border-white/[0.09] shadow-apple-sheet animate-apple-drawer-left flex flex-col"
       >
         {/* Header */}
         <div className="h-12 px-4 border-b border-white/[0.08] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
-            <FolderKanban className="w-4 h-4 text-[#0A84FF]" />
-            <h2 className="text-[14px] font-semibold text-white">
+            <FolderKanban className="w-4 h-4 text-[#0A84FF]" strokeWidth={1.85} />
+            <h2 className="text-[14px] font-semibold tracking-[-0.018em] text-white tabular-nums">
               Dự án của tôi ({projects.length})
             </h2>
           </div>
@@ -99,9 +99,9 @@ export default function ProjectManagerDrawer({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/55 hover:text-white transition-colors"
+            className="w-7 h-7 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/55 hover:text-white transition-[transform,background-color,color] duration-150"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </div>
 
@@ -114,9 +114,9 @@ export default function ProjectManagerDrawer({
               onCreateNewProject();
               onClose();
             }}
-            className="w-full h-9 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white font-semibold text-[12.5px] flex items-center justify-center gap-1.5 shadow-apple-sm transition-colors"
+            className="w-full h-9 rounded-full bg-[#0A84FF] hover:bg-[#2094FF] active:bg-[#0070E0] active:scale-[0.98] text-white font-semibold text-[12.5px] tracking-[-0.015em] flex items-center justify-center gap-1.5 shadow-[0_4px_14px_rgba(10,132,255,0.28),inset_0_1px_0_rgba(255,255,255,0.20)] transition-[transform,background-color,box-shadow] duration-150"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4" strokeWidth={2} />
             <span>Tạo dự án mới</span>
           </button>
 
@@ -126,9 +126,9 @@ export default function ProjectManagerDrawer({
                 <button
                   type="button"
                   onClick={() => importJsonRef.current?.click()}
-                  className="h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] text-white/80 hover:text-white flex items-center justify-center gap-1.5 transition-colors"
+                  className="h-8 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.98] border border-white/[0.08] shadow-apple-sm text-[12px] text-white/85 hover:text-white flex items-center justify-center gap-1.5 transition-[transform,background-color,color] duration-150"
                 >
-                  <FileUp className="w-3.5 h-3.5 text-[#0A84FF]" />
+                  <FileUp className="w-3.5 h-3.5 text-[#0A84FF]" strokeWidth={1.75} />
                   <span>Mở project.json</span>
                 </button>
               )}
@@ -136,16 +136,16 @@ export default function ProjectManagerDrawer({
                 <button
                   type="button"
                   onClick={onDownloadProjectJson}
-                  className="h-8 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] text-white/80 hover:text-white flex items-center justify-center gap-1.5 transition-colors"
+                  className="h-8 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.98] border border-white/[0.08] shadow-apple-sm text-[12px] text-white/85 hover:text-white flex items-center justify-center gap-1.5 transition-[transform,background-color,color] duration-150"
                 >
-                  <FileDown className="w-3.5 h-3.5 text-[#0A84FF]" />
+                  <FileDown className="w-3.5 h-3.5 text-[#0A84FF]" strokeWidth={1.75} />
                   <span>Lưu project.json</span>
                 </button>
               )}
             </div>
           )}
 
-          <p className="text-[11.5px] text-white/45 leading-relaxed">
+          <p className="text-[11.5px] text-[rgba(235,235,245,0.52)] leading-relaxed">
             Mỗi dự án lưu riêng media & phông chữ trong trình duyệt (IndexedDB), cho phép dựng dự án mới ngay khi dự án khác đang xuất nền.
           </p>
         </div>
@@ -165,10 +165,10 @@ export default function ProjectManagerDrawer({
                     onClose();
                   }
                 }}
-                className={`rounded-xl border p-3.5 transition-all cursor-pointer ${
+                className={`rounded-[12px] border p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-[background-color,border-color,box-shadow] duration-150 cursor-pointer ${
                   isActive
-                    ? 'bg-[#1C1C21] border-[#0A84FF]/70 ring-1 ring-[#0A84FF]/25'
-                    : 'bg-[#16161A] border-white/[0.07] hover:border-white/[0.16]'
+                    ? 'bg-[#1F1F24] border-[#0A84FF]/70 ring-1 ring-[#0A84FF]/25'
+                    : 'bg-[#16161A]/90 border-white/[0.08] hover:bg-[#1F1F24]/80 hover:border-white/[0.16]'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -199,14 +199,14 @@ export default function ProjectManagerDrawer({
                             onRenameProject(proj.id, draftName.trim() || 'Dự án Vibe');
                             setEditingId(null);
                           }}
-                          className="h-7 px-2.5 rounded-lg bg-[#0A84FF] text-white text-xs font-semibold"
+                          className="h-7 px-2.5 rounded-[7px] bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.96] text-white text-xs font-semibold transition-[transform,background-color] duration-150"
                         >
-                          <Check className="w-3.5 h-3.5" />
+                          <Check className="w-3.5 h-3.5" strokeWidth={2} />
                         </button>
                       </div>
                     ) : (
                       <div className="flex items-center gap-2">
-                        <span className="text-[13px] font-semibold text-white truncate">
+                        <span className="text-[13px] font-semibold tracking-[-0.015em] text-white truncate">
                           {proj.config.projectName || 'Dự án chưa đặt tên'}
                         </span>
                         {isActive && (
@@ -217,7 +217,7 @@ export default function ProjectManagerDrawer({
                       </div>
                     )}
 
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-white/45 font-mono tabular-nums">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[rgba(235,235,245,0.52)] font-mono tabular-nums">
                       <span>
                         {proj.config.render.resolution.toUpperCase()} · {proj.config.render.fps}fps
                       </span>
@@ -254,26 +254,26 @@ export default function ProjectManagerDrawer({
                           setEditingId(proj.id);
                           setDraftName(proj.config.projectName);
                         }}
-                        className="p-1.5 rounded-lg hover:bg-white/[0.08] text-white/45 hover:text-white transition-colors"
+                        className="p-1.5 rounded-[7px] hover:bg-white/[0.08] active:scale-[0.94] text-white/45 hover:text-white transition-[transform,background-color,color] duration-150"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
+                        <Edit3 className="w-3.5 h-3.5" strokeWidth={1.75} />
                       </button>
                       <button
                         type="button"
                         title="Nhân bản dự án"
                         onClick={() => onDuplicateProject(proj.id)}
-                        className="p-1.5 rounded-lg hover:bg-white/[0.08] text-white/45 hover:text-white transition-colors"
+                        className="p-1.5 rounded-[7px] hover:bg-white/[0.08] active:scale-[0.94] text-white/45 hover:text-white transition-[transform,background-color,color] duration-150"
                       >
-                        <Copy className="w-3.5 h-3.5" />
+                        <Copy className="w-3.5 h-3.5" strokeWidth={1.75} />
                       </button>
                       {projects.length > 1 && (
                         <button
                           type="button"
                           title="Xóa dự án"
                           onClick={() => onDeleteProject(proj.id)}
-                          className="p-1.5 rounded-lg hover:bg-white/[0.08] text-white/45 hover:text-[#FF453A] transition-colors"
+                          className="p-1.5 rounded-[7px] hover:bg-white/[0.08] active:scale-[0.94] text-white/45 hover:text-[#FF453A] transition-[transform,background-color,color] duration-150"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                         </button>
                       )}
                     </div>

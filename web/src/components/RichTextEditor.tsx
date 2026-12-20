@@ -434,15 +434,15 @@ export default function RichTextEditor({
           wordBreak: 'break-word',
         }}
         data-placeholder="Nhập nội dung chữ (Enter để xuống dòng)..."
-        className={`min-h-[62px] max-h-[120px] overflow-y-auto w-full rounded-[10px] bg-[#0B0B0E] border px-3 py-2 leading-[1.45] focus:outline-none transition-all empty:before:content-[attr(data-placeholder)] empty:before:text-white/25 empty:before:text-xs ${
+        className={`min-h-[62px] max-h-[120px] overflow-y-auto w-full rounded-[10px] bg-[#111114] border px-3 py-2 leading-[1.45] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] focus:outline-none transition-[border-color,box-shadow] duration-150 empty:before:content-[attr(data-placeholder)] empty:before:text-white/25 empty:before:text-xs ${
           isHighlighted
-            ? 'border-[#0A84FF] ring-2 ring-[#0A84FF]/25'
-            : 'border-white/[0.09] focus:border-[#0A84FF] focus:ring-2 focus:ring-[#0A84FF]/20'
+            ? 'border-[#0A84FF] shadow-[0_0_0_3px_rgba(10,132,255,0.32)]'
+            : 'border-white/[0.08] hover:border-white/[0.15] focus:border-[#0A84FF] focus:shadow-[0_0_0_3px_rgba(10,132,255,0.32)]'
         }`}
       />
 
       {isHighlighted && activeSelection && (
-        <span className="pointer-events-none absolute right-2 bottom-1.5 px-1.5 py-[1px] rounded-full bg-[#0A84FF] text-white text-[9.5px] font-mono tabular-nums shadow">
+        <span className="pointer-events-none absolute right-2 bottom-1.5 px-1.5 py-[1px] rounded-full bg-[#0A84FF] text-white text-[9.5px] font-mono tabular-nums shadow-apple-sm">
           {activeSelection.end - activeSelection.start} ký tự
         </span>
       )}

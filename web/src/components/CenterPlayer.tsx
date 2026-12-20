@@ -968,7 +968,7 @@ export default function CenterPlayer({
       id="studio-center-player"
       className="flex-1 min-w-0 bg-[#070709] flex flex-col justify-between overflow-hidden"
     >
-      {/* Distraction-Free #070709 Preview Stage */}
+      {/* Final Cut Pro #070709 Cinema Preview Stage */}
       <div
         ref={stageContainerRef}
         id={isFullscreen ? 'studio-fullscreen-stage' : 'studio-preview-stage'}
@@ -1014,7 +1014,7 @@ export default function CenterPlayer({
             className={
               isFullscreen
                 ? 'bg-black block shrink-0'
-                : 'max-w-full max-h-[28vh] md:max-h-[calc(100vh-362px)] rounded-xl ring-1 ring-white/[0.09] shadow-[0_20px_60px_rgba(0,0,0,0.75)] bg-black object-contain'
+                : 'max-w-full max-h-[28vh] md:max-h-[calc(100vh-366px)] rounded-[12px] border border-white/[0.08] shadow-apple-stage bg-black object-contain'
             }
           />
 
@@ -1025,7 +1025,7 @@ export default function CenterPlayer({
               {snapGuides.vertical && (
                 <div
                   aria-hidden="true"
-                  className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[1px] bg-[#FFD60A]/90 shadow-[0_0_6px_rgba(255,214,10,0.65)]"
+                  className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[1px] bg-[#FF9F0A]/90 shadow-[0_0_6px_rgba(255,159,10,0.65)]"
                 />
               )}
 
@@ -1033,7 +1033,7 @@ export default function CenterPlayer({
               {snapGuides.horizontal && (
                 <div
                   aria-hidden="true"
-                  className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[1px] bg-[#FFD60A]/90 shadow-[0_0_6px_rgba(255,214,10,0.65)]"
+                  className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-[1px] bg-[#FF9F0A]/90 shadow-[0_0_6px_rgba(255,159,10,0.65)]"
                 />
               )}
 
@@ -1086,12 +1086,12 @@ export default function CenterPlayer({
                   onPointerDown={startRotation}
                   className="absolute left-1/2 -translate-x-1/2 -top-7 w-4 h-4 rounded-full bg-white border-[1.5px] border-[#0A84FF] shadow-md flex items-center justify-center cursor-grab active:cursor-grabbing hover:scale-110 transition-transform"
                 >
-                  <RotateCw className="w-2.5 h-2.5 text-[#0A84FF]" />
+                  <RotateCw className="w-2.5 h-2.5 text-[#0A84FF]" strokeWidth={2} />
                 </div>
 
                 {/* Live Rotation Readout Badge While Rotating */}
                 {manipState?.mode === 'rotate' && (
-                  <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-13 -mt-6 px-1.5 py-0.5 rounded bg-[#18181C]/95 border border-white/15 text-[10px] font-mono tabular-nums text-white whitespace-nowrap shadow-md">
+                  <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-13 -mt-6 px-2 py-0.5 rounded-full apple-glass shadow-apple-pill text-[10px] font-mono tabular-nums text-white whitespace-nowrap">
                     {selectedGizmo.rotationDeg > 0 ? '+' : ''}
                     {selectedGizmo.rotationDeg.toFixed(1)}°
                   </div>
@@ -1126,7 +1126,7 @@ export default function CenterPlayer({
                 <div
                   aria-hidden="true"
                   style={{ top: `${headerGizmo.defaultTopNorm * 100}%` }}
-                  className="absolute inset-x-4 h-[1px] bg-[#FFD60A]/85 shadow-[0_0_6px_rgba(255,214,10,0.65)]"
+                  className="absolute inset-x-4 h-[1px] bg-[#FF9F0A]/85 shadow-[0_0_6px_rgba(255,159,10,0.65)]"
                 />
               )}
 
@@ -1152,15 +1152,15 @@ export default function CenterPlayer({
                 title="Kéo lên / xuống để chỉnh Vị trí Y của cụm Tiêu đề & Ngôi sao"
                 className={`pointer-events-auto absolute rounded-[6px] touch-none cursor-ns-resize transition-opacity ${
                   headerGizmo.isActiveAtTime || manipState?.mode === 'header-move-y'
-                    ? 'border border-[#FFD60A]/90 shadow-[0_0_0_1px_rgba(0,0,0,0.35)]'
-                    : 'border border-dashed border-[#FFD60A]/45 opacity-75'
+                    ? 'border border-[#FF9F0A]/90 shadow-[0_0_0_1px_rgba(0,0,0,0.35)]'
+                    : 'border border-dashed border-[#FF9F0A]/45 opacity-75'
                 }`}
               >
-                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-1 w-7 h-1.5 rounded-full bg-[#FFD60A] shadow" />
-                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -bottom-1 w-7 h-1.5 rounded-full bg-[#FFD60A] shadow" />
+                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-1 w-7 h-1.5 rounded-full bg-[#FF9F0A] shadow" />
+                <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -bottom-1 w-7 h-1.5 rounded-full bg-[#FF9F0A] shadow" />
 
                 {manipState?.mode === 'header-move-y' && (
-                  <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-7 px-2 py-0.5 rounded-full bg-[#18181C]/95 border border-[#FFD60A]/40 text-[10px] font-mono tabular-nums text-[#FFD60A] whitespace-nowrap shadow-md">
+                  <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 -top-7 px-2 py-0.5 rounded-full apple-glass shadow-apple-pill text-[10px] font-mono tabular-nums text-[#FF9F0A] whitespace-nowrap">
                     {snapGuides.horizontal
                       ? `Tự động (${Math.round(headerGizmo.origYNorm * 100)}%)`
                       : `Y: ${Math.round(headerGizmo.origYNorm * 100)}%`}
@@ -1176,17 +1176,17 @@ export default function CenterPlayer({
           <>
             <div
               onClick={(e) => e.stopPropagation()}
-              className={`absolute inset-x-0 top-0 z-20 px-4 sm:px-7 pt-4 pb-10 bg-gradient-to-b from-black/80 via-black/35 to-transparent flex items-center justify-between gap-3 transition-all duration-300 ${
+              className={`absolute inset-x-0 top-0 z-20 px-4 sm:px-7 pt-4 pb-10 bg-gradient-to-b from-black/80 via-black/35 to-transparent flex items-center justify-between gap-3 transition-[opacity,transform] duration-300 ${
                 hudVisible
                   ? 'opacity-100 translate-y-0 pointer-events-auto'
                   : 'opacity-0 -translate-y-2 pointer-events-none'
               }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="text-xs sm:text-sm font-semibold text-white truncate drop-shadow">
+                <span className="text-xs sm:text-sm font-semibold tracking-[-0.015em] text-white truncate drop-shadow">
                   {config.projectName || 'Vibe Studio'}
                 </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10.5px] font-mono tabular-nums text-white/85 shrink-0 backdrop-blur-md">
+                <span className="px-2.5 py-0.5 rounded-full apple-glass text-[10.5px] font-mono tabular-nums text-white/90 shrink-0">
                   {config.render.resolution.toUpperCase()} · {config.render.fps}fps
                 </span>
               </div>
@@ -1196,9 +1196,9 @@ export default function CenterPlayer({
                 type="button"
                 onClick={exitFullscreen}
                 title="Thoát toàn màn hình (Esc)"
-                className="h-8 px-3.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white flex items-center gap-1.5 backdrop-blur-md transition-colors shrink-0"
+                className="h-8 px-3.5 rounded-full apple-glass hover:bg-white/[0.16] active:scale-[0.97] text-xs font-medium text-white flex items-center gap-1.5 transition-[transform,background-color] duration-150 shrink-0"
               >
-                <Minimize2 className="w-3.5 h-3.5" />
+                <Minimize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                 <span className="hidden sm:inline">Thoát (Esc)</span>
               </button>
             </div>
@@ -1213,7 +1213,7 @@ export default function CenterPlayer({
               onPointerLeave={() => {
                 scheduleHudAutoHide();
               }}
-              className={`absolute inset-x-0 bottom-4 sm:bottom-6 z-20 px-3 sm:px-8 flex justify-center transition-all duration-300 ${
+              className={`absolute inset-x-0 bottom-4 sm:bottom-6 z-20 px-3 sm:px-8 flex justify-center transition-[opacity,transform] duration-300 ${
                 hudVisible
                   ? 'opacity-100 translate-y-0 pointer-events-auto'
                   : 'opacity-0 translate-y-3 pointer-events-none'
@@ -1234,7 +1234,7 @@ export default function CenterPlayer({
                   }}
                   className="group relative h-4 flex items-center cursor-pointer touch-none"
                 >
-                  <div className="w-full h-1 group-hover:h-1.5 rounded-full bg-white/20 overflow-hidden transition-all">
+                  <div className="w-full h-1 group-hover:h-1.5 rounded-full bg-white/[0.16] overflow-hidden transition-[height] duration-150">
                     <div
                       style={{ width: `${progressPct}%` }}
                       className="h-full bg-[#0A84FF] rounded-full"
@@ -1242,8 +1242,8 @@ export default function CenterPlayer({
                   </div>
                   <div
                     style={{ left: `${progressPct}%` }}
-                    className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md transition-transform ${
-                      isScrubbingFs ? 'scale-125' : 'scale-95 group-hover:scale-110'
+                    className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border border-black/15 shadow-[0_1px_4px_rgba(0,0,0,0.45)] transition-transform duration-150 ${
+                      isScrubbingFs ? 'scale-115' : 'scale-100 group-hover:scale-112'
                     }`}
                   />
                 </div>
@@ -1258,7 +1258,7 @@ export default function CenterPlayer({
                         revealHud();
                       }}
                       title="Phát / Tạm dừng (Space)"
-                      className="w-10 h-10 rounded-full bg-white hover:bg-white/90 text-black flex items-center justify-center shadow-lg transition-colors shrink-0"
+                      className="w-10 h-10 rounded-full bg-white hover:bg-white/92 active:scale-[0.95] text-black flex items-center justify-center shadow-lg transition-[transform,background-color] duration-150 shrink-0"
                     >
                       {isPlaying ? (
                         <Pause className="w-4 h-4 fill-current" />
@@ -1274,9 +1274,9 @@ export default function CenterPlayer({
                         revealHud();
                       }}
                       title="Về đầu video"
-                      className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0"
+                      className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.95] text-white flex items-center justify-center transition-[transform,background-color] duration-150 shrink-0"
                     >
-                      <SkipBack className="w-3.5 h-3.5" />
+                      <SkipBack className="w-3.5 h-3.5" strokeWidth={1.75} />
                     </button>
 
                     <div className="flex items-center gap-2">
@@ -1288,14 +1288,14 @@ export default function CenterPlayer({
                           revealHud();
                         }}
                         title={isMuted ? 'Bật âm thanh (M)' : 'Tắt tiếng (M)'}
-                        className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors shrink-0"
+                        className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.95] text-white flex items-center justify-center transition-[transform,background-color] duration-150 shrink-0"
                       >
                         {isMuted || config.bgm.volume <= 0.01 ? (
-                          <VolumeX className="w-4 h-4 text-[#FF453A]" />
+                          <VolumeX className="w-4 h-4 text-[#FF453A]" strokeWidth={1.75} />
                         ) : config.bgm.volume < 0.5 ? (
-                          <Volume1 className="w-4 h-4" />
+                          <Volume1 className="w-4 h-4" strokeWidth={1.75} />
                         ) : (
-                          <Volume2 className="w-4 h-4" />
+                          <Volume2 className="w-4 h-4" strokeWidth={1.75} />
                         )}
                       </button>
 
@@ -1335,9 +1335,9 @@ export default function CenterPlayer({
                       type="button"
                       onClick={exitFullscreen}
                       title="Thu nhỏ về trình dựng (F / Esc)"
-                      className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors"
+                      className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-[0.95] text-white flex items-center justify-center transition-[transform,background-color] duration-150"
                     >
-                      <Minimize2 className="w-4 h-4" />
+                      <Minimize2 className="w-4 h-4" strokeWidth={1.75} />
                     </button>
                   </div>
                 </div>
@@ -1347,14 +1347,14 @@ export default function CenterPlayer({
         )}
       </div>
 
-      {/* Minimal Docked Apple Transport Bar */}
-      <div className="h-11 px-3 sm:px-4 bg-[#111114] border-t border-white/[0.08] flex items-center justify-between gap-2 select-none shrink-0">
-        {/* Left: Tabular Timecode + Subtle Ratio/Crop Pill */}
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <div className="font-mono tabular-nums text-[12px] text-white/90 flex items-center gap-1 whitespace-nowrap">
-            <span className="font-medium">{formatTimecode(currentTime)}</span>
-            <span className="text-white/30 hidden sm:inline">/</span>
-            <span className="text-white/50 hidden sm:inline">
+      {/* Cohesive Docked Final Cut Pro Transport Bar with Frosted Apple Pill */}
+      <div className="h-11 px-3 sm:px-4 bg-[#111114] border-t border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] flex items-center justify-between gap-2 select-none shrink-0">
+        {/* Left: Tabular Timecode Capsule + Tactile Ratio/Crop Pill */}
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="h-7 px-2.5 rounded-full bg-[#16161A] border border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] font-mono tabular-nums text-[11.5px] text-white/95 flex items-center gap-1 whitespace-nowrap">
+            <span className="font-semibold text-white">{formatTimecode(currentTime)}</span>
+            <span className="text-white/25 hidden sm:inline">/</span>
+            <span className="text-[rgba(235,235,245,0.52)] hidden sm:inline">
               {formatTimecode(programDuration)}
             </span>
           </div>
@@ -1364,23 +1364,23 @@ export default function CenterPlayer({
             type="button"
             onClick={() => onOpenCropWorkspace('video01')}
             title="Căn khung cắt 145:108 & Dải nhạc Hàng 2/5"
-            className="hidden sm:inline-flex h-6 px-2 rounded-full bg-white/[0.055] hover:bg-white/[0.1] border border-white/[0.07] text-[11px] font-mono tabular-nums text-white/75 hover:text-white items-center gap-1 transition-colors shrink-0"
+            className="hidden sm:inline-flex h-7 px-2.5 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11px] font-mono tabular-nums text-white/80 hover:text-white items-center gap-1.5 transition-[transform,background-color,border-color,color] duration-150 shrink-0"
           >
-            <Crop className="w-3 h-3 text-[#0A84FF]" />
+            <Crop className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
             <span>{ratioBadgeLabel}</span>
           </button>
         </div>
 
-        {/* Center: Play / Pause & Frame Step Cluster */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Center: Frosted Apple Transport Pill (Play / Pause & Frame Step) */}
+        <div className="h-8 px-1.5 rounded-full apple-glass shadow-apple-pill flex items-center gap-0.5 shrink-0">
           <button
             id="transport-jump-start"
             type="button"
             onClick={() => onSeek(0)}
             title="Về đầu video"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/70 hover:text-white transition-colors"
+            className="w-7 h-7 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150"
           >
-            <SkipBack className="w-3.5 h-3.5" />
+            <SkipBack className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
 
           <button
@@ -1388,9 +1388,9 @@ export default function CenterPlayer({
             type="button"
             onClick={() => onStepFrame(-1)}
             title="Lùi 1 frame (←)"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/70 hover:text-white transition-colors"
+            className="w-7 h-7 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150"
           >
-            <StepBack className="w-3.5 h-3.5" />
+            <StepBack className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
 
           <button
@@ -1398,7 +1398,11 @@ export default function CenterPlayer({
             type="button"
             onClick={onTogglePlay}
             title="Phát / Tạm dừng (Space)"
-            className="w-8 h-8 rounded-full bg-white hover:bg-white/90 active:scale-95 text-black flex items-center justify-center shadow-apple-sm transition-all mx-0.5"
+            className={`w-7 h-7 rounded-full active:scale-[0.94] flex items-center justify-center shadow-apple-sm transition-[transform,background-color,color] duration-150 mx-0.5 ${
+              isPlaying
+                ? 'bg-[#0A84FF] hover:bg-[#2094FF] text-white'
+                : 'bg-white hover:bg-white/92 text-black'
+            }`}
           >
             {isPlaying ? (
               <Pause className="w-3.5 h-3.5 fill-current" />
@@ -1412,13 +1416,13 @@ export default function CenterPlayer({
             type="button"
             onClick={() => onStepFrame(1)}
             title="Tiến 1 frame (→)"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/70 hover:text-white transition-colors"
+            className="w-7 h-7 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150"
           >
-            <StepForward className="w-3.5 h-3.5" />
+            <StepForward className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
         </div>
 
-        {/* Right: GainNode Volume Slider (0–200%) + Fullscreen Button */}
+        {/* Right: GainNode Volume Slider (0–200%) + Fullscreen Pill */}
         <div className="flex items-center justify-end gap-2 min-w-0 flex-1">
           <div className="hidden sm:flex items-center gap-1.5">
             <button
@@ -1426,14 +1430,14 @@ export default function CenterPlayer({
               type="button"
               onClick={onToggleMute}
               title={isMuted ? 'Bật âm thanh' : 'Tắt tiếng'}
-              className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/70 hover:text-white transition-colors shrink-0"
+              className="w-7 h-7 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150 shrink-0"
             >
               {isMuted || config.bgm.volume <= 0.01 ? (
-                <VolumeX className="w-3.5 h-3.5 text-[#FF453A]" />
+                <VolumeX className="w-3.5 h-3.5 text-[#FF453A]" strokeWidth={1.75} />
               ) : config.bgm.volume < 0.5 ? (
-                <Volume1 className="w-3.5 h-3.5" />
+                <Volume1 className="w-3.5 h-3.5" strokeWidth={1.75} />
               ) : (
-                <Volume2 className="w-3.5 h-3.5" />
+                <Volume2 className="w-3.5 h-3.5" strokeWidth={1.75} />
               )}
             </button>
 
@@ -1455,7 +1459,7 @@ export default function CenterPlayer({
               />
             </div>
 
-            <span className="text-[11px] font-mono tabular-nums text-white/50 w-9 text-right">
+            <span className="text-[11px] font-mono tabular-nums text-[rgba(235,235,245,0.56)] w-9 text-right">
               {isMuted ? '0%' : `${Math.round(config.bgm.volume * 100)}%`}
             </span>
           </div>
@@ -1465,9 +1469,9 @@ export default function CenterPlayer({
             type="button"
             onClick={toggleFullscreen}
             title="Xem toàn màn hình (F)"
-            className="h-7 px-2 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.07] text-[11px] text-white/80 hover:text-white flex items-center gap-1 transition-colors shrink-0"
+            className="h-7 px-2.5 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.97] border border-white/[0.08] shadow-apple-sm text-[11px] text-white/85 hover:text-white flex items-center gap-1.5 transition-[transform,background-color,border-color,color] duration-150 shrink-0"
           >
-            <Maximize2 className="w-3.5 h-3.5" />
+            <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span className="hidden xl:inline font-mono text-[10.5px] text-white/55">F</span>
           </button>
         </div>

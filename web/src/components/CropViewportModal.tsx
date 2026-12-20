@@ -129,24 +129,24 @@ function PixelCoordInput({
 
   return (
     <div
-      className={`rounded-lg border px-1.5 py-1 flex flex-col gap-0.5 transition-colors ${
+      className={`rounded-[9px] border px-1.5 py-1 flex flex-col gap-0.5 transition-[background-color,border-color,box-shadow] duration-150 ${
         disabled
           ? lockedAccent
-            ? 'bg-[#FF453A]/[0.05] border-[#FF453A]/25 opacity-70'
+            ? 'bg-[#FF453A]/[0.05] border-[#FF453A]/28 opacity-75'
             : 'bg-white/[0.025] border-white/[0.05] opacity-45'
           : focused
-            ? 'bg-[#0B0B0E] border-[#0A84FF] ring-1 ring-[#0A84FF]/30'
-            : 'bg-[#0E0E12] border-white/[0.08] hover:border-white/[0.16]'
+            ? 'bg-[#111114] border-[#0A84FF] shadow-[0_0_0_3px_rgba(10,132,255,0.32)]'
+            : 'bg-[#1F1F24] border-white/[0.08] hover:border-white/[0.18] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
       }`}
     >
       <div className="flex items-center justify-between px-0.5">
         <label
           htmlFor={id}
-          className="text-[10px] font-semibold tracking-wide text-white/45 select-none flex items-center gap-1"
+          className="text-[10px] font-semibold tracking-[0.04em] text-[rgba(235,235,245,0.48)] select-none flex items-center gap-1"
         >
           <span>{axisLabel}</span>
           {disabled && lockedAccent && (
-            <Lock className="w-2.5 h-2.5 text-[#FF6961] inline" />
+            <Lock className="w-2.5 h-2.5 text-[#FF453A] inline" strokeWidth={2} />
           )}
         </label>
         <span className="text-[9.5px] font-mono text-white/30 select-none">px</span>
@@ -160,9 +160,9 @@ function PixelCoordInput({
           onClick={() => stepBy(-1)}
           title={`Giảm ${axisLabel} 1px (↓)`}
           aria-label={`Giảm ${axisLabel} 1px`}
-          className="w-5 h-6 rounded hover:bg-white/[0.08] disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center text-white/60 hover:text-white shrink-0 transition-colors"
+          className="w-5 h-6 rounded-[5px] hover:bg-white/[0.10] active:scale-[0.90] disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center text-white/65 hover:text-white shrink-0 transition-[transform,background-color,color] duration-150"
         >
-          <Minus className="w-2.5 h-2.5" />
+          <Minus className="w-2.5 h-2.5" strokeWidth={2} />
         </button>
 
         <input
@@ -224,9 +224,9 @@ function PixelCoordInput({
           onClick={() => stepBy(1)}
           title={`Tăng ${axisLabel} 1px (↑)`}
           aria-label={`Tăng ${axisLabel} 1px`}
-          className="w-5 h-6 rounded hover:bg-white/[0.08] disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center text-white/60 hover:text-white shrink-0 transition-colors"
+          className="w-5 h-6 rounded-[5px] hover:bg-white/[0.10] active:scale-[0.90] disabled:opacity-25 disabled:pointer-events-none flex items-center justify-center text-white/65 hover:text-white shrink-0 transition-[transform,background-color,color] duration-150"
         >
-          <Plus className="w-2.5 h-2.5" />
+          <Plus className="w-2.5 h-2.5" strokeWidth={2} />
         </button>
       </div>
     </div>
@@ -851,14 +851,14 @@ export default function CropViewportModal({
   return (
     <div
       id="crop-viewport-workspace"
-      className="fixed inset-0 z-50 bg-[#09090B]/90 backdrop-blur-2xl flex items-center justify-center p-2.5 sm:p-5"
+      className="fixed inset-0 z-50 bg-[#070709]/90 backdrop-blur-2xl animate-apple-backdrop flex items-center justify-center p-2.5 sm:p-5"
     >
-      <div className="w-full max-w-[1160px] h-[92vh] bg-[#111114] border border-white/[0.08] rounded-[22px] shadow-apple-sheet flex flex-col overflow-hidden">
+      <div className="w-full max-w-[1160px] h-[92vh] bg-[#111114] border border-white/[0.09] rounded-[22px] shadow-apple-sheet animate-apple-sheet flex flex-col overflow-hidden">
         {/* Top Bar */}
-        <div className="h-12 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
+        <div className="h-12 px-4 sm:px-5 border-b border-white/[0.08] bg-[#16161A] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Crop className="w-4 h-4 text-[#0A84FF] shrink-0" />
-            <h2 className="text-[14px] font-semibold text-white truncate tracking-[-0.01em]">
+            <Crop className="w-4 h-4 text-[#0A84FF] shrink-0" strokeWidth={1.85} />
+            <h2 className="text-[14px] font-semibold text-white truncate tracking-[-0.018em]">
               Cài đặt Khung cắt 145:108
             </h2>
             <span className="hidden md:inline-flex px-2 py-[1px] rounded-full bg-[#30D158]/15 text-[10.5px] font-medium text-[#30D158]">
@@ -870,20 +870,20 @@ export default function CropViewportModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/55 hover:text-white shrink-0 transition-colors"
+            className="w-7 h-7 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/55 hover:text-white shrink-0 transition-[transform,background-color,color] duration-150"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </div>
 
         {/* Main Split Stage */}
         <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-          {/* Left Stage: Large Fixed-Frame Pan & Zoom Viewport + Round-Knob Scrubber */}
+          {/* Left Stage: Large Fixed-Frame Pan & Zoom Viewport + Frosted Apple Scrubber Pill */}
           <div className="flex-1 min-h-0 bg-[#070709] flex flex-col items-center justify-between p-3 sm:p-4 gap-3 overflow-hidden">
             {/* Fixed-Frame Pan & Zoom Arena (Zero Text Overlays Inside Video) */}
             <div
               ref={arenaRef}
-              className="flex-1 min-h-[220px] sm:min-h-[300px] lg:min-h-0 w-full relative overflow-hidden rounded-2xl bg-[#060608] border border-white/[0.05] select-none"
+              className="flex-1 min-h-[220px] sm:min-h-[300px] lg:min-h-0 w-full relative overflow-hidden rounded-2xl bg-[#050507] border border-white/[0.07] select-none"
             >
               <canvas
                 ref={canvasRef}
@@ -910,14 +910,13 @@ export default function CropViewportModal({
                   reanchorGesture();
                 }}
                 onDoubleClick={() => resetToCentered()}
-                className={`absolute touch-none select-none border shadow-[0_14px_44px_rgba(0,0,0,0.62)] transition-colors ${
+                className={`absolute touch-none select-none border shadow-[0_16px_48px_rgba(0,0,0,0.68)] transition-colors ${
                   isPanning
                     ? 'border-white cursor-grabbing'
                     : 'border-white/80 hover:border-white/95 cursor-grab'
                 }`}
               >
                 {/* ONLY Ultra-Subtle 5-Row Horizontal Hairlines — Zero Text, Zero Fill */}
-                {/* Row 2 Top Border (20%) */}
                 <div
                   aria-hidden="true"
                   style={{
@@ -926,7 +925,6 @@ export default function CropViewportModal({
                   }}
                   className="pointer-events-none absolute inset-x-0 h-0"
                 />
-                {/* Row 2 Bottom Border (40%) */}
                 <div
                   aria-hidden="true"
                   style={{
@@ -935,7 +933,6 @@ export default function CropViewportModal({
                   }}
                   className="pointer-events-none absolute inset-x-0 h-0"
                 />
-                {/* Row 3 / Row 4 Divider (60%) */}
                 <div
                   aria-hidden="true"
                   style={{
@@ -944,7 +941,6 @@ export default function CropViewportModal({
                   }}
                   className="pointer-events-none absolute inset-x-0 h-0"
                 />
-                {/* Row 4 / Row 5 Divider (80%) */}
                 <div
                   aria-hidden="true"
                   style={{
@@ -956,8 +952,8 @@ export default function CropViewportModal({
               </div>
             </div>
 
-            {/* Sleek Round-Knob Timeline Scrubber Bar */}
-            <div className="w-full max-w-3xl rounded-2xl bg-[#16161A]/95 border border-white/[0.08] px-3.5 py-2.5 flex items-center gap-3 shrink-0 shadow-apple-sm">
+            {/* Frosted Apple Timeline Scrubber Pill */}
+            <div className="w-full max-w-3xl rounded-2xl apple-glass shadow-apple-pill px-3.5 py-2.5 flex items-center gap-3 shrink-0">
               <button
                 id="crop-scrubber-play-btn"
                 type="button"
@@ -967,7 +963,7 @@ export default function CropViewportModal({
                     ? 'Tạm dừng (Space)'
                     : 'Phát thử để chọn khung dừng cuộn (Space)'
                 }
-                className="w-8 h-8 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] text-white flex items-center justify-center shrink-0 transition-colors"
+                className="w-8 h-8 rounded-full bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.94] text-white flex items-center justify-center shrink-0 shadow-apple-sm transition-[transform,background-color] duration-150"
               >
                 {isPlaying ? (
                   <Pause className="w-3.5 h-3.5 fill-current" />
@@ -988,11 +984,11 @@ export default function CropViewportModal({
                   onChange={(e) => onSeek(Number(e.target.value))}
                   className="w-full studio-round-scrubber"
                 />
-                <div className="flex items-center justify-between gap-2 text-[11px] text-white/50">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-[rgba(235,235,245,0.52)]">
                   <span className="truncate">
                     Kéo trực tiếp trong khung để di chuyển · Lăn chuột hoặc chụm 2 ngón để thu phóng
                   </span>
-                  <span className="font-mono tabular-nums text-white/90 shrink-0">
+                  <span className="font-mono tabular-nums text-white/95 shrink-0">
                     {formatTimecode(currentTime)} / {formatTimecode(programDuration)}
                   </span>
                 </div>
@@ -1000,16 +996,16 @@ export default function CropViewportModal({
             </div>
           </div>
 
-          {/* Right Inspector: Pan & Zoom + X/Y/W/H (±1px + W/H Red Safety Lock) + V2 Red Safety Lock + Aspect Ratio */}
-          <div className="w-full lg:w-[344px] border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#111114] p-4 flex flex-col gap-3.5 overflow-y-auto shrink-0">
+          {/* Right Inspector: Pan & Zoom + X/Y/W/H (±1px + W/H Red Safety Lock) + Aspect Ratio */}
+          <div className="w-full lg:w-[348px] border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#16161A] p-4 flex flex-col gap-3.5 overflow-y-auto shrink-0">
             {/* Pan, Zoom & Editable X/Y/W/H Card */}
-            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3.5 space-y-3">
+            <div className="rounded-[12px] bg-[#1F1F24] border border-white/[0.08] shadow-apple-card p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-[12.5px] font-semibold text-white">
+                  <div className="text-[12.5px] font-semibold tracking-[-0.015em] text-white">
                     Thu phóng & Tọa độ Khung
                   </div>
-                  <div className="text-[11px] font-mono tabular-nums text-white/50">
+                  <div className="text-[11px] font-mono tabular-nums text-[rgba(235,235,245,0.52)]">
                     {activeCrop.width} × {activeCrop.height}px · {aspectPreset}
                   </div>
                 </div>
@@ -1019,9 +1015,9 @@ export default function CropViewportModal({
                   type="button"
                   onClick={() => resetToCentered()}
                   title="Đặt lại thu phóng 1.00× và căn giữa khung"
-                  className="h-7 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] text-[11.5px] font-medium text-white/85 hover:text-white flex items-center gap-1 shrink-0 transition-colors"
+                  className="h-7 px-2.5 rounded-full bg-[#28282F] hover:bg-[#303039] active:scale-[0.96] border border-white/[0.08] shadow-apple-sm text-[11.5px] font-medium text-white/90 hover:text-white flex items-center gap-1 shrink-0 transition-[transform,background-color] duration-150"
                 >
-                  <RotateCcw className="w-3 h-3" />
+                  <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
                   <span>Đặt lại</span>
                 </button>
               </div>
@@ -1089,12 +1085,12 @@ export default function CropViewportModal({
               )}
 
               {/* Editable X, Y Inputs (±1px ArrowUp/ArrowDown) */}
-              <div className="pt-1 border-t border-white/[0.06] space-y-2.5">
+              <div className="pt-1 border-t border-white/[0.07] space-y-2.5">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-white/60 font-medium">
+                  <span className="text-[rgba(235,235,245,0.62)] font-medium">
                     Vị trí X · Y <span className="text-white/35">(↑/↓ ±1px)</span>
                   </span>
-                  <span className="font-mono tabular-nums text-[10.5px] text-white/40">
+                  <span className="font-mono tabular-nums text-[10.5px] text-[rgba(235,235,245,0.48)]">
                     Khổ: {usableSourceW}×{sourceH}
                   </span>
                 </div>
@@ -1135,7 +1131,7 @@ export default function CropViewportModal({
                 </div>
 
                 {/* W, H Inputs Protected by Red Safety Lock (#FF453A, Auto Re-Locks) */}
-                <div className="rounded-lg bg-[#FF453A]/[0.06] border border-[#FF453A]/35 p-2.5 space-y-2">
+                <div className="rounded-[10px] bg-[#16161A]/85 border border-[#FF453A]/35 p-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11.5px] font-semibold text-white">
                       Kích thước W · H{' '}
@@ -1151,20 +1147,20 @@ export default function CropViewportModal({
                           ? 'Khóa lại W và H để tránh lệch tỉ lệ ngoài ý muốn'
                           : 'Mở khóa an toàn để nhập tay hoặc chỉnh ±1px cho W và H (tự khóa lại khi đóng)'
                       }
-                      className={`h-6 px-2.5 rounded-full font-semibold text-[11px] flex items-center gap-1 shrink-0 transition-all ${
+                      className={`h-6 px-2.5 rounded-full font-semibold text-[11px] active:scale-[0.96] flex items-center gap-1 shrink-0 transition-[transform,background-color] duration-150 ${
                         isWHUnlocked
                           ? 'bg-[#FF453A] hover:bg-[#FF5B52] text-white shadow-apple-sm'
-                          : 'bg-[#FF453A]/20 hover:bg-[#FF453A]/30 text-[#FF6961] border border-[#FF453A]/60'
+                          : 'bg-[#FF453A]/18 hover:bg-[#FF453A]/28 text-[#FF453A] border border-[#FF453A]/55'
                       }`}
                     >
                       {isWHUnlocked ? (
                         <>
-                          <Unlock className="w-3 h-3" />
+                          <Unlock className="w-3 h-3" strokeWidth={2} />
                           <span>Đang mở khóa</span>
                         </>
                       ) : (
                         <>
-                          <Lock className="w-3 h-3" />
+                          <Lock className="w-3 h-3" strokeWidth={2} />
                           <span>Đang khóa</span>
                         </>
                       )}
@@ -1197,7 +1193,7 @@ export default function CropViewportModal({
               </div>
 
               {/* Clean External Legend for Row 2/5 Hairlines (Zero Text Over Video) */}
-              <div className="pt-2 border-t border-white/[0.06] flex items-center gap-2 text-[11px] text-white/55">
+              <div className="pt-2 border-t border-white/[0.07] flex items-center gap-2 text-[11px] text-[rgba(235,235,245,0.56)]">
                 <span
                   aria-hidden="true"
                   className="w-4 h-0 border-t border-[#30D158]/80 shrink-0"
@@ -1207,10 +1203,12 @@ export default function CropViewportModal({
             </div>
 
             {/* Aspect Ratio Card */}
-            <div className="rounded-xl bg-[#16161A] border border-white/[0.07] p-3 space-y-2.5">
+            <div className="rounded-[12px] bg-[#1F1F24] border border-white/[0.08] shadow-apple-card p-3 space-y-2.5">
               <div className="flex items-center justify-between text-[12px]">
-                <span className="font-semibold text-white">Tỉ lệ khung hình</span>
-                <span className="font-mono tabular-nums text-[11px] text-white/45">
+                <span className="font-semibold tracking-[-0.015em] text-white">
+                  Tỉ lệ khung hình
+                </span>
+                <span className="font-mono tabular-nums text-[11px] text-[rgba(235,235,245,0.48)]">
                   Nguồn: {usableSourceW}×{sourceH}
                 </span>
               </div>
@@ -1223,10 +1221,10 @@ export default function CropViewportModal({
                       key={opt.preset}
                       type="button"
                       onClick={() => handlePresetClick(opt.preset)}
-                      className={`h-8 rounded-lg text-[12px] font-medium transition-all ${
+                      className={`h-8 rounded-[8px] text-[12px] font-medium font-mono tabular-nums active:scale-[0.97] transition-[transform,background-color,color] duration-150 ${
                         active
                           ? 'bg-[#0A84FF] text-white shadow-apple-sm'
-                          : 'bg-white/[0.045] hover:bg-white/[0.08] border border-white/[0.06] text-white/75 hover:text-white'
+                          : 'bg-[#28282F] hover:bg-[#303039] border border-white/[0.07] text-white/80 hover:text-white'
                       }`}
                     >
                       {opt.label}
@@ -1238,7 +1236,7 @@ export default function CropViewportModal({
               {aspectPreset === 'custom' && (
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <div>
-                    <label className="block text-[11px] text-white/50 mb-1">
+                    <label className="block apple-section-label mb-1">
                       Ngang (W)
                     </label>
                     <input
@@ -1252,7 +1250,7 @@ export default function CropViewportModal({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-white/50 mb-1">
+                    <label className="block apple-section-label mb-1">
                       Dọc (H)
                     </label>
                     <input
@@ -1276,10 +1274,10 @@ export default function CropViewportModal({
         </div>
 
         {/* Footer */}
-        <div className="h-14 px-5 border-t border-white/[0.08] bg-[#111114] flex items-center justify-between shrink-0">
-          <span className="text-[12px] text-white/50 hidden sm:inline">
+        <div className="h-14 px-5 border-t border-white/[0.08] bg-[#16161A] flex items-center justify-between shrink-0">
+          <span className="text-[12px] text-[rgba(235,235,245,0.56)] hidden sm:inline">
             Kéo video sao cho 5 bài hát khớp 5 hàng và bài đang phát nằm gọn giữa{' '}
-            <strong className="text-[#30D158]/90 font-medium">
+            <strong className="text-[#30D158] font-medium">
               2 đường kẻ xanh lá (Hàng 2/5)
             </strong>
             .
@@ -1288,7 +1286,7 @@ export default function CropViewportModal({
             <button
               type="button"
               onClick={onClose}
-              className="h-9 px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[12.5px] font-medium text-white/85 hover:text-white transition-colors"
+              className="h-9 px-4 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[12.5px] font-medium text-white/90 hover:text-white transition-[transform,background-color] duration-150"
             >
               Đóng
             </button>
@@ -1318,9 +1316,9 @@ export default function CropViewportModal({
                 });
                 onClose();
               }}
-              className="h-9 px-5 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] active:bg-[#0070E0] text-white font-semibold text-[12.5px] flex items-center gap-1.5 shadow-apple-sm transition-all"
+              className="h-9 px-5 rounded-full bg-[#0A84FF] hover:bg-[#2094FF] active:bg-[#0070E0] active:scale-[0.98] text-white font-semibold text-[12.5px] tracking-[-0.015em] flex items-center gap-1.5 shadow-[0_4px_14px_rgba(10,132,255,0.32),inset_0_1px_0_rgba(255,255,255,0.20)] transition-[transform,background-color,box-shadow] duration-150"
             >
-              <Check className="w-4 h-4" />
+              <Check className="w-4 h-4" strokeWidth={2} />
               <span>Áp dụng & Vào Workspace</span>
             </button>
           </div>

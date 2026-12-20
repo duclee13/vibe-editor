@@ -106,7 +106,9 @@ export default function AppleSlider({
     <div className={`select-none ${disabled ? 'opacity-40 pointer-events-none' : ''} ${className}`}>
       {label !== undefined && (
         <div className="flex items-center justify-between gap-2 mb-1">
-          <span className="text-[12px] text-white/75 truncate">{label}</span>
+          <span className="text-[12px] text-[rgba(235,235,245,0.68)] tracking-[-0.01em] truncate">
+            {label}
+          </span>
           <button
             type="button"
             onDoubleClick={handleReset}
@@ -115,7 +117,11 @@ export default function AppleSlider({
                 ? 'Nhấp đúp để đặt lại mặc định'
                 : undefined
             }
-            className="text-[11.5px] font-mono tabular-nums text-white/90 hover:text-[#0A84FF] transition-colors shrink-0"
+            className={`text-[11.5px] font-mono tabular-nums px-1.5 py-[0.5px] rounded-[5px] transition-colors duration-150 shrink-0 ${
+              dragging
+                ? 'bg-[#0A84FF]/18 text-[#4DA3FF]'
+                : 'text-white/90 hover:text-[#0A84FF] hover:bg-white/[0.05]'
+            }`}
           >
             {displayReadout}
           </button>
@@ -152,23 +158,26 @@ export default function AppleSlider({
             ? 'Kéo để chỉnh · Nhấp đúp để đặt lại mặc định'
             : undefined
         }
-        className="group relative h-5 flex items-center cursor-pointer touch-none focus:outline-none"
+        className="group relative h-5 flex items-center cursor-pointer touch-none focus:outline-none rounded-full"
       >
-        {/* 3px Apple track */}
-        <div className="w-full h-[3px] rounded-full bg-white/[0.13] overflow-hidden">
+        {/* Sleek 4px Apple track */}
+        <div className="w-full h-[4px] rounded-full bg-white/[0.14] overflow-hidden shadow-[inset_0_0.5px_1px_rgba(0,0,0,0.35)]">
           <div
             style={{ width: `${pct}%` }}
             className={`h-full rounded-full ${fillBg}`}
           />
         </div>
 
-        {/* 14px tactile white thumb */}
+        {/* 14px pure white circular thumb with gentle scale(1.12) spring */}
         <div
-          style={{ left: `${pct}%` }}
-          className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[14px] h-[14px] rounded-full bg-white border border-black/30 shadow-[0_1px_4px_rgba(0,0,0,0.55)] transition-transform duration-150 ${
+          style={{
+            left: `${pct}%`,
+            transition: 'transform 150ms var(--ease-apple-spring), box-shadow 150ms var(--ease-apple-snappy)',
+          }}
+          className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[14px] h-[14px] rounded-full bg-white border border-black/25 shadow-[0_1px_4px_rgba(0,0,0,0.45),0_0_0_0.5px_rgba(255,255,255,0.35)] will-change-transform ${
             dragging
-              ? 'scale-115 ring-2 ring-[#0A84FF]/45'
-              : 'group-hover:scale-110 group-focus-visible:ring-2 group-focus-visible:ring-[#0A84FF]'
+              ? 'scale-[1.14] shadow-[0_2px_6px_rgba(0,0,0,0.55),0_0_0_3px_rgba(10,132,255,0.32)]'
+              : 'group-hover:scale-[1.12] group-focus-visible:shadow-[0_1px_4px_rgba(0,0,0,0.45),0_0_0_3px_rgba(10,132,255,0.32)]'
           }`}
         />
       </div>

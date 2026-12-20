@@ -146,14 +146,14 @@ export default function DualRangeSlider({
     <div className="space-y-1.5 select-none">
       {/* Crisp Live Tabular Readout */}
       <div className="flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums">
-        <span className="inline-flex items-center gap-1 text-[#4DA3FF] font-medium">
+        <span className="inline-flex items-center gap-1.5 text-[#4DA3FF] font-medium">
           <span className="w-1.5 h-1.5 rounded-full bg-[#0A84FF]" />
           Vào {safeIn.toFixed(2)}s
         </span>
-        <span className="text-white/55">· Giữ {holdDur.toFixed(2)}s ·</span>
-        <span className="inline-flex items-center gap-1 text-[#BF5AF2] font-medium">
+        <span className="text-[rgba(235,235,245,0.48)]">· Giữ {holdDur.toFixed(2)}s ·</span>
+        <span className="inline-flex items-center gap-1.5 text-[#FF9F0A] font-medium">
           Ra {safeOut.toFixed(2)}s
-          <span className="w-1.5 h-1.5 rounded-full bg-[#BF5AF2]" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[#FF9F0A]" />
         </span>
       </div>
 
@@ -163,21 +163,21 @@ export default function DualRangeSlider({
         onPointerDown={handleTrackPointerDown}
         className="relative h-6 flex items-center cursor-pointer touch-none"
       >
-        <div className="w-full h-[6px] rounded-full bg-white/[0.08] overflow-hidden relative flex">
+        <div className="w-full h-[5px] rounded-full bg-white/[0.14] overflow-hidden relative flex shadow-[inset_0_0.5px_1px_rgba(0,0,0,0.35)]">
           {/* Left Segment: Total In Duration (Apple Blue) */}
           <div
             style={{ width: `${leftPct}%` }}
-            className="h-full bg-gradient-to-r from-[#0A84FF]/80 to-[#0A84FF]"
+            className="h-full bg-[#0A84FF]"
           />
           {/* Middle Segment: Hold / Loop Duration */}
           <div
             style={{ width: `${holdWidthPct}%` }}
-            className="h-full bg-white/[0.09]"
+            className="h-full bg-transparent"
           />
-          {/* Right Segment: Total Out Duration (Purple/Orange) */}
+          {/* Right Segment: Total Out Duration (Apple Orange) */}
           <div
             style={{ width: `${outWidthPct}%` }}
-            className="h-full bg-gradient-to-r from-[#BF5AF2] to-[#FF9F0A]"
+            className="h-full bg-[#FF9F0A]"
           />
         </div>
 
@@ -191,7 +191,11 @@ export default function DualRangeSlider({
             aria-valuemax={Number((safeClip - safeOut).toFixed(2))}
             aria-valuenow={Number(safeIn.toFixed(2))}
             title="Kéo để chỉnh Tổng thời lượng Vào (nhấp đúp để đặt lại)"
-            style={{ left: `${leftPct}%` }}
+            style={{
+              left: `${leftPct}%`,
+              transition:
+                'transform 150ms var(--ease-apple-spring), box-shadow 150ms var(--ease-apple-snappy)',
+            }}
             onPointerDown={(e) => {
               e.stopPropagation();
               e.preventDefault();
@@ -216,12 +220,12 @@ export default function DualRangeSlider({
                 onChange({ totalInDuration: nextIn, totalOutDuration: safeOut });
               }
             }}
-            className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[15px] h-[15px] rounded-full bg-white shadow-[0_1px_4px_rgba(0,0,0,0.65)] ring-2 ring-[#0A84FF] flex items-center justify-center transition-transform ${
-              draggingThumb === 'in' ? 'scale-115 z-20' : 'hover:scale-110 z-10'
+            className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[14px] h-[14px] rounded-full bg-white border-[1.5px] border-[#0A84FF] shadow-[0_1px_4px_rgba(0,0,0,0.45)] flex items-center justify-center will-change-transform ${
+              draggingThumb === 'in'
+                ? 'scale-[1.15] shadow-[0_2px_6px_rgba(0,0,0,0.55),0_0_0_3px_rgba(10,132,255,0.32)] z-20'
+                : 'hover:scale-[1.12] z-10'
             }`}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-[#0A84FF]" />
-          </div>
+          />
         )}
 
         {/* Right Thumb (Total Out Duration) */}
@@ -234,7 +238,11 @@ export default function DualRangeSlider({
             aria-valuemax={Number((safeClip - safeIn).toFixed(2))}
             aria-valuenow={Number(safeOut.toFixed(2))}
             title="Kéo để chỉnh Tổng thời lượng Ra (nhấp đúp để đặt lại)"
-            style={{ left: `${rightThumbPct}%` }}
+            style={{
+              left: `${rightThumbPct}%`,
+              transition:
+                'transform 150ms var(--ease-apple-spring), box-shadow 150ms var(--ease-apple-snappy)',
+            }}
             onPointerDown={(e) => {
               e.stopPropagation();
               e.preventDefault();
@@ -259,12 +267,12 @@ export default function DualRangeSlider({
                 onChange({ totalInDuration: safeIn, totalOutDuration: nextOut });
               }
             }}
-            className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[15px] h-[15px] rounded-full bg-white shadow-[0_1px_4px_rgba(0,0,0,0.65)] ring-2 ring-[#BF5AF2] flex items-center justify-center transition-transform ${
-              draggingThumb === 'out' ? 'scale-115 z-20' : 'hover:scale-110 z-10'
+            className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-[14px] h-[14px] rounded-full bg-white border-[1.5px] border-[#FF9F0A] shadow-[0_1px_4px_rgba(0,0,0,0.45)] flex items-center justify-center will-change-transform ${
+              draggingThumb === 'out'
+                ? 'scale-[1.15] shadow-[0_2px_6px_rgba(0,0,0,0.55),0_0_0_3px_rgba(255,159,10,0.32)] z-20'
+                : 'hover:scale-[1.12] z-10'
             }`}
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-[#BF5AF2]" />
-          </div>
+          />
         )}
       </div>
     </div>

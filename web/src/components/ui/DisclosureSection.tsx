@@ -26,7 +26,7 @@ export default function DisclosureSection({
 
   return (
     <section
-      className={`rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden ${className}`}
+      className={`rounded-xl apple-card overflow-hidden ${className}`}
     >
       <div
         role="button"
@@ -39,16 +39,17 @@ export default function DisclosureSection({
             setOpen((v) => !v);
           }
         }}
-        className="min-h-[38px] px-3 py-2 flex items-center justify-between gap-2 cursor-pointer select-none hover:bg-white/[0.03] transition-colors"
+        className="min-h-[38px] px-3 py-2 flex items-center justify-between gap-2 cursor-pointer select-none hover:bg-white/[0.03] transition-colors duration-150"
       >
         <div className="flex items-center gap-2 min-w-0">
           <ChevronRight
-            className={`w-3.5 h-3.5 text-white/45 shrink-0 transition-transform duration-200 ${
-              open ? 'rotate-90 text-white/75' : ''
+            style={{ transition: 'transform 200ms var(--ease-apple-spring)' }}
+            className={`w-3.5 h-3.5 text-white/45 shrink-0 ${
+              open ? 'rotate-90 text-white/80' : ''
             }`}
           />
-          {icon && <span className="text-white/65 shrink-0">{icon}</span>}
-          <span className="text-[12.5px] font-semibold text-white/95 truncate tracking-[-0.01em]">
+          {icon && <span className="text-[#0A84FF] shrink-0">{icon}</span>}
+          <span className="text-[12.5px] font-semibold text-white/95 truncate tracking-[-0.015em]">
             {title}
           </span>
           {badge}
@@ -62,7 +63,7 @@ export default function DisclosureSection({
       </div>
 
       {open && (
-        <div className="px-3 pb-3 pt-1.5 border-t border-white/[0.05] space-y-3">
+        <div className="px-3 pb-3 pt-2 border-t border-white/[0.06] space-y-3 animate-apple-pop">
           {children}
         </div>
       )}

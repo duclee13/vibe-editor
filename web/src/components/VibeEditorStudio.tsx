@@ -111,6 +111,7 @@ import CropViewportModal from './CropViewportModal';
 import ProjectManagerDrawer from './ProjectManagerDrawer';
 import BackgroundExportWidget from './BackgroundExportWidget';
 import StartupMediaPicker, { StartupMediaSelection } from './StartupMediaPicker';
+import SegmentedControl from './ui/SegmentedControl';
 
 const UNDO_COALESCE_WINDOW_MS = 450;
 const MAX_UNDO_HISTORY = 60;
@@ -3497,7 +3498,7 @@ export default function VibeEditorStudio() {
   );
 
   return (
-    <div className="w-screen h-screen bg-studio-bg text-slate-100 flex flex-col overflow-hidden relative">
+    <div className="w-screen h-screen bg-[#111114] text-white flex flex-col overflow-hidden relative">
       {/* Hidden synchronized HTML5 Media Elements */}
       <audio
         ref={bgmAudioRef}
@@ -3545,7 +3546,7 @@ export default function VibeEditorStudio() {
         className="hidden"
       />
 
-      {/* 1. Unified 48px macOS-Style TopBar */}
+      {/* 1. Unified 48px macOS Sequoia TopBar */}
       <TopBar
         config={config}
         projectCount={projects.length}
@@ -3578,10 +3579,13 @@ export default function VibeEditorStudio() {
 
         {tabletLeftOpen && (
           <div
-            className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/60 backdrop-blur-sm"
+            className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/62 backdrop-blur-md animate-apple-backdrop"
             onClick={() => setTabletLeftOpen(false)}
           >
-            <div className="w-[300px] h-full shadow-apple-sheet" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="w-[300px] h-full shadow-apple-sheet animate-apple-drawer-left"
+              onClick={(e) => e.stopPropagation()}
+            >
               {leftPanelEl}
             </div>
           </div>
@@ -3617,54 +3621,45 @@ export default function VibeEditorStudio() {
 
         {tabletRightOpen && (
           <div
-            className="hidden md:flex lg:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/60 backdrop-blur-sm justify-end"
+            className="hidden md:flex lg:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/62 backdrop-blur-md animate-apple-backdrop justify-end"
             onClick={() => setTabletRightOpen(false)}
           >
-            <div className="w-[340px] max-w-sm h-full shadow-apple-sheet" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="w-[340px] max-w-sm h-full shadow-apple-sheet animate-apple-drawer-right"
+              onClick={(e) => e.stopPropagation()}
+            >
               {rightInspectorEl}
             </div>
           </div>
         )}
 
-        {/* Mobile (< 768px) Touch-Friendly (>=40px) Tabbed Bottom Control Drawer */}
-        <div className="flex md:hidden flex-1 min-h-0 flex-col overflow-hidden border-t border-white/[0.08]">
-          <div className="h-11 bg-[#111114] border-b border-white/[0.08] grid grid-cols-3 p-1 gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setMobilePane('timeline')}
-              className={`min-h-[36px] rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
-                mobilePane === 'timeline'
-                  ? 'bg-[#2C2C33] text-white shadow-apple-pill'
-                  : 'text-white/55 hover:text-white'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Timeline</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobilePane('left')}
-              className={`min-h-[36px] rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
-                mobilePane === 'left'
-                  ? 'bg-[#2C2C33] text-white shadow-apple-pill'
-                  : 'text-white/55 hover:text-white'
-              }`}
-            >
-              <FolderOpen className="w-3.5 h-3.5" />
-              <span>Media</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobilePane('inspector')}
-              className={`min-h-[36px] rounded-lg text-[12px] font-medium flex items-center justify-center gap-1.5 transition-all ${
-                mobilePane === 'inspector'
-                  ? 'bg-[#2C2C33] text-white shadow-apple-pill'
-                  : 'text-white/55 hover:text-white'
-              }`}
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              <span>Thuộc tính</span>
-            </button>
+        {/* Mobile (< 768px) Touch-Friendly Sliding Glass Tabbed Bottom Control Drawer */}
+        <div className="flex md:hidden flex-1 min-h-0 flex-col overflow-hidden border-t border-white/[0.08] bg-[#16161A]">
+          <div className="px-2 py-1.5 bg-[#16161A] border-b border-white/[0.08] shrink-0">
+            <SegmentedControl<MobileActivePane>
+              ariaLabel="Bảng điều khiển di động"
+              fullWidth
+              size="sm"
+              value={mobilePane}
+              onChange={setMobilePane}
+              options={[
+                {
+                  value: 'timeline',
+                  label: 'Timeline',
+                  icon: <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                },
+                {
+                  value: 'left',
+                  label: 'Media',
+                  icon: <FolderOpen className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                },
+                {
+                  value: 'inspector',
+                  label: 'Thuộc tính',
+                  icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                },
+              ]}
+            />
           </div>
 
           <div className="flex-1 min-h-0 overflow-hidden flex flex-col">

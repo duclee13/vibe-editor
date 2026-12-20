@@ -21,7 +21,10 @@ export default function AppleSwitch({
   color = 'green',
   title,
 }: AppleSwitchProps) {
-  const activeBg = color === 'blue' ? 'bg-[#0A84FF]' : 'bg-[#30D158]';
+  const activeBg =
+    color === 'blue'
+      ? 'bg-[#0A84FF] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+      : 'bg-[#30D158] shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]';
 
   const switchEl = (
     <button
@@ -36,12 +39,17 @@ export default function AppleSwitch({
         e.stopPropagation();
         if (!disabled) onChange(!checked);
       }}
-      className={`relative inline-flex h-[20px] w-[34px] shrink-0 cursor-pointer items-center rounded-full p-[2px] transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] disabled:opacity-40 disabled:cursor-not-allowed ${
-        checked ? activeBg : 'bg-white/[0.16] hover:bg-white/[0.22]'
+      className={`relative inline-flex h-[20px] w-[34px] shrink-0 cursor-pointer items-center rounded-full p-[2px] transition-colors duration-200 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed ${
+        checked
+          ? activeBg
+          : 'bg-white/[0.16] hover:bg-white/[0.22] shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)]'
       }`}
     >
       <span
-        className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.45)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        style={{
+          transition: 'transform 220ms var(--ease-apple-spring)',
+        }}
+        className={`pointer-events-none inline-block h-[16px] w-[16px] rounded-full bg-white shadow-[0_1px_4px_rgba(0,0,0,0.45)] will-change-transform ${
           checked ? 'translate-x-[14px]' : 'translate-x-0'
         }`}
       />
@@ -61,7 +69,9 @@ export default function AppleSwitch({
         disabled ? 'opacity-40 pointer-events-none' : ''
       }`}
     >
-      <span className="text-[12.5px] text-white/85">{label}</span>
+      <span className="text-[12px] text-[rgba(235,235,245,0.82)] tracking-[-0.01em]">
+        {label}
+      </span>
       {switchEl}
     </label>
   );

@@ -19,18 +19,38 @@
 }
 
 :root {
+  /* Apple Dark Mode Pro App Elevation Hierarchy (macOS Sequoia / Final Cut Pro) */
   --studio-stage: #070709;
-  --studio-bg: #09090b;
-  --studio-panel: #111114;
-  --studio-surface: #18181c;
-  --studio-elevated: #222228;
+  --studio-window: #111114;
+  --studio-bg: #111114;
+  --studio-panel: #16161a;
+  --studio-surface: #16161a;
+  --studio-elevated: #1f1f24;
+  --studio-elevated-hover: #28282f;
+  --studio-elevated-active: #2f2f38;
   --studio-border: rgba(255, 255, 255, 0.08);
   --studio-border-strong: rgba(255, 255, 255, 0.14);
+  --studio-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  /* Apple HIG Typography Contrast Levels */
+  --label-primary: rgba(255, 255, 255, 0.96);
+  --label-secondary: rgba(235, 235, 245, 0.6);
+  --label-tertiary: rgba(235, 235, 245, 0.48);
+  --label-quaternary: rgba(235, 235, 245, 0.3);
+
+  /* Strict Apple System Accent Palette */
   --apple-accent: #0a84ff;
-  --apple-accent-hover: #2994ff;
-  --apple-red: #ff453a;
+  --apple-accent-hover: #2094ff;
   --apple-green: #30d158;
-  --apple-amber: #ffd60a;
+  --apple-red: #ff453a;
+  --apple-orange: #ff9f0a;
+  --apple-amber: #ff9f0a;
+
+  /* Apple Spring Motion Curves (60fps GPU-Accelerated) */
+  --ease-apple-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-apple-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-apple-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+
   color-scheme: dark;
 }
 
@@ -44,8 +64,10 @@ body {
   padding: 0;
   width: 100%;
   height: 100%;
-  background-color: var(--studio-bg);
-  color: #f4f4f6;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter',
+    var(--font-inter), system-ui, sans-serif;
+  background-color: var(--studio-window);
+  color: var(--label-primary);
   overflow: hidden;
   user-select: none;
   -webkit-font-smoothing: antialiased;
@@ -62,17 +84,100 @@ select,
   -webkit-user-select: text;
 }
 
-/* Enforce tabular numbers so timestamps, coordinates, and slider values never jitter */
+/* Enforce tabular numbers on every numeric readout, timecode, coordinate, and input so digits never jitter */
 .tabular-nums,
 .font-mono,
-input[type='number'] {
+input[type='number'],
+input[inputmode='decimal'],
+input[inputmode='numeric'] {
   font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
 }
 
-/* Subtle, ultra-thin macOS scrollbars */
+/* Crisp Apple HIG uppercase micro-section headers */
+.apple-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--label-tertiary);
+}
+
+/* Authentic macOS Sequoia vibrancy frosted glass */
+.apple-glass {
+  background: rgba(24, 24, 28, 0.76);
+  backdrop-filter: blur(26px) saturate(180%);
+  -webkit-backdrop-filter: blur(26px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+/* Panel & Inspector Card surface (#16161A + hairline border + top specular highlight) */
+.apple-card {
+  background-color: var(--studio-panel);
+  border: 1px solid var(--studio-border);
+  box-shadow: var(--studio-specular);
+}
+
+/* Elevated interactive control (#1F1F24 -> #28282F -> #2F2F38) */
+.apple-control {
+  background-color: var(--studio-elevated);
+  border: 1px solid var(--studio-border);
+  box-shadow: var(--studio-specular);
+  transition: background-color 140ms var(--ease-apple-snappy),
+    border-color 140ms var(--ease-apple-snappy),
+    box-shadow 140ms var(--ease-apple-snappy),
+    transform 140ms var(--ease-apple-snappy),
+    opacity 140ms ease;
+}
+
+.apple-control:hover:not(:disabled) {
+  background-color: var(--studio-elevated-hover);
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+.apple-control:active:not(:disabled) {
+  background-color: var(--studio-elevated-active);
+  transform: scale(0.975);
+}
+
+/* Reusable Apple Studio input surface with macOS focus ring */
+.apple-input {
+  background-color: var(--studio-elevated);
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  color: var(--label-primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 140ms var(--ease-apple-snappy),
+    background-color 140ms var(--ease-apple-snappy),
+    box-shadow 140ms var(--ease-apple-snappy);
+}
+
+.apple-input:hover:not(:disabled) {
+  background-color: var(--studio-elevated-hover);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.apple-input:focus {
+  outline: none;
+  background-color: #23232a;
+  border-color: var(--apple-accent);
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.32);
+}
+
+/* Consistent Apple focus-visible ring across buttons & controls */
+button:focus-visible,
+[role='tab']:focus-visible,
+[role='switch']:focus-visible,
+[role='slider']:focus-visible,
+a:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.32);
+}
+
+/* Subtle, slim macOS scrollbars */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -80,19 +185,19 @@ input[type='number'] {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.16);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.26);
+  background: rgba(255, 255, 255, 0.3);
 }
 
-/* Apple-grade native fallback range input */
+/* Apple-grade native fallback range input (4px track + 14px white thumb) */
 input[type='range'].studio-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 3px;
+  height: 4px;
   border-radius: 9999px;
   background: rgba(255, 255, 255, 0.14);
   outline: none;
@@ -106,13 +211,13 @@ input[type='range'].studio-slider::-webkit-slider-thumb {
   height: 14px;
   border-radius: 50%;
   background: #ffffff;
-  border: 0.5px solid rgba(0, 0, 0, 0.35);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  border: 0.5px solid rgba(0, 0, 0, 0.3);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 140ms var(--ease-apple-spring), box-shadow 140ms var(--ease-apple-snappy);
 }
 
 input[type='range'].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.14);
+  transform: scale(1.12);
 }
 
 input[type='range'].studio-slider::-moz-range-thumb {
@@ -120,8 +225,8 @@ input[type='range'].studio-slider::-moz-range-thumb {
   height: 14px;
   border-radius: 50%;
   background: #ffffff;
-  border: 0.5px solid rgba(0, 0, 0, 0.35);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  border: 0.5px solid rgba(0, 0, 0, 0.3);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   cursor: pointer;
 }
 
@@ -139,52 +244,145 @@ input[type='range'].studio-round-scrubber {
 input[type='range'].studio-round-scrubber::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: #ffffff;
-  border: 2px solid var(--apple-accent);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  border: 1.5px solid var(--apple-accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 140ms var(--ease-apple-spring), box-shadow 140ms var(--ease-apple-snappy);
 }
 
 input[type='range'].studio-round-scrubber::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
+  transform: scale(1.12);
 }
 
 input[type='range'].studio-round-scrubber::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: #ffffff;
-  border: 2px solid var(--apple-accent);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  border: 1.5px solid var(--apple-accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   cursor: pointer;
 }
 
-/* Reusable Apple Studio input surface */
-.apple-input {
-  background-color: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 8px;
-  color: #f4f4f6;
-  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+/* ========================================================================== */
+/* 60fps GPU-Composited Apple Spring & Sheet Animations                       */
+/* ========================================================================== */
+@keyframes apple-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
-.apple-input:hover:not(:disabled) {
-  background-color: rgba(255, 255, 255, 0.065);
-  border-color: rgba(255, 255, 255, 0.15);
+@keyframes apple-sheet-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
 }
 
-.apple-input:focus {
-  outline: none;
-  background-color: rgba(255, 255, 255, 0.07);
-  border-color: var(--apple-accent);
-  box-shadow: 0 0 0 2px rgba(10, 132, 255, 0.22);
+@keyframes apple-drawer-left-in {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 
-.apple-glass {
-  background-color: rgba(22, 22, 26, 0.82);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+@keyframes apple-drawer-right-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes apple-pop-spring {
+  0% {
+    opacity: 0;
+    transform: scale(0.93) translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes apple-shimmer-glide {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+  }
+}
+
+.animate-apple-backdrop {
+  animation: apple-backdrop-in 180ms var(--ease-apple-snappy) both;
+}
+
+.animate-apple-sheet {
+  animation: apple-sheet-in 240ms var(--ease-apple-sheet) both;
+  will-change: transform, opacity;
+}
+
+.animate-apple-drawer-left {
+  animation: apple-drawer-left-in 240ms var(--ease-apple-sheet) both;
+  will-change: transform, opacity;
+}
+
+.animate-apple-drawer-right {
+  animation: apple-drawer-right-in 240ms var(--ease-apple-sheet) both;
+  will-change: transform, opacity;
+}
+
+.animate-apple-pop {
+  animation: apple-pop-spring 260ms var(--ease-apple-spring) both;
+  will-change: transform, opacity;
+}
+
+.apple-progress-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: apple-shimmer-glide 1.55s var(--ease-apple-snappy) infinite;
+  pointer-events: none;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .apple-progress-shimmer::after {
+    display: none !important;
+  }
 }

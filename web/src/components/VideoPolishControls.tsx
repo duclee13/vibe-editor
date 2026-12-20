@@ -71,7 +71,7 @@ export default function VideoPolishControls({
     <div className="space-y-1.5">
       {/* 1. Editorial 2-Line / 3-Line Header + Slow Rotating Star */}
       {showEditorialAndFade && (
-        <div className="rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden">
+        <div className="rounded-[12px] bg-[#16161A] border border-white/[0.08] shadow-apple-card overflow-hidden">
           <div className="h-9 px-3 flex items-center justify-between gap-2">
             <button
               type="button"
@@ -79,18 +79,19 @@ export default function VideoPolishControls({
               className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left group"
             >
               <ChevronRight
-                className={`w-3.5 h-3.5 text-white/40 group-hover:text-white/75 shrink-0 transition-transform duration-150 ${
+                strokeWidth={1.75}
+                className={`w-3.5 h-3.5 text-white/40 group-hover:text-white/75 shrink-0 transition-transform duration-200 ${
                   openHeader ? 'rotate-90 text-white/75' : ''
                 }`}
               />
-              <Star className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
-              <span className="text-[12px] font-medium text-white/90 group-hover:text-white truncate">
+              <Star className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" strokeWidth={1.75} />
+              <span className="text-[12px] font-medium tracking-[-0.01em] text-white/90 group-hover:text-white truncate">
                 Tiêu đề & Ngôi sao
               </span>
             </button>
 
             <div className="flex items-center gap-2 shrink-0">
-              <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+              <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.48)]">
                 {config.header.enabled
                   ? isThreeLineHeader
                     ? '3 dòng · 『remix』'
@@ -736,7 +737,7 @@ export default function VideoPolishControls({
 
       {/* 4. Master Cinematic End Fade-Out (Video -> Black + Audio -> 0) */}
       {showEditorialAndFade && (
-        <div className="rounded-xl bg-[#16161A] border border-white/[0.07] overflow-hidden">
+        <div className="rounded-[12px] bg-[#16161A] border border-white/[0.08] shadow-apple-card overflow-hidden">
           <div className="h-9 px-3 flex items-center justify-between gap-2">
             <button
               type="button"
@@ -744,18 +745,19 @@ export default function VideoPolishControls({
               className="flex-1 min-w-0 h-full flex items-center gap-1.5 text-left group"
             >
               <ChevronRight
-                className={`w-3.5 h-3.5 text-white/40 group-hover:text-white/75 shrink-0 transition-transform duration-150 ${
+                strokeWidth={1.75}
+                className={`w-3.5 h-3.5 text-white/40 group-hover:text-white/75 shrink-0 transition-transform duration-200 ${
                   openFadeOut ? 'rotate-90 text-white/75' : ''
                 }`}
               />
-              <Moon className="w-3.5 h-3.5 text-[#BF5AF2] shrink-0" />
-              <span className="text-[12px] font-medium text-white/90 group-hover:text-white truncate">
+              <Moon className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" strokeWidth={1.75} />
+              <span className="text-[12px] font-medium tracking-[-0.01em] text-white/90 group-hover:text-white truncate">
                 Kết thúc (Fade Out)
               </span>
             </button>
 
             <div className="flex items-center gap-2 shrink-0">
-              <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+              <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.48)]">
                 {fadeOut.enabled ? `${fadeOut.duration.toFixed(1)}s` : 'Tắt'}
               </span>
               <AppleSwitch

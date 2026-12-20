@@ -62,18 +62,18 @@ export default function ExportModal({
   return (
     <div
       id="export-4k-modal"
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/72 backdrop-blur-md animate-apple-backdrop flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[420px] apple-glass shadow-apple-sheet rounded-[20px] overflow-hidden"
+        className="w-full max-w-[420px] apple-glass shadow-apple-sheet animate-apple-sheet rounded-[20px] overflow-hidden"
       >
         {/* Sheet Header */}
         <div className="h-12 px-5 border-b border-white/[0.08] flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Share className="w-4 h-4 text-[#0A84FF]" />
-            <h2 className="text-[14.5px] font-semibold text-white tracking-[-0.01em]">
+            <Share className="w-4 h-4 text-[#0A84FF]" strokeWidth={1.85} />
+            <h2 className="text-[14.5px] font-semibold text-white tracking-[-0.018em]">
               Xuất Video
             </h2>
           </div>
@@ -81,9 +81,9 @@ export default function ExportModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-white/55 hover:text-white transition-colors"
+            className="w-7 h-7 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/55 hover:text-white transition-[transform,background-color,color] duration-150"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </div>
 
@@ -92,8 +92,10 @@ export default function ExportModal({
           {/* 1. Resolution Segmented Control */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[12.5px] font-medium text-white/85">Độ phân giải</span>
-              <span className="text-[11.5px] font-mono tabular-nums text-white/50">
+              <span className="text-[12.5px] font-medium tracking-[-0.01em] text-white/90">
+                Độ phân giải
+              </span>
+              <span className="text-[11.5px] font-mono tabular-nums text-[rgba(235,235,245,0.56)]">
                 {dims.width} × {dims.height}
               </span>
             </div>
@@ -118,7 +120,7 @@ export default function ExportModal({
 
           {/* 2. FPS Segmented Control */}
           <div className="space-y-2">
-            <span className="block text-[12.5px] font-medium text-white/85">
+            <span className="block text-[12.5px] font-medium tracking-[-0.01em] text-white/90">
               Tốc độ khung hình
             </span>
             <SegmentedControl<60 | 30 | 120>
@@ -145,21 +147,22 @@ export default function ExportModal({
             id="start-background-export-btn"
             type="button"
             onClick={handleExportClick}
-            className="w-full h-11 rounded-full bg-[#0A84FF] hover:bg-[#2994FF] active:bg-[#0070E0] text-white font-semibold text-[14px] flex items-center justify-center gap-2 shadow-apple-sm transition-all"
+            className="w-full h-11 rounded-full bg-[#0A84FF] hover:bg-[#2094FF] active:bg-[#0070E0] active:scale-[0.98] text-white font-semibold text-[14px] tracking-[-0.015em] flex items-center justify-center gap-2 shadow-[0_6px_20px_rgba(10,132,255,0.32),inset_0_1px_0_rgba(255,255,255,0.20)] transition-[transform,background-color,box-shadow] duration-150"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-4 h-4" strokeWidth={2} />
             <span>Xuất Video (Chạy nền)</span>
           </button>
 
           {/* Advanced Disclosure */}
-          <div className="pt-2 border-t border-white/[0.07]">
+          <div className="pt-2 border-t border-white/[0.08]">
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className="text-[12px] text-white/50 hover:text-white/85 flex items-center gap-1.5 transition-colors"
+              className="text-[12px] text-[rgba(235,235,245,0.56)] hover:text-white flex items-center gap-1.5 transition-colors"
             >
               <ChevronRight
-                className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                strokeWidth={1.75}
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${
                   showAdvanced ? 'rotate-90' : ''
                 }`}
               />
@@ -167,17 +170,17 @@ export default function ExportModal({
             </button>
 
             {showAdvanced && (
-              <div className="mt-3 space-y-2.5 text-xs">
+              <div className="mt-3 space-y-2.5 text-xs animate-apple-pop">
                 <button
                   type="button"
                   onClick={onDownloadProjectJson}
-                  className="w-full h-8 rounded-lg bg-white/[0.055] hover:bg-white/[0.09] border border-white/[0.08] text-white/85 flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full h-8 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.98] border border-white/[0.08] shadow-apple-sm text-white/90 flex items-center justify-center gap-1.5 transition-[transform,background-color] duration-150"
                 >
-                  <FileJson className="w-3.5 h-3.5 text-[#0A84FF]" />
+                  <FileJson className="w-3.5 h-3.5 text-[#0A84FF]" strokeWidth={1.75} />
                   <span>Tải cấu hình project.json</span>
                 </button>
                 <div className="space-y-1.5 pt-1">
-                  <div className="text-[11px] text-white/45">
+                  <div className="text-[11px] text-[rgba(235,235,245,0.48)]">
                     Link nguồn media trực tiếp (bỏ trống để tự tải từ trình duyệt):
                   </div>
                   <input

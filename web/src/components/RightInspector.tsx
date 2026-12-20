@@ -971,7 +971,7 @@ export default function RightInspector({
   return (
     <aside
       id="studio-right-inspector"
-      className="w-full lg:w-[332px] 2xl:w-[344px] shrink-0 bg-[#111114] border-l border-white/[0.08] flex flex-col min-h-0 h-full select-none"
+      className="w-full lg:w-[332px] 2xl:w-[344px] shrink-0 bg-[#16161A] border-l border-white/[0.08] flex flex-col min-h-0 h-full select-none"
     >
       {/* Hidden Uploaders */}
       <input
@@ -1016,16 +1016,24 @@ export default function RightInspector({
       />
 
       {/* Clean Context Header */}
-      <div className="h-10 px-3 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+      <div className="h-10 px-3 border-b border-white/[0.08] bg-[#16161A] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          {inspectKind === 'lyric' && <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />}
-          {inspectKind === 'video01' && <Video className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />}
-          {inspectKind === 'video02' && <Video className="w-3.5 h-3.5 text-[#30D158] shrink-0" />}
-          {inspectKind === 'bgm' && <Music className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" />}
-          {(inspectKind === 'none' || inspectKind === 'header') && (
-            <Star className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
+          {inspectKind === 'lyric' && (
+            <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" strokeWidth={1.75} />
           )}
-          <span className="text-[12.5px] font-semibold text-white truncate tracking-[-0.01em]">
+          {inspectKind === 'video01' && (
+            <Video className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" strokeWidth={1.75} />
+          )}
+          {inspectKind === 'video02' && (
+            <Video className="w-3.5 h-3.5 text-[#30D158] shrink-0" strokeWidth={1.75} />
+          )}
+          {inspectKind === 'bgm' && (
+            <Music className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" strokeWidth={1.75} />
+          )}
+          {(inspectKind === 'none' || inspectKind === 'header') && (
+            <Star className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" strokeWidth={1.75} />
+          )}
+          <span className="text-[12.5px] font-semibold text-white truncate tracking-[-0.015em] tabular-nums">
             {inspectKind === 'lyric' &&
               (selectedSegmentIds.length > 1
                 ? `Văn bản (${selectedSegmentIds.length} đoạn)`
@@ -1040,7 +1048,7 @@ export default function RightInspector({
 
         <div className="flex items-center gap-2 shrink-0">
           {inspectKind === 'none' && (
-            <span className="px-2 py-0.5 rounded-full bg-white/[0.055] text-[10px] font-mono tabular-nums text-white/60">
+            <span className="px-2 py-0.5 rounded-full bg-[#1F1F24] border border-white/[0.07] text-[10px] font-mono tabular-nums text-[rgba(235,235,245,0.62)]">
               {outputDims.width}×{outputDims.height}
             </span>
           )}
@@ -1050,9 +1058,9 @@ export default function RightInspector({
               type="button"
               onClick={onDeleteSelected}
               title="Xóa đối tượng đang chọn (Delete)"
-              className="w-6 h-6 rounded-md hover:bg-[#FF453A]/15 text-white/40 hover:text-[#FF453A] flex items-center justify-center transition-colors"
+              className="w-6 h-6 rounded-[7px] hover:bg-[#FF453A]/15 active:scale-[0.94] text-white/45 hover:text-[#FF453A] flex items-center justify-center transition-[transform,background-color,color] duration-150"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
           )}
 
@@ -1061,7 +1069,7 @@ export default function RightInspector({
               type="button"
               onClick={() => onSelectItem({ kind: 'none' })}
               title="Về bảng Tiêu đề & Mốc Lên Nhạc (Esc)"
-              className="text-[11px] text-[#0A84FF] hover:underline transition-colors"
+              className="text-[11px] font-medium text-[#0A84FF] hover:text-[#2094FF] transition-colors"
             >
               ← Bảng chính
             </button>
@@ -1069,9 +1077,9 @@ export default function RightInspector({
         </div>
       </div>
 
-      {/* Fixed Top 3-Tab Segmented Control when inspecting Text/Lyrics */}
+      {/* Fixed Top 3-Tab Sliding Glass Segmented Control when inspecting Text/Lyrics */}
       {inspectKind === 'lyric' && activeSegment && (
-        <div className="px-3 pt-2.5 pb-2 border-b border-white/[0.07] bg-[#111114] shrink-0">
+        <div className="px-3 pt-2.5 pb-2 border-b border-white/[0.08] bg-[#16161A] shrink-0">
           <SegmentedControl<LyricInspectorTab>
             ariaLabel="Chế độ chỉnh văn bản"
             fullWidth
@@ -1083,19 +1091,19 @@ export default function RightInspector({
                 value: 'text',
                 id: 'inspector-tab-text',
                 label: 'Chữ',
-                icon: <Type className="w-3 h-3" />,
+                icon: <Type className="w-3 h-3" strokeWidth={1.75} />,
               },
               {
                 value: 'effects',
                 id: 'inspector-tab-effects',
                 label: 'Hiệu ứng',
-                icon: <Sparkles className="w-3 h-3" />,
+                icon: <Sparkles className="w-3 h-3" strokeWidth={1.75} />,
               },
               {
                 value: 'rhythm',
                 id: 'inspector-tab-rhythm',
                 label: 'Nhịp',
-                icon: <Mic2 className="w-3 h-3" />,
+                icon: <Mic2 className="w-3 h-3" strokeWidth={1.75} />,
               },
             ]}
           />
@@ -1107,17 +1115,17 @@ export default function RightInspector({
         {/* ================= DEFAULT NON-LYRICS MASTER WORKSPACE: 3-CARD APPLE INSPECTOR ================= */}
         {(inspectKind === 'none' || inspectKind === 'header') && (
           <>
-            {inspectKind === 'header' && renderMediaClipBar('header', '#FFD60A')}
+            {inspectKind === 'header' && renderMediaClipBar('header', '#FF9F0A')}
 
             {/* CARD 1: TIÊU ĐỀ BÀI NHẠC (2 HOẶC 3 DÒNG) & NGÔI SAO XOAY */}
             <div
               id="inspector-card-editorial-header"
-              className="rounded-xl bg-[#16161A] border border-white/[0.08] p-3 space-y-2.5"
+              className="rounded-[12px] bg-[#1F1F24] border border-white/[0.08] shadow-apple-card p-3 space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <Star className="w-3.5 h-3.5 text-[#FFD60A] shrink-0" />
-                  <span className="text-[12.5px] font-semibold text-white truncate">
+                  <Star className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" strokeWidth={1.75} />
+                  <span className="text-[12.5px] font-semibold tracking-[-0.015em] text-white truncate">
                     Tiêu đề bài nhạc
                   </span>
                 </div>
@@ -1702,12 +1710,12 @@ export default function RightInspector({
             {/* CARD 2: MỐC LÊN NHẠC (T0) & HIỆU ỨNG NỀN */}
             <div
               id="inspector-card-beat-drop-t0"
-              className="rounded-xl bg-[#16161A] border border-white/[0.08] p-3 space-y-2.5"
+              className="rounded-[12px] bg-[#1F1F24] border border-white/[0.08] shadow-apple-card p-3 space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <Sparkles className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
-                  <span className="text-[12.5px] font-semibold text-white truncate">
+                  <Sparkles className="w-3.5 h-3.5 text-[#30D158] shrink-0" strokeWidth={1.75} />
+                  <span className="text-[12.5px] font-semibold tracking-[-0.015em] text-white truncate">
                     Mốc Lên Nhạc (T0) & Hiệu Ứng Nền
                   </span>
                 </div>
@@ -1722,29 +1730,31 @@ export default function RightInspector({
                   id="inspector-lock-t0-playhead-btn"
                   type="button"
                   onClick={handleLockBeatDropAtPlayhead}
-                  className={`w-full h-8.5 py-1.5 px-3 rounded-lg font-semibold text-[12px] flex items-center justify-center gap-1.5 shadow-apple-sm transition-all ${
+                  className={`w-full h-8.5 py-1.5 px-3 rounded-[8px] font-semibold text-[12px] active:scale-[0.98] flex items-center justify-center gap-1.5 shadow-[0_3px_12px_rgba(10,132,255,0.28),inset_0_1px_0_rgba(255,255,255,0.20)] transition-[transform,background-color,color] duration-150 ${
                     t0LockedFlash
                       ? 'bg-[#30D158] text-black'
-                      : 'bg-[#0A84FF] hover:bg-[#2994FF] text-white'
+                      : 'bg-[#0A84FF] hover:bg-[#2094FF] text-white'
                   }`}
                 >
                   {t0LockedFlash ? (
                     <>
-                      <Check className="w-3.5 h-3.5" />
+                      <Check className="w-3.5 h-3.5" strokeWidth={2} />
                       <span>Đã khóa T0 = {config.activeBar.activateAt.toFixed(2)}s!</span>
                     </>
                   ) : (
                     <>
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>
+                      <Sparkles className="w-3.5 h-3.5" strokeWidth={1.85} />
+                      <span className="tabular-nums">
                         Đặt mốc lên nhạc tại Playhead ({currentTime.toFixed(2)}s)
                       </span>
                     </>
                   )}
                 </button>
 
-                <div className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.035] border border-white/[0.06] px-2.5 py-1.5">
-                  <span className="text-[11px] text-white/60">Mốc T0 chính xác (giây)</span>
+                <div className="flex items-center justify-between gap-2 rounded-[8px] bg-[#16161A]/85 border border-white/[0.07] px-2.5 py-1.5">
+                  <span className="text-[11px] text-[rgba(235,235,245,0.62)]">
+                    Mốc T0 chính xác (giây)
+                  </span>
                   <input
                     id="inspector-t0-numeric-input"
                     type="number"
@@ -1768,7 +1778,7 @@ export default function RightInspector({
               </div>
 
               {/* Blur, Dim & Music Bar Fade-In / Fade-Out */}
-              <div className="pt-1 border-t border-white/[0.06] space-y-2.5">
+              <div className="pt-1 border-t border-white/[0.07] space-y-2.5">
                 <AppleSlider
                   label="Độ mờ nền (Blur)"
                   min={4}
@@ -1831,7 +1841,7 @@ export default function RightInspector({
               </div>
 
               {/* Color Grade + Music Bar Shadow + Backlit Rim Glow Sub-Disclosures */}
-              <div className="pt-1 border-t border-white/[0.06]">
+              <div className="pt-1 border-t border-white/[0.07]">
                 <VideoPolishControls
                   config={config}
                   onUpdateConfig={onUpdateConfig}
@@ -1843,17 +1853,17 @@ export default function RightInspector({
             {/* CARD 3: KẾT THÚC (FADE OUT) */}
             <div
               id="inspector-card-fade-out"
-              className="rounded-xl bg-[#16161A] border border-white/[0.08] p-3 space-y-2.5"
+              className="rounded-[12px] bg-[#1F1F24] border border-white/[0.08] shadow-apple-card p-3 space-y-2.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <Moon className="w-3.5 h-3.5 text-[#BF5AF2] shrink-0" />
-                  <span className="text-[12.5px] font-semibold text-white truncate">
+                  <Moon className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" strokeWidth={1.75} />
+                  <span className="text-[12.5px] font-semibold tracking-[-0.015em] text-white truncate">
                     Kết thúc (Fade Out)
                   </span>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-[10.5px] font-mono tabular-nums text-white/45">
+                  <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.48)]">
                     {resolvedFadeOut.enabled ? `${resolvedFadeOut.duration.toFixed(1)}s` : 'Tắt'}
                   </span>
                   <AppleSwitch
@@ -3967,9 +3977,9 @@ export default function RightInspector({
                     </div>
 
                     {/* 4. Ra (Out) Compact Effect Card */}
-                    <div className="rounded-[12px] bg-[#16161A] border border-white/[0.07] p-2.5 space-y-2">
+                    <div className="rounded-[12px] bg-[#1F1F24] border border-white/[0.08] shadow-apple-card p-2.5 space-y-2">
                       <span className="text-[11.5px] font-semibold text-white flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#BF5AF2]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#FF9F0A]" />
                         Ra (Out)
                       </span>
 
