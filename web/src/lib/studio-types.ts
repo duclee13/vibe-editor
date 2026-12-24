@@ -1,9 +1,18 @@
 import { MediaTrackKind, ProjectConfig } from '../../../shared/schema';
 
-export type StudioMainTab = 'workspace' | 'settings';
+export type StudioMainTab = 'workspace' | 'settings' | 'lyed';
 export type LeftPanelTab = 'media' | 'lyrics' | 'effects';
 export type MobileActivePane = 'timeline' | 'left' | 'inspector';
 export type CropWorkspaceTarget = 'video01' | 'video02' | 'strip';
+
+export type LyEdPlaybackSpeed = 0.5 | 0.75 | 0.85 | 1 | 1.25;
+export const LYED_PLAYBACK_SPEEDS: readonly LyEdPlaybackSpeed[] = [0.5, 0.75, 0.85, 1, 1.25];
+
+export interface StudioToastItem {
+  id: number;
+  message: string;
+  tone?: 'info' | 'warning' | 'success';
+}
 
 export type UnifiedClipKind = 'lyric' | MediaTrackKind;
 
@@ -36,6 +45,7 @@ export function parseSelectionKey(key: string): UnifiedClipRef | null {
 
 export type SelectedTimelineItem =
   | { kind: 'lyric'; segmentId: string }
+  | { kind: 'lyric-bundle' }
   | { kind: 'header'; clipId?: string }
   | { kind: 'video02'; clipId?: string }
   | { kind: 'video01'; clipId?: string }

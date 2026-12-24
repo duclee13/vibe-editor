@@ -600,17 +600,21 @@ export function cloneSegmentAtTime(
   source: LyricSegment,
   newId: string,
   newStartTime: number,
-  newLaneIndex: number
+  newLaneIndex: number,
+  nextGroupId?: string | null
 ): LyricSegment {
   const duration = Math.max(0.3, source.endTime - source.startTime);
   const shift = newStartTime - source.startTime;
+  const nextStart = Number(newStartTime.toFixed(3));
+  const nextEnd = Number((newStartTime + duration).toFixed(3));
 
-  return {
+  const cloned: LyricSegment = {
     ...source,
     id: newId,
     laneIndex: newLaneIndex,
-    startTime: Number(newStartTime.toFixed(3)),
-    endTime: Number((newStartTime + duration).toFixed(3)),
+    startTime: nextStart,
+    endTime: nextEnd,
+    lineEndTime: nextEnd,
     style: source.style
       ? {
           ...source.style,
@@ -618,6 +622,10 @@ export function cloneSegmentAtTime(
           animOut: { ...source.style.animOut },
         }
       : undefined,
+    animation: source.animation
+      ? { ...source.animation, easing: [...source.animation.easing] as [number, number, number, number] }
+      : undefined,
+    styleSpans: source.styleSpans ? source.styleSpans.map((sp) => ({ ...sp })) : undefined,
     lines: source.lines.map((ln, idx) => ({
       ...ln,
       id: `${newId}-l${idx + 1}`,
@@ -632,6 +640,14 @@ export function cloneSegmentAtTime(
       })),
     })),
   };
+
+  if (nextGroupId) {
+    cloned.groupId = nextGroupId;
+  } else {
+    delete cloned.groupId;
+  }
+
+  return cloned;
 }
 
 export function trimLyricSegmentLeft(
@@ -1109,11 +1125,74 @@ export function duplicateMediaTrackClip(
     timelineStart: Number(startCand.toFixed(3)),
     timelineEnd: Number((startCand + dur).toFixed(3)),
   };
+  delete cloned.groupId;
 
   const nextClips = resolveMediaTrackOverlap([...clips, cloned], newId);
   return {
     config: syncLegacyTrackFieldsFromClips(config, track, nextClips),
     newClipId: newId,
+  };
+}
+
+export function duplicateMediaTrackClipBatch(
+  config: ProjectConfig,
+  track: MediaTrackKind,
+  clipIds: readonly string[],
+  timelineLimit: number
+): { config: ProjectConfig; newClipIds: string[] } {
+  const clips = getResolvedTrackClips(config, track);
+  const idSet = new Set(clipIds);
+  const sources = clips
+    .filter((c) => idSet.has(c.id))
+    .sort((a, b) => a.timelineStart - b.timelineStart);
+  if (sources.length === 0) return { config, newClipIds: [] };
+  if (sources.length === 1) {
+    const single = duplicateMediaTrackClip(config, track, sources[0].id, timelineLimit);
+    return {
+      config: single.config,
+      newClipIds: single.newClipId ? [single.newClipId] : [],
+    };
+  }
+
+  const minStart = sources[0].timelineStart;
+  const maxEnd = Math.max(...sources.map((s) => s.timelineEnd));
+  const span = Math.max(MIN_MEDIA_CLIP_DUR, maxEnd - minStart);
+  const baseStart = maxEnd + span <= timelineLimit ? maxEnd : maxEnd;
+  const stamp = Date.now().toString(36);
+
+  const groupIdMap = new Map<string, string>();
+  const newClipIds: string[] = [];
+  const clones: TimelineMediaClip[] = sources.map((src, idx) => {
+    const dur = Math.max(MIN_MEDIA_CLIP_DUR, src.timelineEnd - src.timelineStart);
+    const rel = src.timelineStart - minStart;
+    const newId = `${track}-dup-${stamp}-${idx}-${Math.random().toString(36).slice(2, 4)}`;
+    newClipIds.push(newId);
+    const cloned: TimelineMediaClip = {
+      ...src,
+      id: newId,
+      timelineStart: Number((baseStart + rel).toFixed(3)),
+      timelineEnd: Number((baseStart + rel + dur).toFixed(3)),
+    };
+    if (src.groupId) {
+      let remapped = groupIdMap.get(src.groupId);
+      if (!remapped) {
+        remapped = `grp-${stamp}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+        groupIdMap.set(src.groupId, remapped);
+      }
+      cloned.groupId = remapped;
+    } else {
+      delete cloned.groupId;
+    }
+    return cloned;
+  });
+
+  const nextClips = resolveMediaTrackMultiOverlap(
+    [...clips, ...clones],
+    new Set(newClipIds)
+  );
+  return {
+    config: syncLegacyTrackFieldsFromClips(config, track, cleanupSingletonMediaGroups(nextClips)),
+    newClipIds,
   };
 }
 
@@ -1138,6 +1217,7 @@ export function pasteMediaTrackClipAtTime(
     timelineStart: Number(anchorStart.toFixed(3)),
     timelineEnd: Number((anchorStart + dur).toFixed(3)),
   };
+  delete cloned.groupId;
 
   const nextClips = resolveMediaTrackOverlap([...clips, cloned], newId);
   return {
@@ -1157,7 +1237,7 @@ export function deleteMediaTrackClip(
     return { config, nextSelectedClipId: clips[0]?.id ?? null };
   }
 
-  const remaining = clips.filter((c) => c.id !== clipId);
+  const remaining = cleanupSingletonMediaGroups(clips.filter((c) => c.id !== clipId));
   const nextSel = remaining[Math.min(idx, remaining.length - 1)]?.id ?? null;
 
   return {
@@ -1390,7 +1470,7 @@ export function deleteUnifiedClipGroup(
     nextConfig = {
       ...nextConfig,
       lyricLaneCount: compacted.laneCount,
-      lyrics: compacted.lyrics,
+      lyrics: cleanupSingletonLyricGroups(compacted.lyrics),
     };
   }
 
@@ -1398,11 +1478,291 @@ export function deleteUnifiedClipGroup(
     const delIds = mediaDelByTrack[track];
     if (delIds.size === 0) continue;
     const clips = getResolvedTrackClips(nextConfig, track);
-    const remaining = clips.filter((c) => !delIds.has(c.id));
+    const remaining = cleanupSingletonMediaGroups(clips.filter((c) => !delIds.has(c.id)));
     nextConfig = syncLegacyTrackFieldsFromClips(nextConfig, track, remaining);
   }
 
   return nextConfig;
 }
+
+// ================= PERSISTENT SAME-TYPE GROUPING (Ctrl+G / Ctrl+Shift+G) =================
+
+export function cleanupSingletonLyricGroups(lyrics: LyricSegment[]): LyricSegment[] {
+  const counts = new Map<string, number>();
+  for (const seg of lyrics) {
+    if (seg.groupId) {
+      counts.set(seg.groupId, (counts.get(seg.groupId) ?? 0) + 1);
+    }
+  }
+  let changed = false;
+  const out = lyrics.map((seg) => {
+    if (seg.groupId && (counts.get(seg.groupId) ?? 0) < 2) {
+      changed = true;
+      const copy: LyricSegment = { ...seg };
+      delete copy.groupId;
+      return copy;
+    }
+    return seg;
+  });
+  return changed ? out : lyrics;
+}
+
+export function cleanupSingletonMediaGroups(
+  clips: TimelineMediaClip[]
+): TimelineMediaClip[] {
+  const counts = new Map<string, number>();
+  for (const c of clips) {
+    if (c.groupId) {
+      counts.set(c.groupId, (counts.get(c.groupId) ?? 0) + 1);
+    }
+  }
+  let changed = false;
+  const out = clips.map((c) => {
+    if (c.groupId && (counts.get(c.groupId) ?? 0) < 2) {
+      changed = true;
+      const copy: TimelineMediaClip = { ...c };
+      delete copy.groupId;
+      return copy;
+    }
+    return c;
+  });
+  return changed ? out : clips;
+}
+
+function parseUnifiedKey(key: string): { kind: UnifiedClipKind; id: string } | null {
+  const idx = key.indexOf(':');
+  if (idx <= 0) return null;
+  const kind = key.slice(0, idx);
+  const id = key.slice(idx + 1);
+  if (!id) return null;
+  if (
+    kind === 'lyric' ||
+    kind === 'header' ||
+    kind === 'video02' ||
+    kind === 'video01' ||
+    kind === 'bgm'
+  ) {
+    return { kind, id };
+  }
+  return null;
+}
+
+export function getClipGroupId(
+  config: ProjectConfig,
+  kind: UnifiedClipKind,
+  id: string
+): string | null {
+  if (kind === 'lyric') {
+    return config.lyrics.find((s) => s.id === id)?.groupId ?? null;
+  }
+  const clips = getResolvedTrackClips(config, kind);
+  return clips.find((c) => c.id === id)?.groupId ?? null;
+}
+
+export function getGroupMemberKeys(
+  config: ProjectConfig,
+  kind: UnifiedClipKind,
+  groupId: string
+): string[] {
+  if (!groupId) return [];
+  if (kind === 'lyric') {
+    return config.lyrics
+      .filter((s) => s.groupId === groupId)
+      .map((s) => `lyric:${s.id}`);
+  }
+  return getResolvedTrackClips(config, kind)
+    .filter((c) => c.groupId === groupId)
+    .map((c) => `${kind}:${c.id}`);
+}
+
+/**
+ * Expands a list of clip selection keys so that whenever any member of a persistent
+ * `groupId` is included, ALL siblings sharing that `groupId` are included seamlessly.
+ */
+export function expandSelectionKeysWithGroups(
+  config: ProjectConfig,
+  keys: readonly string[]
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rawKey of keys) {
+    const parsed = parseUnifiedKey(rawKey);
+    if (!parsed) continue;
+    const gid = getClipGroupId(config, parsed.kind, parsed.id);
+    const expanded = gid ? getGroupMemberKeys(config, parsed.kind, gid) : [rawKey];
+    for (const k of expanded) {
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+  }
+  return out;
+}
+
+export type GroupSelectionResult =
+  | {
+      ok: true;
+      groupId: string;
+      kind: UnifiedClipKind;
+      count: number;
+      memberKeys: string[];
+      config: ProjectConfig;
+    }
+  | {
+      ok: false;
+      reason: 'too-few' | 'mixed-types';
+      message: string;
+      config: ProjectConfig;
+    };
+
+/**
+ * Persistent Same-Type Grouping (`Ctrl + G` / `Cmd + G`):
+ * - If selected objects span mixed clip types, refuses cleanly with `"Chỉ nhóm được các object cùng loại"`.
+ * - If >= 2 objects share the same type, assigns a shared `groupId` to all of them (atomic Undo/Redo).
+ */
+export function groupSelectedClips(
+  config: ProjectConfig,
+  selectionKeys: readonly string[]
+): GroupSelectionResult {
+  const expanded = expandSelectionKeysWithGroups(config, selectionKeys);
+  const resolved: Array<{ kind: UnifiedClipKind; id: string; key: string }> = [];
+  const lyricIds = new Set(config.lyrics.map((s) => s.id));
+  const mediaIds: Record<MediaTrackKind, Set<string>> = {
+    header: new Set(getResolvedHeaderClips(config).map((c) => c.id)),
+    video02: new Set(getResolvedVideo02Clips(config).map((c) => c.id)),
+    video01: new Set(getResolvedVideo01Clips(config).map((c) => c.id)),
+    bgm: new Set(getResolvedBgmClips(config).map((c) => c.id)),
+  };
+
+  for (const key of expanded) {
+    const parsed = parseUnifiedKey(key);
+    if (!parsed) continue;
+    const exists =
+      parsed.kind === 'lyric'
+        ? lyricIds.has(parsed.id)
+        : mediaIds[parsed.kind].has(parsed.id);
+    if (exists) {
+      resolved.push({ ...parsed, key });
+    }
+  }
+
+  if (resolved.length < 2) {
+    return {
+      ok: false,
+      reason: 'too-few',
+      message: 'Chọn ít nhất 2 object cùng loại để nhóm',
+      config,
+    };
+  }
+
+  const kinds = new Set(resolved.map((r) => r.kind));
+  if (kinds.size > 1) {
+    return {
+      ok: false,
+      reason: 'mixed-types',
+      message: 'Chỉ nhóm được các object cùng loại',
+      config,
+    };
+  }
+
+  const kind = resolved[0].kind;
+  const targetIds = new Set(resolved.map((r) => r.id));
+  const groupId = `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+  let nextConfig = config;
+  if (kind === 'lyric') {
+    const updated = cleanupSingletonLyricGroups(
+      config.lyrics.map((seg) =>
+        targetIds.has(seg.id) ? { ...seg, groupId } : seg
+      )
+    );
+    nextConfig = { ...config, lyrics: updated };
+  } else {
+    const clips = getResolvedTrackClips(config, kind);
+    const updated = cleanupSingletonMediaGroups(
+      clips.map((c) => (targetIds.has(c.id) ? { ...c, groupId } : c))
+    );
+    nextConfig = syncLegacyTrackFieldsFromClips(config, kind, updated);
+  }
+
+  return {
+    ok: true,
+    groupId,
+    kind,
+    count: resolved.length,
+    memberKeys: resolved.map((r) => r.key),
+    config: nextConfig,
+  };
+}
+
+/**
+ * Ungroups any selected grouped clips (`Ctrl + Shift + G` / `Cmd + Shift + G`) back into
+ * standalone objects while keeping them selected.
+ */
+export function ungroupSelectedClips(
+  config: ProjectConfig,
+  selectionKeys: readonly string[]
+): { ok: boolean; ungroupedCount: number; config: ProjectConfig } {
+  const expanded = expandSelectionKeysWithGroups(config, selectionKeys);
+  const lyricGroupIds = new Set<string>();
+  const mediaGroupIds: Record<MediaTrackKind, Set<string>> = {
+    header: new Set<string>(),
+    video02: new Set<string>(),
+    video01: new Set<string>(),
+    bgm: new Set<string>(),
+  };
+
+  for (const key of expanded) {
+    const parsed = parseUnifiedKey(key);
+    if (!parsed) continue;
+    const gid = getClipGroupId(config, parsed.kind, parsed.id);
+    if (!gid) continue;
+    if (parsed.kind === 'lyric') {
+      lyricGroupIds.add(gid);
+    } else {
+      mediaGroupIds[parsed.kind].add(gid);
+    }
+  }
+
+  let ungroupedCount = 0;
+  let nextConfig = config;
+
+  if (lyricGroupIds.size > 0) {
+    const updated = config.lyrics.map((seg) => {
+      if (seg.groupId && lyricGroupIds.has(seg.groupId)) {
+        ungroupedCount += 1;
+        const copy: LyricSegment = { ...seg };
+        delete copy.groupId;
+        return copy;
+      }
+      return seg;
+    });
+    nextConfig = { ...nextConfig, lyrics: updated };
+  }
+
+  for (const track of ['header', 'video02', 'video01', 'bgm'] as MediaTrackKind[]) {
+    if (mediaGroupIds[track].size === 0) continue;
+    const clips = getResolvedTrackClips(nextConfig, track);
+    const updated = clips.map((c) => {
+      if (c.groupId && mediaGroupIds[track].has(c.groupId)) {
+        ungroupedCount += 1;
+        const copy: TimelineMediaClip = { ...c };
+        delete copy.groupId;
+        return copy;
+      }
+      return c;
+    });
+    nextConfig = syncLegacyTrackFieldsFromClips(nextConfig, track, updated);
+  }
+
+  return {
+    ok: ungroupedCount > 0,
+    ungroupedCount,
+    config: nextConfig,
+  };
+}
+
 
 

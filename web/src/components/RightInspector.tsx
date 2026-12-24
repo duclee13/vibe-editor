@@ -5,6 +5,7 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowUpRight,
   Bold,
   Check,
   ChevronRight,
@@ -112,6 +113,7 @@ import AnimationDurationBar from './ui/AnimationDurationBar';
 import AppleSlider from './ui/AppleSlider';
 import AppleSwitch from './ui/AppleSwitch';
 import SegmentedControl from './ui/SegmentedControl';
+import { LYED_COLOR_PRESETS, computeLyricsBundleSpan } from './lyed/lyed-helpers';
 
 interface RightInspectorProps {
   config: ProjectConfig;
@@ -127,6 +129,7 @@ interface RightInspectorProps {
   onDuplicateSelected?: () => void;
   onSelectItem: (item: SelectedTimelineItem) => void;
   onOpenTapSync: () => void;
+  onOpenLyEd?: () => void;
   onUploadBgm: (file: File) => void;
   onUploadVideo01: (file: File) => void;
   onUploadVideo02: (file: File) => void;
@@ -297,6 +300,7 @@ export default function RightInspector({
   onDuplicateSelected,
   onSelectItem,
   onOpenTapSync,
+  onOpenLyEd,
   onUploadBgm,
   onUploadVideo01,
   onUploadVideo02,
@@ -398,12 +402,25 @@ export default function RightInspector({
     });
   };
 
-  const inspectKind: 'none' | 'header' | 'bgm' | 'video01' | 'video02' | 'lyric' =
+  const inspectKind:
+    | 'none'
+    | 'header'
+    | 'bgm'
+    | 'video01'
+    | 'video02'
+    | 'lyric'
+    | 'lyric-bundle' =
     selectedItem.kind === 'lyric'
       ? activeSegment
         ? 'lyric'
         : 'none'
-      : selectedItem.kind;
+      : selectedItem.kind === 'lyric-bundle'
+        ? config.lyrics.length > 0
+          ? 'lyric-bundle'
+          : 'none'
+        : selectedItem.kind;
+
+  const lyricsBundleSpan = useMemo(() => computeLyricsBundleSpan(config), [config]);
 
   const activeStyle = useMemo(
     () =>
@@ -1018,7 +1035,7 @@ export default function RightInspector({
       {/* Clean Context Header */}
       <div className="h-10 px-3 border-b border-white/[0.08] bg-[#16161A] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          {inspectKind === 'lyric' && (
+          {(inspectKind === 'lyric' || inspectKind === 'lyric-bundle') && (
             <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" strokeWidth={1.75} />
           )}
           {inspectKind === 'video01' && (
@@ -1034,6 +1051,7 @@ export default function RightInspector({
             <Star className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" strokeWidth={1.75} />
           )}
           <span className="text-[12.5px] font-semibold text-white truncate tracking-[-0.015em] tabular-nums">
+            {inspectKind === 'lyric-bundle' && 'Text (Lyrics Editor)'}
             {inspectKind === 'lyric' &&
               (selectedSegmentIds.length > 1
                 ? `Văn bản (${selectedSegmentIds.length} đoạn)`
@@ -1112,6 +1130,84 @@ export default function RightInspector({
 
       {/* Inspector Body */}
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+        {/* ================= LYRIC BUNDLE SUMMARY CARD (MAIN WORKSPACE "Text" BAR) ================= */}
+        {inspectKind === 'lyric-bundle' && (
+          <div className="space-y-2.5">
+            <div
+              id="inspector-card-lyric-bundle"
+              className="rounded-[12px] bg-[#1F1F24] border border-white/[0.08] shadow-apple-card p-3.5 space-y-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-[9px] bg-[#0A84FF]/16 border border-[#0A84FF]/30 flex items-center justify-center shrink-0">
+                    <Type className="w-4 h-4 text-[#0A84FF]" strokeWidth={1.9} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-semibold tracking-[-0.015em] text-white truncate">
+                      Text · Lyrics Editor
+                    </p>
+                    <p className="text-[11px] text-[rgba(235,235,245,0.58)] tabular-nums">
+                      {lyricsBundleSpan.count} câu · {lyricsBundleSpan.totalWords} từ
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.07] text-[10px] font-mono tabular-nums text-[rgba(235,235,245,0.72)] shrink-0">
+                  {lyricsBundleSpan.start.toFixed(1)}s–{lyricsBundleSpan.end.toFixed(1)}s
+                </span>
+              </div>
+
+              <div className="rounded-[9px] bg-[#141418] border border-white/[0.06] p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[rgba(235,235,245,0.55)]">Chế độ màu mặc định</span>
+                  <span className="font-medium text-white/90">
+                    {(() => {
+                      const firstPreset = config.lyrics[0]?.colorPreset;
+                      const meta = LYED_COLOR_PRESETS.find((p) => p.id === firstPreset);
+                      if (meta) return meta.label;
+                      return config.lyrics[0]?.colorMode === 'accent-all'
+                        ? 'Đỏ toàn bộ'
+                        : config.lyrics[0]?.colorMode === 'white-accent'
+                          ? 'Trắng + Nhấn Đỏ'
+                          : 'Trắng toàn bộ';
+                    })()}
+                  </span>
+                </div>
+                {config.lyrics[0] && (
+                  <p className="text-[11px] text-[rgba(235,235,245,0.68)] truncate">
+                    “{config.lyrics[0].lines.map((l) => l.text).join(' / ')}”
+                  </p>
+                )}
+              </div>
+
+              {onOpenLyEd && (
+                <button
+                  id="inspector-open-lyed-btn"
+                  type="button"
+                  onClick={onOpenLyEd}
+                  className="w-full h-9 rounded-[9px] bg-gradient-to-b from-[#2094FF] to-[#0A84FF] hover:from-[#36A0FF] hover:to-[#1C8FFF] active:scale-[0.98] text-white font-semibold text-[12.5px] tracking-[-0.01em] flex items-center justify-center gap-1.5 shadow-[0_3px_12px_rgba(10,132,255,0.32),inset_0_1px_0_rgba(255,255,255,0.22)] transition-[transform,background-color,box-shadow] duration-150"
+                >
+                  <span>Mở LyEd →</span>
+                  <ArrowUpRight className="w-3.5 h-3.5 opacity-90" strokeWidth={2} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onDeleteSelected}
+                className="w-full h-8 rounded-[8px] bg-[#FF453A]/10 hover:bg-[#FF453A]/18 active:scale-[0.98] border border-[#FF453A]/25 text-[#FF6961] text-[11.5px] font-medium flex items-center justify-center gap-1.5 transition-[transform,background-color,border-color] duration-150"
+              >
+                <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>Xóa toàn bộ Text</span>
+              </button>
+            </div>
+            <p className="px-1 text-[10.5px] leading-relaxed text-[rgba(235,235,245,0.48)]">
+              Nhấp đúp vào thanh <span className="text-white/80 font-medium">Text</span> trên
+              Timeline hoặc nhấn <span className="text-white/80 font-medium">Mở LyEd →</span> để
+              chỉnh từng câu, gõ nhịp Tap-Sync và định dạng từng ký tự.
+            </p>
+          </div>
+        )}
+
         {/* ================= DEFAULT NON-LYRICS MASTER WORKSPACE: 3-CARD APPLE INSPECTOR ================= */}
         {(inspectKind === 'none' || inspectKind === 'header') && (
           <>
@@ -2074,27 +2170,41 @@ export default function RightInspector({
                   </div>
 
                   {config.lyrics.length > 0 && (
-                    <div className="grid grid-cols-2 gap-1.5 pt-1">
-                      <button
-                        type="button"
-                        onClick={onOpenTapSync}
-                        className="h-7.5 rounded-lg bg-[#0A84FF] hover:bg-[#2994FF] text-white text-[11.5px] font-medium flex items-center justify-center gap-1 transition-colors"
-                      >
-                        <Mic2 className="w-3 h-3" />
-                        <span>Tap-Sync</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (config.lyrics[0]) {
-                            onSelectItem({ kind: 'lyric', segmentId: config.lyrics[0].id });
-                          }
-                        }}
-                        className="h-7.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] font-medium text-white/90 flex items-center justify-center gap-1 transition-colors"
-                      >
-                        <Type className="w-3 h-3 text-[#0A84FF]" />
-                        <span>Chỉnh Lyrics</span>
-                      </button>
+                    <div className="space-y-1.5 pt-1">
+                      {onOpenLyEd && (
+                        <button
+                          type="button"
+                          onClick={onOpenLyEd}
+                          className="w-full h-8 rounded-lg bg-gradient-to-b from-[#2094FF] to-[#0A84FF] hover:from-[#36A0FF] hover:to-[#1C8FFF] text-white text-[11.5px] font-semibold flex items-center justify-center gap-1.5 shadow-[0_2px_8px_rgba(10,132,255,0.28)] transition-colors"
+                        >
+                          <Type className="w-3 h-3" />
+                          <span>Mở LyEd →</span>
+                        </button>
+                      )}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onOpenTapSync}
+                          className="h-7.5 rounded-lg bg-[#0A84FF]/15 hover:bg-[#0A84FF]/25 border border-[#0A84FF]/30 text-[#64D2FF] text-[11.5px] font-medium flex items-center justify-center gap-1 transition-colors"
+                        >
+                          <Mic2 className="w-3 h-3" />
+                          <span>Tap-Sync</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onOpenLyEd) {
+                              onOpenLyEd();
+                            } else if (config.lyrics[0]) {
+                              onSelectItem({ kind: 'lyric', segmentId: config.lyrics[0].id });
+                            }
+                          }}
+                          className="h-7.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] text-[11.5px] font-medium text-white/90 flex items-center justify-center gap-1 transition-colors"
+                        >
+                          <Type className="w-3 h-3 text-[#0A84FF]" />
+                          <span>Chỉnh Lyrics</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

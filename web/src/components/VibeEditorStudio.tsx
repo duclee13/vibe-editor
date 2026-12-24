@@ -42,6 +42,9 @@ import {
   deleteMediaTrackClip,
   deleteUnifiedClipGroup,
   duplicateMediaTrackClip,
+  duplicateMediaTrackClipBatch,
+  expandSelectionKeysWithGroups,
+  groupSelectedClips,
   intervalsOverlap,
   pasteMediaTrackClipAtTime,
   reorderLyricLayer,
@@ -50,6 +53,7 @@ import {
   trimLyricSegmentLeft,
   trimMediaTrackClipLeft,
   trimMediaTrackClipRight,
+  ungroupSelectedClips,
 } from '../../../shared/timeline-utils';
 import {
   createFallbackPeaks,
@@ -74,10 +78,12 @@ import {
   CropWorkspaceTarget,
   LeftPanelTab,
   LoadedMediaStatus,
+  LyEdPlaybackSpeed,
   MobileActivePane,
   SavedProjectRecord,
   SelectedTimelineItem,
   StudioMainTab,
+  StudioToastItem,
   TrackVisibilityState,
   UnifiedClipKind,
   parseSelectionKey,
@@ -112,6 +118,7 @@ import ProjectManagerDrawer from './ProjectManagerDrawer';
 import BackgroundExportWidget from './BackgroundExportWidget';
 import StartupMediaPicker, { StartupMediaSelection } from './StartupMediaPicker';
 import SegmentedControl from './ui/SegmentedControl';
+import LyricsEditorWorkspace from './lyed/LyricsEditorWorkspace';
 
 const UNDO_COALESCE_WINDOW_MS = 450;
 const MAX_UNDO_HISTORY = 60;
@@ -120,6 +127,21 @@ type TimelineClipboardPayload =
   | { kind: 'lyrics'; segments: LyricSegment[] }
   | { kind: 'media-clip'; track: MediaTrackKind; clip: TimelineMediaClip }
   | null;
+
+function hasMediaClipGroupIdDiff(
+  prevClips: TimelineMediaClip[] | undefined,
+  nextClips: TimelineMediaClip[] | undefined
+): boolean {
+  const aList = prevClips ?? [];
+  const bList = nextClips ?? [];
+  if (aList.length !== bList.length) return true;
+  for (let i = 0; i < aList.length; i++) {
+    if ((aList[i]?.groupId ?? null) !== (bList[i]?.groupId ?? null)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function computeHistoryEditSignature(
   prev: ProjectConfig,
@@ -136,6 +158,16 @@ function computeHistoryEditSignature(
     (next.header.clips?.length ?? -1) !== (prev.header.clips?.length ?? -1)
   ) {
     return { signature: `discrete-structure-${nowMs}`, coalesceable: false };
+  }
+
+  // Group/Ungroup (`Ctrl+G` / `Ctrl+Shift+G`) is ALWAYS 1 atomic Undo/Redo entry
+  if (
+    hasMediaClipGroupIdDiff(prev.bgm.clips, next.bgm.clips) ||
+    hasMediaClipGroupIdDiff(prev.video01.clips, next.video01.clips) ||
+    hasMediaClipGroupIdDiff(prev.video02.clips, next.video02.clips) ||
+    hasMediaClipGroupIdDiff(prev.header.clips, next.header.clips)
+  ) {
+    return { signature: `discrete-groupid-${nowMs}`, coalesceable: false };
   }
 
   // Any cross-track group move or multi-track edit is ALWAYS 1 clean atomic Undo/Redo step
@@ -186,7 +218,10 @@ function computeHistoryEditSignature(
       }
       if (a !== b) {
         changedSegIds.push(b.id);
-        if ((a.laneIndex ?? 0) !== (b.laneIndex ?? 0)) {
+        if (
+          (a.laneIndex ?? 0) !== (b.laneIndex ?? 0) ||
+          (a.groupId ?? null) !== (b.groupId ?? null)
+        ) {
           laneOrOrderChanged = true;
         }
       }
@@ -268,6 +303,36 @@ export default function VibeEditorStudio() {
   const [isProjectDrawerOpen, setIsProjectDrawerOpen] = useState<boolean>(false);
   const [cropWorkspaceTarget, setCropWorkspaceTarget] =
     useState<CropWorkspaceTarget | null>(null);
+
+  // Dedicated Lyrics Editor (LyEd) state & Variable Playback Speed
+  const [lyedPlaybackSpeed, setLyEdPlaybackSpeed] = useState<LyEdPlaybackSpeed>(1);
+  const [lyedHideVideoBg, setLyEdHideVideoBg] = useState<boolean>(true);
+  const [lyedSolidBgColor, setLyEdSolidBgColor] = useState<string>('#FFFFFF');
+  const [isLyEdTapSyncActive, setIsLyEdTapSyncActive] = useState<boolean>(false);
+  const playbackSpeedMulRef = useRef<number>(1);
+  playbackSpeedMulRef.current = activeMainTab === 'lyed' ? lyedPlaybackSpeed : 1;
+
+  // Non-blocking floating Apple-style toast feedback
+  const [toast, setToast] = useState<StudioToastItem | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = useCallback(
+    (message: string, tone: StudioToastItem['tone'] = 'info') => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setToast({ id: Date.now(), message, tone });
+      toastTimerRef.current = setTimeout(() => {
+        setToast(null);
+        toastTimerRef.current = null;
+      }, 2600);
+    },
+    []
+  );
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   const [exportJobs, setExportJobs] = useState<BackgroundExportJob[]>([]);
   const notifiedCompletedIdsRef = useRef<Set<string>>(new Set());
@@ -928,14 +993,21 @@ export default function VibeEditorStudio() {
       setSelectedItem(item);
       setSelectedLayerIndex(null);
       if (item.kind === 'lyric') {
-        setSelectedClipKeys([toSelectionKey('lyric', item.segmentId)]);
+        setSelectedClipKeys(
+          expandSelectionKeysWithGroups(config, [toSelectionKey('lyric', item.segmentId)])
+        );
         revealRightInspectorForText();
+      } else if (item.kind === 'lyric-bundle') {
+        setSelectedClipKeys(config.lyrics.map((s) => toSelectionKey('lyric', s.id)));
+        revealRightInspectorForText({ deferMobileSwitch: true });
       } else if (item.kind === 'none') {
         setSelectedClipKeys([]);
       } else {
         const targetClip = getTrackClipById(config, item.kind, item.clipId);
         setSelectedClipKeys(
-          targetClip ? [toSelectionKey(item.kind, targetClip.id)] : []
+          targetClip
+            ? expandSelectionKeysWithGroups(config, [toSelectionKey(item.kind, targetClip.id)])
+            : []
         );
         revealRightInspectorForText({ deferMobileSwitch: true });
       }
@@ -951,9 +1023,10 @@ export default function VibeEditorStudio() {
       options?: { deferMobileSwitch?: boolean }
     ) => {
       const key = toSelectionKey(kind, id);
+      const memberKeys = expandSelectionKeysWithGroups(config, [key]);
       setSelectedLayerIndex(null);
       if (!multi) {
-        setSelectedClipKeys([key]);
+        setSelectedClipKeys(memberKeys);
         setSelectedItem(
           kind === 'lyric' ? { kind: 'lyric', segmentId: id } : { kind, clipId: id }
         );
@@ -963,7 +1036,10 @@ export default function VibeEditorStudio() {
 
       setSelectedClipKeys((prev) => {
         const exists = prev.includes(key);
-        const next = exists ? prev.filter((k) => k !== key) : [...prev, key];
+        const memberSet = new Set(memberKeys);
+        const next = exists
+          ? prev.filter((k) => !memberSet.has(k))
+          : Array.from(new Set([...prev, ...memberKeys]));
         if (next.length > 0) {
           setSelectedItem(selectionKeyToItem(next[next.length - 1]));
           revealRightInspectorForText(options);
@@ -973,7 +1049,39 @@ export default function VibeEditorStudio() {
         return next;
       });
     },
-    [revealRightInspectorForText]
+    [config, revealRightInspectorForText]
+  );
+
+  const handleSelectTextBundle = useCallback(
+    (multi: boolean) => {
+      const allLyricKeys = config.lyrics.map((s) => toSelectionKey('lyric', s.id));
+      if (allLyricKeys.length === 0) return;
+      setSelectedLayerIndex(null);
+      if (!multi) {
+        setSelectedClipKeys(allLyricKeys);
+        setSelectedItem({ kind: 'lyric-bundle' });
+        revealRightInspectorForText({ deferMobileSwitch: true });
+        return;
+      }
+      setSelectedClipKeys((prev) => {
+        const allPresent = allLyricKeys.every((k) => prev.includes(k));
+        const lyricKeySet = new Set(allLyricKeys);
+        const next = allPresent
+          ? prev.filter((k) => !lyricKeySet.has(k))
+          : Array.from(new Set([...prev, ...allLyricKeys]));
+        if (next.length === 0) {
+          setSelectedItem({ kind: 'none' });
+        } else if (next.every((k) => k.startsWith('lyric:'))) {
+          setSelectedItem({ kind: 'lyric-bundle' });
+          revealRightInspectorForText({ deferMobileSwitch: true });
+        } else {
+          setSelectedItem(selectionKeyToItem(next[next.length - 1]));
+          revealRightInspectorForText({ deferMobileSwitch: true });
+        }
+        return next;
+      });
+    },
+    [config.lyrics, revealRightInspectorForText]
   );
 
   const handleToggleSelectSegment = useCallback(
@@ -1084,6 +1192,7 @@ export default function VibeEditorStudio() {
   // ================= SYNC MEDIA & PLAYBACK (MULTI-CLIP AWARE) =================
   const syncVideoElementsToTime = useCallback(
     (timelineTime: number, playing: boolean) => {
+      const rateMul = playbackSpeedMulRef.current;
       const v1 = video01Ref.current;
       if (v1 && mediaStatus.video01Loaded && v1.readyState >= 1) {
         if (Array.isArray(config.video01.clips)) {
@@ -1100,7 +1209,7 @@ export default function VibeEditorStudio() {
                 v1.currentTime = v1MaxRaw;
               }
             } else {
-              v1.playbackRate = cSpd;
+              v1.playbackRate = clamp(cSpd * rateMul, 0.125, 4);
               if (Math.abs(v1.currentTime - targetV1) > (playing ? 0.22 : 0.04)) {
                 v1.currentTime = targetV1;
               }
@@ -1123,7 +1232,7 @@ export default function VibeEditorStudio() {
               v1.currentTime = v1MaxRaw;
             }
           } else {
-            v1.playbackRate = clamp(config.video01.speed, 0.25, 4);
+            v1.playbackRate = clamp(config.video01.speed * rateMul, 0.125, 4);
             if (Math.abs(v1.currentTime - targetV1) > (playing ? 0.22 : 0.04)) {
               v1.currentTime = targetV1;
             }
@@ -1146,7 +1255,7 @@ export default function VibeEditorStudio() {
           } else {
             const cSpd = clamp(activeV2.speed ?? config.video02.speed ?? 1, 0.25, 4);
             const targetV2 = computeClipSourceTime(activeV2, timelineTime, cSpd, true);
-            v2.playbackRate = cSpd;
+            v2.playbackRate = clamp(cSpd * rateMul, 0.125, 4);
             const outOfTrimBounds =
               v2.currentTime < activeV2.sourceStart - 0.04 ||
               v2.currentTime >= activeV2.sourceEnd - 0.04;
@@ -1168,7 +1277,7 @@ export default function VibeEditorStudio() {
             v2Dur
           );
 
-          v2.playbackRate = clamp(win.speed, 0.25, 4);
+          v2.playbackRate = clamp(win.speed * rateMul, 0.125, 4);
           const outOfTrimBounds =
             v2.currentTime < win.trimStart - 0.04 || v2.currentTime >= win.trimEnd - 0.04;
           if (outOfTrimBounds || Math.abs(v2.currentTime - targetV2) > (playing ? 0.2 : 0.04)) {
@@ -1239,6 +1348,7 @@ export default function VibeEditorStudio() {
   const seekTo = useCallback(
     (time: number) => {
       const clamped = clamp(time, 0, timelineLimit);
+      const rateMul = playbackSpeedMulRef.current;
       currentTimeRef.current = clamped;
       setCurrentTime(clamped);
 
@@ -1251,7 +1361,7 @@ export default function VibeEditorStudio() {
             computeAudioFadeGainAtTime(clamped, activeBgmClip),
             activeBgmClip.volume
           );
-          audio.playbackRate = clipSpeed;
+          audio.playbackRate = clamp(clipSpeed * rateMul, 0.125, 4);
           const targetAudioSec = computeClipSourceTime(activeBgmClip, clamped, clipSpeed, false);
           if (Number.isFinite(targetAudioSec)) {
             try {
@@ -1290,6 +1400,8 @@ export default function VibeEditorStudio() {
   const openCropSettings = useCallback(
     (target: CropWorkspaceTarget = 'video01') => {
       pausePlayback();
+      setIsLyEdTapSyncActive(false);
+      setLyEdPlaybackSpeed(1);
       setCropWorkspaceTarget(target);
       setActiveMainTab('settings');
     },
@@ -1298,26 +1410,60 @@ export default function VibeEditorStudio() {
 
   const closeCropSettings = useCallback(() => {
     pausePlayback();
+    setIsLyEdTapSyncActive(false);
+    setLyEdPlaybackSpeed(1);
     setCropWorkspaceTarget(null);
     setActiveMainTab('workspace');
   }, [pausePlayback]);
 
+  const openLyEd = useCallback(() => {
+    pausePlayback();
+    setCropWorkspaceTarget(null);
+    setIsLyEdTapSyncActive(false);
+    setActiveMainTab('lyed');
+    if (selectedSegmentIds.length === 0 && config.lyrics[0]) {
+      const firstId = config.lyrics[0].id;
+      setSelectedClipKeys(
+        expandSelectionKeysWithGroups(config, [toSelectionKey('lyric', firstId)])
+      );
+      setSelectedItem({ kind: 'lyric', segmentId: firstId });
+    } else if (selectedItem.kind === 'lyric-bundle' && config.lyrics[0]) {
+      setSelectedItem({ kind: 'lyric', segmentId: config.lyrics[0].id });
+    }
+  }, [config, pausePlayback, selectedItem.kind, selectedSegmentIds.length]);
+
   const handleMainTabChange = useCallback(
     (tab: StudioMainTab) => {
-      if (tab === 'settings') {
+      if (tab === 'lyed') {
+        openLyEd();
+      } else if (tab === 'settings') {
         openCropSettings('video01');
       } else {
         closeCropSettings();
       }
     },
-    [closeCropSettings, openCropSettings]
+    [closeCropSettings, openCropSettings, openLyEd]
   );
 
-  const togglePlay = useCallback(() => {
-    if (isPlaying) {
-      pausePlayback();
-      return;
+  const getTrueBgmTimelineTime = useCallback((): number => {
+    const fallback = clamp(currentTimeRef.current, 0, timelineLimit);
+    const audio = bgmAudioRef.current;
+    if (!audio || !bgmUrl || audio.paused || audio.readyState < 1) {
+      return fallback;
     }
+    const bgmClips = getResolvedBgmClips(config);
+    const activeClip = findActiveClipAtTime(bgmClips, currentTimeRef.current);
+    if (!activeClip) return fallback;
+    const baseClipSpeed = clamp(activeClip.speed ?? config.bgm.speed ?? 1, 0.25, 4);
+    const audioTimelineT =
+      activeClip.timelineStart + (audio.currentTime - activeClip.sourceStart) / baseClipSpeed;
+    if (!Number.isFinite(audioTimelineT)) return fallback;
+    return clamp(audioTimelineT, 0, timelineLimit);
+  }, [bgmUrl, config, timelineLimit]);
+
+  const startPlayback = useCallback(() => {
+    if (isPlaying) return;
+    const rateMul = playbackSpeedMulRef.current;
 
     let startAt = currentTimeRef.current;
     if (startAt >= programDuration - 0.04) {
@@ -1336,7 +1482,7 @@ export default function VibeEditorStudio() {
           computeAudioFadeGainAtTime(startAt, activeBgmClip),
           activeBgmClip.volume
         );
-        audio.playbackRate = clipSpeed;
+        audio.playbackRate = clamp(clipSpeed * rateMul, 0.125, 4);
         try {
           audio.currentTime = computeClipSourceTime(activeBgmClip, startAt, clipSpeed, false);
         } catch {
@@ -1358,10 +1504,34 @@ export default function VibeEditorStudio() {
     config,
     ensureAudioGainGraph,
     isPlaying,
-    pausePlayback,
     programDuration,
     syncVideoElementsToTime,
   ]);
+
+  const togglePlay = useCallback(() => {
+    if (isPlaying) {
+      pausePlayback();
+      return;
+    }
+    startPlayback();
+  }, [isPlaying, pausePlayback, startPlayback]);
+
+  // Immediately sync media playbackRate when user changes LyEd speed mid-playback
+  useEffect(() => {
+    const rateMul = activeMainTab === 'lyed' ? lyedPlaybackSpeed : 1;
+    playbackSpeedMulRef.current = rateMul;
+    const audio = bgmAudioRef.current;
+    if (audio && bgmUrl) {
+      const activeClip = findActiveClipAtTime(getResolvedBgmClips(config), currentTimeRef.current);
+      if (activeClip) {
+        const baseClipSpeed = clamp(activeClip.speed ?? config.bgm.speed ?? 1, 0.25, 4);
+        audio.playbackRate = clamp(baseClipSpeed * rateMul, 0.125, 4);
+      }
+    }
+    if (isPlaying) {
+      syncVideoElementsToTime(currentTimeRef.current, true);
+    }
+  }, [activeMainTab, bgmUrl, config, isPlaying, lyedPlaybackSpeed, syncVideoElementsToTime]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -1369,12 +1539,13 @@ export default function VibeEditorStudio() {
     const loop = (nowMs: number) => {
       const dtSec = Math.min(0.1, Math.max(0, (nowMs - lastFrameWallMsRef.current) / 1000));
       lastFrameWallMsRef.current = nowMs;
+      const rateMul = playbackSpeedMulRef.current;
 
       const prevTime = currentTimeRef.current;
       const audio = bgmAudioRef.current;
       const bgmClips = getResolvedBgmClips(config);
       const prevClip = findActiveClipAtTime(bgmClips, prevTime);
-      let nextTime = prevTime + dtSec;
+      let nextTime = prevTime + dtSec * rateMul;
 
       if (
         audio &&
@@ -1407,7 +1578,7 @@ export default function VibeEditorStudio() {
         if (nextClip) {
           const clipSpeed = clamp(nextClip.speed ?? config.bgm.speed ?? 1, 0.25, 4);
           const expectedSrc = computeClipSourceTime(nextClip, nextTime, clipSpeed, false);
-          audio.playbackRate = clipSpeed;
+          audio.playbackRate = clamp(clipSpeed * rateMul, 0.125, 4);
           applyPreviewVolume(
             computeAudioFadeGainAtTime(nextTime, nextClip),
             nextClip.volume
@@ -1480,20 +1651,70 @@ export default function VibeEditorStudio() {
     return [];
   }, [config.lyrics, selectedSegmentIds]);
 
+  const handleGroupSelected = useCallback(() => {
+    if (
+      activeMainTab !== 'lyed' &&
+      (selectedItem.kind === 'lyric-bundle' ||
+        (selectedClipKeys.length > 0 && selectedClipKeys.every((k) => k.startsWith('lyric:'))))
+    ) {
+      showToast('Mở LyEd để nhóm các câu Text', 'info');
+      return;
+    }
+
+    const res = groupSelectedClips(config, selectedClipKeys);
+    if (!res.ok) {
+      showToast(res.message, res.reason === 'mixed-types' ? 'warning' : 'info');
+      return;
+    }
+
+    updateConfig(() => res.config);
+    setSelectedClipKeys(res.memberKeys);
+    showToast(`Đã nhóm ${res.count} object`, 'success');
+  }, [activeMainTab, config, selectedClipKeys, selectedItem.kind, showToast, updateConfig]);
+
+  const handleUngroupSelected = useCallback(() => {
+    const effectiveKeys =
+      selectedClipKeys.length > 0
+        ? selectedClipKeys
+        : isMediaSelectedItem(selectedItem) && selectedItem.clipId
+          ? [toSelectionKey(selectedItem.kind, selectedItem.clipId)]
+          : [];
+    const res = ungroupSelectedClips(config, effectiveKeys);
+    if (!res.ok) {
+      showToast('Không có nhóm nào đang chọn để rã', 'info');
+      return;
+    }
+    updateConfig(() => res.config);
+    showToast('Đã rã nhóm object', 'info');
+  }, [config, selectedClipKeys, selectedItem, showToast, updateConfig]);
+
   const handleDeleteSelected = useCallback(() => {
-    if (selectedClipKeys.length > 1) {
-      const keysSnapshot = [...selectedClipKeys];
-      updateConfig((prev) => deleteUnifiedClipGroup(prev, keysSnapshot));
+    if (selectedItem.kind === 'lyric-bundle' && selectedClipKeys.length === 0) {
+      updateConfig((prev) =>
+        deleteUnifiedClipGroup(
+          prev,
+          prev.lyrics.map((s) => toSelectionKey('lyric', s.id))
+        )
+      );
       setSelectedClipKeys([]);
       setSelectedLayerIndex(null);
       setSelectedItem({ kind: 'none' });
       return;
     }
 
-    if (selectedClipKeys.length === 1) {
-      const only = parseSelectionKey(selectedClipKeys[0]);
+    const expandedKeys = expandSelectionKeysWithGroups(config, selectedClipKeys);
+    if (expandedKeys.length > 1) {
+      updateConfig((prev) => deleteUnifiedClipGroup(prev, expandedKeys));
+      setSelectedClipKeys([]);
+      setSelectedLayerIndex(null);
+      setSelectedItem({ kind: 'none' });
+      return;
+    }
+
+    if (expandedKeys.length === 1) {
+      const only = parseSelectionKey(expandedKeys[0]);
       if (only && only.kind === 'lyric') {
-        updateConfig((prev) => deleteUnifiedClipGroup(prev, [selectedClipKeys[0]]));
+        updateConfig((prev) => deleteUnifiedClipGroup(prev, [expandedKeys[0]]));
         setSelectedClipKeys([]);
         setSelectedLayerIndex(null);
         setSelectedItem({ kind: 'none' });
@@ -1676,11 +1897,37 @@ export default function VibeEditorStudio() {
   const handleDuplicateBatch = useCallback(
     (sources: LyricSegment[]) => {
       if (sources.length === 0) return;
+      const expandedKeys = expandSelectionKeysWithGroups(
+        config,
+        sources.map((s) => toSelectionKey('lyric', s.id))
+      );
+      const expandedIds = new Set(
+        expandedKeys.filter((k) => k.startsWith('lyric:')).map((k) => k.slice(6))
+      );
+      const effectiveSources =
+        expandedIds.size > sources.length
+          ? config.lyrics.filter((s) => expandedIds.has(s.id))
+          : sources;
+
       const newIds: string[] = [];
       const origins: SpawnAnimationOrigin[] = [];
       const stamp = Date.now().toString(36);
 
-      sources.forEach((src, idx) => {
+      // Count groupId occurrences so cloned pairs keep a fresh shared groupId
+      const groupCounts = new Map<string, number>();
+      effectiveSources.forEach((src) => {
+        if (src.groupId) {
+          groupCounts.set(src.groupId, (groupCounts.get(src.groupId) ?? 0) + 1);
+        }
+      });
+      const groupRemap = new Map<string, string>();
+      Array.from(groupCounts.entries()).forEach(([gid, cnt], gIdx) => {
+        if (cnt >= 2) {
+          groupRemap.set(gid, `grp-${stamp}-d${gIdx}`);
+        }
+      });
+
+      effectiveSources.forEach((src, idx) => {
         const newId = `seg-${stamp}-d${idx}-${Math.random().toString(36).slice(2, 5)}`;
         newIds.push(newId);
         origins.push({
@@ -1694,9 +1941,10 @@ export default function VibeEditorStudio() {
       updateConfig((prev) => {
         const placed = [...prev.lyrics];
 
-        sources.forEach((src, idx) => {
+        effectiveSources.forEach((src, idx) => {
+          const nextGroupId = src.groupId ? (groupRemap.get(src.groupId) ?? null) : null;
           placed.push(
-            cloneSegmentAtTime(src, newIds[idx], src.startTime, src.laneIndex ?? 0)
+            cloneSegmentAtTime(src, newIds[idx], src.startTime, src.laneIndex ?? 0, nextGroupId)
           );
         });
 
@@ -1719,7 +1967,7 @@ export default function VibeEditorStudio() {
         revealRightInspectorForText({ deferMobileSwitch: true });
       }
     },
-    [revealRightInspectorForText, setSelectedSegmentIds, updateConfig]
+    [config, revealRightInspectorForText, setSelectedSegmentIds, updateConfig]
   );
 
   const handleDuplicateSegmentById = useCallback(
@@ -1738,6 +1986,34 @@ export default function VibeEditorStudio() {
       return;
     }
 
+    const expanded = expandSelectionKeysWithGroups(config, selectedClipKeys);
+    const parsedList = expanded
+      .map((k) => parseSelectionKey(k))
+      .filter((p): p is NonNullable<typeof p> => p !== null);
+
+    if (parsedList.length >= 2) {
+      const firstKind = parsedList[0].kind;
+      if (firstKind !== 'lyric' && parsedList.every((p) => p.kind === firstKind)) {
+        const limit = computeTimelineLimit(config);
+        let newIds: string[] = [];
+        updateConfig((prev) => {
+          const res = duplicateMediaTrackClipBatch(
+            prev,
+            firstKind,
+            parsedList.map((p) => p.id),
+            limit
+          );
+          newIds = res.newClipIds;
+          return res.config;
+        });
+        if (newIds.length > 0) {
+          setSelectedClipKeys(newIds.map((id) => toSelectionKey(firstKind, id)));
+          setSelectedItem({ kind: firstKind, clipId: newIds[newIds.length - 1] });
+        }
+        return;
+      }
+    }
+
     if (isMediaSelectedItem(selectedItem)) {
       const track = selectedItem.kind;
       const clip = getTrackClipById(config, track, selectedItem.clipId);
@@ -1754,7 +2030,14 @@ export default function VibeEditorStudio() {
         setSelectedItem({ kind: track, clipId: dupId });
       }
     }
-  }, [config, handleDuplicateBatch, resolveSelectedSegments, selectedItem, updateConfig]);
+  }, [
+    config,
+    handleDuplicateBatch,
+    resolveSelectedSegments,
+    selectedClipKeys,
+    selectedItem,
+    updateConfig,
+  ]);
 
   const handleAddLane = useCallback(() => {
     updateConfig((prev) => {
@@ -1992,7 +2275,7 @@ export default function VibeEditorStudio() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) {
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
 
@@ -2024,6 +2307,33 @@ export default function VibeEditorStudio() {
         return;
       }
 
+      // Universal Same-Type Grouping (`Ctrl/Cmd + G` / `Ctrl/Cmd + Shift + G`) — prevent browser Find!
+      if (!isFullscreen && mod && key === 'g') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleUngroupSelected();
+        } else {
+          handleGroupSelected();
+        }
+        return;
+      }
+
+      // Allow Undo/Redo even while Tap-Sync is active, then yield Space/Enter/Backspace/Escape to LyEd Tap-Sync
+      if (activeMainTab === 'lyed' && isLyEdTapSyncActive) {
+        if (mod && key === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+          return;
+        }
+        if (mod && key === 'y') {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
         e.preventDefault();
         if (isFullscreen) {
@@ -2034,7 +2344,7 @@ export default function VibeEditorStudio() {
         return;
       }
 
-      if (!mod && !e.altKey && key === 'f' && tag !== 'select') {
+      if (!mod && !e.altKey && key === 'f') {
         e.preventDefault();
         fullscreenControllerRef.current?.toggle();
         return;
@@ -2133,12 +2443,14 @@ export default function VibeEditorStudio() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    activeMainTab,
     closeCropSettings,
     cropWorkspaceTarget,
     handleClearSelection,
     handleCopySelected,
     handleDeleteSelected,
     handleDuplicateSelected,
+    handleGroupSelected,
     handlePasteAtPlayhead,
     handleRedo,
     handleSelectAllLyrics,
@@ -2146,8 +2458,10 @@ export default function VibeEditorStudio() {
     handleTrimLeftAtPlayhead,
     handleTrimRightAtPlayhead,
     handleUndo,
+    handleUngroupSelected,
     isExportOpen,
     isFullscreen,
+    isLyEdTapSyncActive,
     isProjectDrawerOpen,
     isTapSyncOpen,
     selectedClipKeys.length,
@@ -3421,6 +3735,7 @@ export default function VibeEditorStudio() {
         pausePlayback();
         setIsTapSyncOpen(true);
       }}
+      onOpenLyEd={openLyEd}
       onDuplicateSegmentById={handleDuplicateSegmentById}
       onAddPersistentLane={handleAddLane}
       onUpdateConfig={updateConfig}
@@ -3445,6 +3760,7 @@ export default function VibeEditorStudio() {
         pausePlayback();
         setIsTapSyncOpen(true);
       }}
+      onOpenLyEd={openLyEd}
       onUploadBgm={(f) => void handleUploadBgm(f)}
       onUploadVideo01={handleUploadVideo01}
       onUploadVideo02={handleUploadVideo02}
@@ -3490,6 +3806,10 @@ export default function VibeEditorStudio() {
       onDuplicateSelected={handleDuplicateSelected}
       onAddLane={handleAddLane}
       onAddFirstLyric={handleAddFirstLyric}
+      onOpenLyEd={openLyEd}
+      onSelectTextBundle={handleSelectTextBundle}
+      onGroupSelected={handleGroupSelected}
+      onUngroupSelected={handleUngroupSelected}
       onRegisterFitZoomHandler={(fn) => {
         fitZoomHandlerRef.current = fn;
       }}
@@ -3573,113 +3893,172 @@ export default function VibeEditorStudio() {
         }}
       />
 
-      {/* 2. Workspace: Desktop 3-Pane | Tablet Slide-Over Drawers | Mobile Sticky Canvas + Tabs */}
-      <main className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden relative">
-        <div className="hidden xl:flex h-full shrink-0">{leftPanelEl}</div>
+      {/* 2. Active Workspace: Dedicated Lyrics Editor (LyEd) OR Main 3-Pane Studio */}
+      {activeMainTab === 'lyed' ? (
+        <LyricsEditorWorkspace
+          config={config}
+          currentTime={currentTime}
+          programDuration={programDuration}
+          timelineLimit={timelineLimit}
+          isPlaying={isPlaying}
+          isMuted={isPreviewMuted}
+          playbackSpeed={lyedPlaybackSpeed}
+          onPlaybackSpeedChange={setLyEdPlaybackSpeed}
+          hideVideoBackground={lyedHideVideoBg}
+          onHideVideoBackgroundChange={setLyEdHideVideoBg}
+          solidBgColor={lyedSolidBgColor}
+          onSolidBgColorChange={setLyEdSolidBgColor}
+          pxPerSec={pxPerSec}
+          onPxPerSecChange={setPxPerSec}
+          timelineHeight={timelineHeight}
+          onTimelineHeightChange={setTimelineHeight}
+          waveformPeaks={waveformPeaks}
+          mediaFrameTick={mediaFrameTick}
+          mediaSources={mediaSources}
+          selectedSegmentIds={selectedSegmentIds}
+          activeSegmentId={
+            selectedItem.kind === 'lyric'
+              ? selectedItem.segmentId
+              : selectedSegmentIds[selectedSegmentIds.length - 1] ?? null
+          }
+          isTapSyncActive={isLyEdTapSyncActive}
+          onTapSyncActiveChange={setIsLyEdTapSyncActive}
+          onSelectSegment={(id, multi) => handleToggleSelectSegment(id, multi)}
+          onClearSelection={handleClearSelection}
+          onGroupSelected={handleGroupSelected}
+          onUngroupSelected={handleUngroupSelected}
+          onDeleteSelected={handleDeleteSelected}
+          onDuplicateSelected={handleDuplicateSelected}
+          onDuplicateSegmentById={handleDuplicateSegmentById}
+          onCopySelected={handleCopySelected}
+          onPasteAtPlayhead={handlePasteAtPlayhead}
+          onSplitAtPlayhead={handleSplitAtPlayhead}
+          onTrimLeftAtPlayhead={handleTrimLeftAtPlayhead}
+          onTrimRightAtPlayhead={handleTrimRightAtPlayhead}
+          onAddLane={handleAddLane}
+          onReorderLayer={handleReorderLayer}
+          onDeleteLayer={handleDeleteLayer}
+          onTogglePlay={togglePlay}
+          onStartPlayback={startPlayback}
+          onPausePlayback={pausePlayback}
+          onToggleMute={() => setIsPreviewMuted((v) => !v)}
+          onSeek={seekTo}
+          onStepFrame={stepFrame}
+          getTrueBgmTimelineTime={getTrueBgmTimelineTime}
+          onUploadCustomFont={handleUploadCustomFont}
+          onUpdateConfig={updateConfig}
+        />
+      ) : (
+        <>
+          {/* Main Workspace: Desktop 3-Pane | Tablet Slide-Over Drawers | Mobile Sticky Canvas + Tabs */}
+          <main className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden relative">
+            <div className="hidden xl:flex h-full shrink-0">{leftPanelEl}</div>
 
-        {tabletLeftOpen && (
-          <div
-            className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/62 backdrop-blur-md animate-apple-backdrop"
-            onClick={() => setTabletLeftOpen(false)}
-          >
-            <div
-              className="w-[300px] h-full shadow-apple-sheet animate-apple-drawer-left"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {leftPanelEl}
-            </div>
-          </div>
-        )}
-
-        {/* Single Main Preview Canvas */}
-        <div className="shrink-0 md:flex-1 md:min-w-0 md:h-full flex flex-col overflow-hidden">
-          <CenterPlayer
-            config={config}
-            currentTime={currentTime}
-            programDuration={programDuration}
-            isPlaying={isPlaying}
-            isMuted={isPreviewMuted}
-            isFullscreen={isFullscreen}
-            selectedItem={selectedItem}
-            mediaFrameTick={mediaFrameTick}
-            mediaSources={mediaSources}
-            onFullscreenChange={setIsFullscreen}
-            onRegisterFullscreenController={(ctrl) => {
-              fullscreenControllerRef.current = ctrl;
-            }}
-            onSelectItem={handleSelectItem}
-            onTogglePlay={togglePlay}
-            onToggleMute={() => setIsPreviewMuted((v) => !v)}
-            onSeek={seekTo}
-            onStepFrame={stepFrame}
-            onOpenCropWorkspace={(target) => openCropSettings(target)}
-            onUpdateConfig={updateConfig}
-          />
-        </div>
-
-        <div className="hidden lg:flex h-full shrink-0">{rightInspectorEl}</div>
-
-        {tabletRightOpen && (
-          <div
-            className="hidden md:flex lg:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/62 backdrop-blur-md animate-apple-backdrop justify-end"
-            onClick={() => setTabletRightOpen(false)}
-          >
-            <div
-              className="w-[340px] max-w-sm h-full shadow-apple-sheet animate-apple-drawer-right"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {rightInspectorEl}
-            </div>
-          </div>
-        )}
-
-        {/* Mobile (< 768px) Touch-Friendly Sliding Glass Tabbed Bottom Control Drawer */}
-        <div className="flex md:hidden flex-1 min-h-0 flex-col overflow-hidden border-t border-white/[0.08] bg-[#16161A]">
-          <div className="px-2 py-1.5 bg-[#16161A] border-b border-white/[0.08] shrink-0">
-            <SegmentedControl<MobileActivePane>
-              ariaLabel="Bảng điều khiển di động"
-              fullWidth
-              size="sm"
-              value={mobilePane}
-              onChange={setMobilePane}
-              options={[
-                {
-                  value: 'timeline',
-                  label: 'Timeline',
-                  icon: <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />,
-                },
-                {
-                  value: 'left',
-                  label: 'Media',
-                  icon: <FolderOpen className="w-3.5 h-3.5" strokeWidth={1.75} />,
-                },
-                {
-                  value: 'inspector',
-                  label: 'Thuộc tính',
-                  icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} />,
-                },
-              ]}
-            />
-          </div>
-
-          <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-            {isMobileViewport && mobilePane === 'timeline' && (
-              <div className="flex-1 min-h-0 flex flex-col [&>#studio-timeline-panel]:!h-full">
-                {timelineEl}
+            {tabletLeftOpen && (
+              <div
+                className="hidden md:flex xl:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/62 backdrop-blur-md animate-apple-backdrop"
+                onClick={() => setTabletLeftOpen(false)}
+              >
+                <div
+                  className="w-[300px] h-full shadow-apple-sheet animate-apple-drawer-left"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {leftPanelEl}
+                </div>
               </div>
             )}
-            {mobilePane === 'left' && (
-              <div className="flex-1 min-h-0 overflow-hidden">{leftPanelEl}</div>
-            )}
-            {mobilePane === 'inspector' && (
-              <div className="flex-1 min-h-0 overflow-hidden">{rightInspectorEl}</div>
-            )}
-          </div>
-        </div>
-      </main>
 
-      {/* 3. Tablet & Desktop Resizable Bottom Multi-Track Timeline */}
-      {!isMobileViewport && <div className="hidden md:block shrink-0">{timelineEl}</div>}
+            {/* Single Main Preview Canvas */}
+            <div className="shrink-0 md:flex-1 md:min-w-0 md:h-full flex flex-col overflow-hidden">
+              <CenterPlayer
+                config={config}
+                currentTime={currentTime}
+                programDuration={programDuration}
+                isPlaying={isPlaying}
+                isMuted={isPreviewMuted}
+                isFullscreen={isFullscreen}
+                selectedItem={selectedItem}
+                mediaFrameTick={mediaFrameTick}
+                mediaSources={mediaSources}
+                onFullscreenChange={setIsFullscreen}
+                onRegisterFullscreenController={(ctrl) => {
+                  fullscreenControllerRef.current = ctrl;
+                }}
+                onSelectItem={handleSelectItem}
+                onTogglePlay={togglePlay}
+                onToggleMute={() => setIsPreviewMuted((v) => !v)}
+                onSeek={seekTo}
+                onStepFrame={stepFrame}
+                onOpenCropWorkspace={(target) => openCropSettings(target)}
+                onUpdateConfig={updateConfig}
+              />
+            </div>
+
+            <div className="hidden lg:flex h-full shrink-0">{rightInspectorEl}</div>
+
+            {tabletRightOpen && (
+              <div
+                className="hidden md:flex lg:hidden fixed inset-x-0 top-12 bottom-0 z-30 bg-black/62 backdrop-blur-md animate-apple-backdrop justify-end"
+                onClick={() => setTabletRightOpen(false)}
+              >
+                <div
+                  className="w-[340px] max-w-sm h-full shadow-apple-sheet animate-apple-drawer-right"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {rightInspectorEl}
+                </div>
+              </div>
+            )}
+
+            {/* Mobile (< 768px) Touch-Friendly Sliding Glass Tabbed Bottom Control Drawer */}
+            <div className="flex md:hidden flex-1 min-h-0 flex-col overflow-hidden border-t border-white/[0.08] bg-[#16161A]">
+              <div className="px-2 py-1.5 bg-[#16161A] border-b border-white/[0.08] shrink-0">
+                <SegmentedControl<MobileActivePane>
+                  ariaLabel="Bảng điều khiển di động"
+                  fullWidth
+                  size="sm"
+                  value={mobilePane}
+                  onChange={setMobilePane}
+                  options={[
+                    {
+                      value: 'timeline',
+                      label: 'Timeline',
+                      icon: <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                    },
+                    {
+                      value: 'left',
+                      label: 'Media',
+                      icon: <FolderOpen className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                    },
+                    {
+                      value: 'inspector',
+                      label: 'Thuộc tính',
+                      icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                    },
+                  ]}
+                />
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                {isMobileViewport && mobilePane === 'timeline' && (
+                  <div className="flex-1 min-h-0 flex flex-col [&>#studio-timeline-panel]:!h-full">
+                    {timelineEl}
+                  </div>
+                )}
+                {mobilePane === 'left' && (
+                  <div className="flex-1 min-h-0 overflow-hidden">{leftPanelEl}</div>
+                )}
+                {mobilePane === 'inspector' && (
+                  <div className="flex-1 min-h-0 overflow-hidden">{rightInspectorEl}</div>
+                )}
+              </div>
+            </div>
+          </main>
+
+          {/* 3. Tablet & Desktop Resizable Bottom Multi-Track Timeline */}
+          {!isMobileViewport && <div className="hidden md:block shrink-0">{timelineEl}</div>}
+        </>
+      )}
 
       {/* 4. Non-Blocking Persistent Background Corner Export Queue */}
       <BackgroundExportWidget
@@ -3817,6 +4196,29 @@ export default function VibeEditorStudio() {
           void handleLoadSyntheticDemo();
         }}
       />
+
+      {/* 9. Floating Non-Blocking Apple Frosted-Glass Toast */}
+      {toast && (
+        <div
+          key={toast.id}
+          role="status"
+          aria-live="polite"
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-[120] pointer-events-none apple-glass px-3.5 py-2 rounded-full border border-white/[0.12] shadow-[0_14px_34px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.12)] flex items-center gap-2 text-[12px] font-medium text-white/95 tracking-[-0.01em] animate-apple-sheet"
+        >
+          <span
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{
+              backgroundColor:
+                toast.tone === 'warning'
+                  ? '#FF9F0A'
+                  : toast.tone === 'success'
+                    ? '#30D158'
+                    : '#0A84FF',
+            }}
+          />
+          <span className="whitespace-nowrap">{toast.message}</span>
+        </div>
+      )}
     </div>
   );
 }

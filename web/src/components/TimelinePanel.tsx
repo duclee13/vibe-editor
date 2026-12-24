@@ -6,6 +6,7 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   ArrowUp,
+  ArrowUpRight,
   ClipboardPaste,
   Copy,
   Eye,
@@ -47,6 +48,7 @@ import { clamp } from '../../../shared/easing';
 import {
   UnifiedGroupMoveItem,
   collectTimelineSnapTargets,
+  expandSelectionKeysWithGroups,
   getMediaClipSameTrackBounds,
   hasLaneCollision,
   insertEmptyLyricLaneAbove,
@@ -67,6 +69,7 @@ import {
 } from '@/lib/studio-types';
 import { formatTimecode } from '@/lib/audio-utils';
 import AppleSlider from './ui/AppleSlider';
+import { computeLyricsBundleSpan, getGroupBadgeTone } from './lyed/lyed-helpers';
 
 const HOLD_ARM_MS = 200; // 0.2s press-and-hold protection for object move & layer reorder
 const OCCUPIED_INSERT_HOVER_MS = 750; // 0.75s hover on occupied slot -> auto-insert layer ABOVE (ON TOP)
@@ -129,6 +132,10 @@ interface TimelinePanelProps {
   onDuplicateSelected: () => void;
   onAddLane: () => void;
   onAddFirstLyric?: () => void;
+  onOpenLyEd?: () => void;
+  onSelectTextBundle?: (multi: boolean) => void;
+  onGroupSelected?: () => void;
+  onUngroupSelected?: () => void;
   onRegisterFitZoomHandler?: (fn: () => void) => void;
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
 }
@@ -219,6 +226,10 @@ export default function TimelinePanel({
   onDuplicateSelected,
   onAddLane,
   onAddFirstLyric,
+  onOpenLyEd,
+  onSelectTextBundle,
+  onGroupSelected,
+  onUngroupSelected,
   onRegisterFitZoomHandler,
   onUpdateConfig,
 }: TimelinePanelProps) {
@@ -320,14 +331,13 @@ export default function TimelinePanel({
   const timelineLimit = useMemo(() => computeTimelineLimit(config), [config]);
   const lastObjectEnd = useMemo(() => getLongestTimelineObjectEnd(config), [config]);
 
-  const hasLyricsWorkspace =
-    config.lyrics.length > 0 || Math.max(0, config.lyricLaneCount ?? 0) > 0;
+  const bundleSpan = useMemo(() => computeLyricsBundleSpan(config), [config]);
+  const hasLyricsWorkspace = config.lyrics.length > 0;
 
   const laneCount = useMemo(() => {
     if (!hasLyricsWorkspace) return 0;
-    const maxSegLane = config.lyrics.reduce((m, s) => Math.max(m, s.laneIndex ?? 0), 0);
-    return Math.max(1, config.lyricLaneCount ?? 1, maxSegLane + 1);
-  }, [config.lyricLaneCount, config.lyrics, hasLyricsWorkspace]);
+    return 1;
+  }, [hasLyricsWorkspace]);
 
   const headerTrackVisible = trackVisibility.header !== false;
   const isLyricsOnly =
@@ -624,7 +634,9 @@ export default function TimelinePanel({
       primaryLane?: number
     ): ArmedClipKind => {
       const primaryKey = toSelectionKey(primaryKind, primaryId);
-      const keySet = new Set(activeKeys.includes(primaryKey) ? activeKeys : [primaryKey]);
+      const baseKeys = activeKeys.includes(primaryKey) ? activeKeys : [primaryKey];
+      const expandedKeys = expandSelectionKeysWithGroups(config, baseKeys);
+      const keySet = new Set(expandedKeys);
       const lyricById = new Map(config.lyrics.map((s) => [s.id, s]));
       const mediaMaps: Record<MediaTrackKind, Map<string, TimelineMediaClip>> = {
         header: new Map(getResolvedHeaderClips(config).map((c) => [c.id, c])),
@@ -797,6 +809,97 @@ export default function TimelinePanel({
       armUnifiedClipPointerDown(e, track, clip.id, clip.timelineStart, clip.timelineEnd);
     },
     [armUnifiedClipPointerDown]
+  );
+
+  // Single "Text" bundle bar pointer handler: selects all lyrics together & supports Ctrl+Click + synchronous group drag
+  const handleTextBundlePointerDown = useCallback(
+    (e: React.PointerEvent) => {
+      e.stopPropagation();
+      if (config.lyrics.length === 0) return;
+      clearPendingHold();
+      clearOccupiedHover();
+
+      const isMultiMod = e.ctrlKey || e.metaKey;
+      const allLyricKeys = config.lyrics.map((s) => toSelectionKey('lyric', s.id));
+      const allLyricsSelected = allLyricKeys.every((k) => selectedKeySet.has(k));
+
+      if (e.button === 0 && isMultiMod) {
+        onSelectTextBundle?.(true);
+        return;
+      }
+
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) e.preventDefault();
+
+      const keepMixedSelection = allLyricsSelected && selectedClipKeys.length > allLyricKeys.length;
+      const effectiveKeys = keepMixedSelection ? selectedClipKeys : allLyricKeys;
+
+      if (!keepMixedSelection) {
+        onSelectTextBundle?.(false);
+      }
+
+      const firstSeg = config.lyrics[0];
+      const target = buildUnifiedGroupTarget(
+        'lyric',
+        firstSeg.id,
+        bundleSpan.start,
+        bundleSpan.end,
+        effectiveKeys,
+        firstSeg.laneIndex ?? 0
+      );
+      // Lock lyrics vertical lanes while moving the bundle bar on the main timeline
+      if (target.kind === 'unified-group-move') {
+        target.hasMedia = true;
+      }
+
+      if (e.button === 2) {
+        setActiveClipDrag({
+          target,
+          armedClientX: e.clientX,
+          armedClientY: e.clientY,
+          rightClickFree: true,
+          deltaSec: 0,
+          deltaLane: 0,
+        });
+        return;
+      }
+
+      setHoldingClipKeys(new Set(allLyricKeys));
+      pendingHoldRef.current = {
+        target,
+        downX: e.clientX,
+        downY: e.clientY,
+        latestX: e.clientX,
+        latestY: e.clientY,
+      };
+
+      holdTimerRef.current = setTimeout(() => {
+        const pending = pendingHoldRef.current;
+        if (!pending) return;
+        setHoldingClipKeys(new Set());
+        setActiveClipDrag({
+          target: pending.target,
+          armedClientX: pending.latestX,
+          armedClientY: pending.latestY,
+          rightClickFree: false,
+          deltaSec: 0,
+          deltaLane: 0,
+        });
+        pendingHoldRef.current = null;
+        holdTimerRef.current = null;
+      }, HOLD_ARM_MS);
+    },
+    [
+      buildUnifiedGroupTarget,
+      bundleSpan.end,
+      bundleSpan.start,
+      clearOccupiedHover,
+      clearPendingHold,
+      config.lyrics,
+      onSelectTextBundle,
+      selectedClipKeys,
+      selectedKeySet,
+    ]
   );
 
   // Instant 0ms response for left & right trim/resize handles across ALL 5 track types!
@@ -1589,9 +1692,24 @@ export default function TimelinePanel({
 
   const playheadLeft = currentTime * pxPerSec;
   const t0Left = config.activeBar.activateAt * pxPerSec;
-  const lyricsSectionHeight = hasLyricsWorkspace
-    ? Math.max(LANE_ROW_HEIGHT, laneCount * LANE_ROW_HEIGHT)
-    : 0;
+  const lyricsSectionHeight = hasLyricsWorkspace ? LANE_ROW_HEIGHT : 0;
+
+  const allLyricKeys = useMemo(
+    () => config.lyrics.map((s) => toSelectionKey('lyric', s.id)),
+    [config.lyrics]
+  );
+  const isTextBundleSelected =
+    selectedItem.kind === 'lyric-bundle' ||
+    (allLyricKeys.length > 0 && allLyricKeys.every((k) => selectedKeySet.has(k)));
+  const lyricDragActive =
+    activeClipDrag?.target.kind === 'unified-group-move' &&
+    activeClipDrag.target.items.some((it) => it.kind === 'lyric');
+  const bundleDelta = lyricDragActive && activeClipDrag ? activeClipDrag.deltaSec : 0;
+  const bundleEffStart = Math.max(0, bundleSpan.start + bundleDelta);
+  const bundleEffEnd = Math.max(bundleEffStart + 0.4, bundleSpan.end + bundleDelta);
+  const isHoldingBundle =
+    config.lyrics.length > 0 &&
+    config.lyrics.some((s) => holdingClipKeys.has(toSelectionKey('lyric', s.id)));
 
   const resolvedHeader = useMemo(() => resolveHeaderConfig(config.header), [config.header]);
   const cleanHeaderSubtitle = useMemo(
@@ -1858,18 +1976,47 @@ export default function TimelinePanel({
             </button>
           )}
 
-          {!hasLyricsWorkspace && onAddFirstLyric && (
+          {(onGroupSelected || onUngroupSelected) && selectedClipKeys.length > 0 && (
+            <>
+              <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
+              {onGroupSelected && selectedClipKeys.length >= 2 && (
+                <button
+                  id="timeline-group-selected-btn"
+                  type="button"
+                  onClick={onGroupSelected}
+                  title="Nhóm các object cùng loại (Ctrl/Cmd+G)"
+                  className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11px] font-medium text-white/80 hover:text-white flex items-center gap-1 transition-[transform,background-color,color] duration-150"
+                >
+                  <Layers className="w-3 h-3 text-[#BF5AF2]" strokeWidth={1.75} />
+                  <span className="hidden xl:inline">Nhóm</span>
+                </button>
+              )}
+              {onUngroupSelected && (
+                <button
+                  id="timeline-ungroup-selected-btn"
+                  type="button"
+                  onClick={onUngroupSelected}
+                  title="Rã nhóm đang chọn (Ctrl/Cmd+Shift+G)"
+                  className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11px] font-medium text-white/70 hover:text-white flex items-center gap-1 transition-[transform,background-color,color] duration-150"
+                >
+                  <span className="text-[10px] font-mono">⌘⇧G</span>
+                </button>
+              )}
+            </>
+          )}
+
+          {!hasLyricsWorkspace && (onOpenLyEd || onAddFirstLyric) && (
             <>
               <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
               <button
                 id="timeline-add-lyrics-btn"
                 type="button"
-                onClick={onAddFirstLyric}
-                title="Mở thêm rãnh Lyrics tùy chọn nếu bạn muốn chèn lời bài hát"
-                className="h-7 px-2.5 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/75 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
+                onClick={() => (onOpenLyEd ? onOpenLyEd() : onAddFirstLyric?.())}
+                title="Mở Lyrics Editor (LyEd) để thêm & đồng bộ lời bài hát"
+                className="h-7 px-2.5 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-[#0A84FF]/35 shadow-apple-sm text-[11.5px] font-medium text-[#64D2FF] hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
               >
-                <Plus className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
-                <span>Thêm Lyrics</span>
+                <Type className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.85} />
+                <span>Mở LyEd →</span>
               </button>
             </>
           )}
@@ -2132,98 +2279,42 @@ export default function TimelinePanel({
         <div className="min-h-full min-w-full w-max flex">
           {/* Sticky Left Track / Layer Headers */}
           <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-[#16161A] border-r border-white/[0.08] flex flex-col text-[11.5px]">
-            {/* Optional Multi-Lane Lyrics Layers (Shown ONLY when user adds Lyrics) */}
+            {/* Single "Text" Bridge Row (All LyEd lyrics condensed into 1 clean bar on Main Timeline) */}
             {hasLyricsWorkspace && (
               <div
-                style={{ height: `${lyricsSectionHeight}px` }}
-                className="border-b border-white/[0.08] flex flex-col shrink-0"
+                style={{ height: `${LANE_ROW_HEIGHT}px` }}
+                onClick={(e) => onSelectTextBundle?.(e.ctrlKey || e.metaKey)}
+                onDoubleClick={() => onOpenLyEd?.()}
+                title="Nhấn để chọn toàn bộ Text · Ctrl/Cmd+Click chọn kết hợp nhiều rãnh · Nhấp đúp để mở Lyrics Editor (LyEd)"
+                className={`group border-b border-white/[0.08] px-2.5 flex items-center justify-between gap-1.5 cursor-pointer shrink-0 transition-colors duration-150 ${
+                  isTextBundleSelected
+                    ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
+                    : 'text-[rgba(235,235,245,0.85)] hover:bg-white/[0.04] hover:text-white'
+                }`}
               >
-                {Array.from({ length: laneCount }).map((_, laneIdx) => {
-                  const layerClips = config.lyrics.filter(
-                    (s) => (s.laneIndex ?? 0) === laneIdx
-                  );
-                  const isLayerHighlighted =
-                    selectedLayerIndex === laneIdx ||
-                    (layerClips.length > 0 &&
-                      layerClips.every((s) => selectedSet.has(s.id)));
-                  const isDraggingThisLayer =
-                    layerDrag !== null && layerDrag.fromLane === laneIdx;
-                  const isHoldingThisLayer = holdingLayerIndex === laneIdx;
-                  const isDragOver =
-                    layerDrag !== null &&
-                    layerDrag.overLane === laneIdx &&
-                    layerDrag.fromLane !== laneIdx;
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" strokeWidth={1.85} />
+                  <span className="truncate font-semibold text-[11px] tracking-[-0.01em]">
+                    Text
+                  </span>
+                  <span className="px-1.5 py-[0.5px] rounded-full bg-[#0A84FF]/16 text-[#64D2FF] text-[9.5px] font-mono tabular-nums shrink-0">
+                    {bundleSpan.count}
+                  </span>
+                </div>
 
-                  return (
-                    <div
-                      key={`lane-hdr-${laneIdx}`}
-                      data-layer-header-index={laneIdx}
-                      style={{
-                        height: `${LANE_ROW_HEIGHT}px`,
-                        opacity: isDraggingThisLayer ? 0.65 : 1,
-                      }}
-                      onPointerDown={(e) => handleLayerHeaderPointerDown(e, laneIdx)}
-                      title="Nhấn để chọn toàn bộ Layer · Giữ 0.2s và kéo lên/xuống để đổi thứ tự chiều sâu"
-                      className={`group px-2 border-b last:border-b-0 border-white/[0.05] flex items-center justify-between gap-1 touch-none transition-colors duration-150 ${
-                        isDraggingThisLayer
-                          ? 'cursor-grabbing bg-[#0A84FF]/18 border-l-2 border-l-[#0A84FF] text-white'
-                          : isHoldingThisLayer
-                            ? 'cursor-grab bg-white/[0.08] text-white'
-                            : isLayerHighlighted
-                              ? 'cursor-pointer bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
-                              : 'cursor-pointer text-[rgba(235,235,245,0.78)] hover:bg-white/[0.04] hover:text-white'
-                      } ${
-                        isDragOver
-                          ? 'ring-1 ring-inset ring-[#0A84FF] bg-[#0A84FF]/12'
-                          : ''
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <GripVertical
-                          className="w-3 h-3 text-white/30 group-hover:text-white/70 shrink-0 transition-colors"
-                          strokeWidth={1.75}
-                        />
-                        <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" strokeWidth={1.75} />
-                        <span className="truncate font-medium text-[11px] tabular-nums tracking-[-0.01em]">
-                          Lyrics L{laneIdx + 1}
-                        </span>
-                      </div>
-
-                      <div
-                        className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          disabled={laneIdx === 0}
-                          onClick={() => onReorderLayer(laneIdx, laneIdx - 1)}
-                          title="Đưa lên trên"
-                          className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-white disabled:opacity-20 transition-colors"
-                        >
-                          <ArrowUp className="w-2.5 h-2.5" strokeWidth={1.75} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={laneIdx === laneCount - 1}
-                          onClick={() => onReorderLayer(laneIdx, laneIdx + 1)}
-                          title="Đưa xuống dưới"
-                          className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-white disabled:opacity-20 transition-colors"
-                        >
-                          <ArrowDown className="w-2.5 h-2.5" strokeWidth={1.75} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteLayer(laneIdx)}
-                          title="Xóa Layer này"
-                          className="p-0.5 rounded hover:bg-white/[0.1] text-white/50 hover:text-[#FF453A] transition-colors"
-                        >
-                          <Trash2 className="w-2.5 h-2.5" strokeWidth={1.75} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                {onOpenLyEd && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenLyEd();
+                    }}
+                    title="Mở Lyrics Editor (LyEd)"
+                    className="w-5 h-5 rounded-[5px] bg-white/[0.05] hover:bg-[#0A84FF]/25 text-[#64D2FF] opacity-70 group-hover:opacity-100 flex items-center justify-center shrink-0 transition-[opacity,background-color] duration-150"
+                  >
+                    <ArrowUpRight className="w-3 h-3" strokeWidth={2} />
+                  </button>
+                )}
               </div>
             )}
 
@@ -2324,7 +2415,7 @@ export default function TimelinePanel({
             style={{ width: `${trackPixelWidth}px` }}
             className="relative flex flex-col shrink-0"
           >
-            {/* Optional Multi-Lane Lyrics Track Area */}
+            {/* Single Spanning "Text" Bar (Opens dedicated Lyrics Editor LyEd on double-click or button) */}
             {hasLyricsWorkspace && (
               <div
                 ref={lyricsLanesRef}
@@ -2337,183 +2428,66 @@ export default function TimelinePanel({
                 }}
                 className="border-b border-white/[0.08] relative shrink-0"
               >
-                {Array.from({ length: laneCount }).map((_, idx) => {
-                  const isLayerDropTarget =
-                    layerDrag !== null &&
-                    layerDrag.overLane === idx &&
-                    layerDrag.fromLane !== idx;
-
-                  return (
-                    <div
-                      key={`lane-row-bg-${idx}`}
-                      style={{
-                        top: `${idx * LANE_ROW_HEIGHT}px`,
-                        height: `${LANE_ROW_HEIGHT}px`,
-                      }}
-                      className={`absolute inset-x-0 border-b last:border-b-0 border-white/[0.04] pointer-events-none transition-colors ${
-                        isLayerDropTarget
-                          ? 'bg-[#0A84FF]/12 border-b-[#0A84FF]'
-                          : selectedLayerIndex === idx
-                            ? 'bg-white/[0.03]'
-                            : ''
-                      }`}
-                    />
-                  );
-                })}
-
-                {/* 0.75s Occupied-Hover Insertion Line Showing Where New Layer Spawns Directly ABOVE (ON TOP) */}
-                {occupiedHoverIndicator && (
-                  <div
-                    style={{
-                      left: `${occupiedHoverIndicator.startTime * pxPerSec}px`,
-                      top: `${Math.max(1, occupiedHoverIndicator.laneIndex * LANE_ROW_HEIGHT - 1)}px`,
-                      width: `${Math.max(
-                        120,
-                        (occupiedHoverIndicator.endTime - occupiedHoverIndicator.startTime) *
-                          pxPerSec
-                      )}px`,
-                    }}
-                    className="absolute h-1.5 z-30 pointer-events-none flex items-center"
-                  >
-                    <div className="w-full h-[2px] rounded-full bg-[#0A84FF] shadow-[0_0_8px_#0A84FF] animate-pulse" />
-                    <span className="ml-2 px-2 py-0.5 rounded-full bg-[#0A84FF] text-white font-medium text-[10px] whitespace-nowrap shadow-md flex items-center gap-1">
-                      <Layers className="w-2.5 h-2.5" strokeWidth={1.75} />
-                      <span>Giữ 0.75s → Chèn Layer trên</span>
+                <div
+                  id="timeline-text-bundle-bar"
+                  data-selected={isTextBundleSelected ? 'true' : 'false'}
+                  title="Nhấn để chọn toàn bộ Text · Ctrl/Cmd+Click chọn nhiều rãnh · Nhấp đúp để mở Lyrics Editor (LyEd) · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm"
+                  style={{
+                    left: `${bundleEffStart * pxPerSec}px`,
+                    top: '3px',
+                    width: `${Math.max(140, (bundleEffEnd - bundleEffStart) * pxPerSec)}px`,
+                    height: `${LANE_ROW_HEIGHT - 6}px`,
+                    opacity: lyricDragActive ? 0.65 : 1,
+                    transition: lyricDragActive ? 'none' : EASED_TRANSITION,
+                    zIndex: lyricDragActive ? 15 : isTextBundleSelected ? 10 : 5,
+                  }}
+                  onPointerDown={handleTextBundlePointerDown}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onOpenLyEd?.();
+                  }}
+                  className={`group/clip absolute rounded-[7px] border pl-2.5 pr-1.5 flex items-center justify-between gap-2 overflow-hidden touch-none shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] ${
+                    lyricDragActive
+                      ? 'cursor-grabbing bg-[#1F3A5E]/95 border-white/95 ring-2 ring-[#0A84FF] shadow-[0_12px_28px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.18)]'
+                      : isHoldingBundle
+                        ? 'cursor-grab bg-[#1E3656]/95 border-white/90 ring-2 ring-[#0A84FF]/90 shadow-lg'
+                        : isTextBundleSelected
+                          ? 'cursor-pointer bg-[#1C3250]/95 border-white/90 ring-2 ring-[#0A84FF] shadow-[0_4px_14px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.14)]'
+                          : 'cursor-pointer bg-[#16273D]/92 border-[#0A84FF]/42 hover:bg-[#1C314D]/95 hover:border-[#0A84FF]/70'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 pointer-events-none">
+                    <Type className="w-3.5 h-3.5 text-[#64D2FF] shrink-0" strokeWidth={2} />
+                    <span className="text-[11px] font-semibold text-white shrink-0 tracking-[-0.01em]">
+                      Text
                     </span>
-                  </div>
-                )}
-
-                {/* Lyric Clip Capsules */}
-                {config.lyrics.map((seg) => {
-                  const lyricKey = toSelectionKey('lyric', seg.id);
-                  const groupItem =
-                    activeClipDrag?.target.kind === 'unified-group-move'
-                      ? activeClipDrag.target.items.find(
-                          (it) => it.kind === 'lyric' && it.id === seg.id
-                        )
-                      : undefined;
-                  const isBatchDraggingThis = Boolean(groupItem);
-
-                  const isEdgeDraggingThis =
-                    activeClipDrag !== null &&
-                    (activeClipDrag.target.kind === 'lyric-start' ||
-                      activeClipDrag.target.kind === 'lyric-end') &&
-                    activeClipDrag.target.segmentId === seg.id;
-
-                  const isLayerDraggingThis =
-                    layerDrag !== null && (seg.laneIndex ?? 0) === layerDrag.fromLane;
-
-                  const isDraggingThis = isBatchDraggingThis || isEdgeDraggingThis;
-                  const isHoldingThis = holdingClipKeys.has(lyricKey);
-                  const stagedOrigin = stagedSpawnMap.get(seg.id);
-
-                  let effStart = seg.startTime;
-                  let effEnd = seg.endTime;
-                  let effLane = seg.laneIndex ?? 0;
-
-                  if (groupItem && activeClipDrag?.target.kind === 'unified-group-move') {
-                    effStart = Math.max(0, groupItem.origStart + activeClipDrag.deltaSec);
-                    effEnd = effStart + Math.max(0.25, groupItem.origEnd - groupItem.origStart);
-                    effLane = activeClipDrag.target.hasMedia
-                      ? (groupItem.origLane ?? seg.laneIndex ?? 0)
-                      : Math.max(0, (groupItem.origLane ?? 0) + activeClipDrag.deltaLane);
-                  } else if (
-                    isEdgeDraggingThis &&
-                    activeClipDrag &&
-                    (activeClipDrag.target.kind === 'lyric-start' ||
-                      activeClipDrag.target.kind === 'lyric-end')
-                  ) {
-                    effStart = activeClipDrag.previewStart ?? seg.startTime;
-                    effEnd = activeClipDrag.previewEnd ?? seg.endTime;
-                    effLane = activeClipDrag.target.currentLane;
-                  } else if (stagedOrigin) {
-                    effStart = stagedOrigin.fromStartTime;
-                    effEnd = stagedOrigin.fromEndTime;
-                    effLane = stagedOrigin.fromLaneIndex;
-                  }
-
-                  const left = effStart * pxPerSec;
-                  const width = Math.max(18, (effEnd - effStart) * pxPerSec);
-                  const top = effLane * LANE_ROW_HEIGHT + 3;
-                  const height = LANE_ROW_HEIGHT - 6;
-
-                  const isSel = selectedKeySet.has(lyricKey) || selectedSet.has(seg.id);
-
-                  return (
-                    <div
-                      key={seg.id}
-                      data-segment-id={seg.id}
-                      data-lane-index={seg.laneIndex ?? 0}
-                      data-selected={isSel ? 'true' : 'false'}
-                      title="Nhấn chọn · Ctrl/Cmd+Click chọn nhiều clip (kể cả khác rãnh) · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm"
-                      style={{
-                        left: `${left}px`,
-                        top: `${top}px`,
-                        width: `${width}px`,
-                        height: `${height}px`,
-                        opacity: isDraggingThis || isLayerDraggingThis ? 0.65 : 1,
-                        transition: isBatchDraggingThis
-                          ? DRAG_VERTICAL_TRANSITION
-                          : isEdgeDraggingThis
-                            ? 'none'
-                            : EASED_TRANSITION,
-                        zIndex: isDraggingThis ? 15 : isSel ? 10 : 5,
-                      }}
-                      onPointerDown={(e) => handleLyricClipPointerDown(e, seg)}
-                      className={`group/clip absolute rounded-[7px] border px-2.5 flex items-center overflow-hidden touch-none shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] ${
-                        isDraggingThis
-                          ? 'cursor-grabbing bg-[#1F3A5E]/95 border-white/95 ring-2 ring-[#0A84FF] shadow-[0_12px_28px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.18)]'
-                          : isHoldingThis
-                            ? 'cursor-grab bg-[#1E3656]/95 border-white/90 ring-2 ring-[#0A84FF]/90 shadow-lg'
-                            : isSel
-                              ? 'cursor-pointer bg-[#1C3250]/95 border-white/90 ring-2 ring-[#0A84FF] shadow-[0_4px_14px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.14)]'
-                              : 'cursor-pointer bg-[#22252F]/92 border-white/[0.11] hover:bg-[#2A2E3A]/95 hover:border-white/[0.22]'
-                      }`}
-                    >
-                      <div
-                        title="Kéo để chỉnh hoặc mở rộng điểm bắt đầu (0ms tức thì · tự chèn Layer trên nếu đè clip khác)"
-                        onPointerDown={(e) =>
-                          handleEdgePointerDown(e, {
-                            kind: 'lyric-start',
-                            segmentId: seg.id,
-                            origStart: seg.startTime,
-                            origEnd: seg.endTime,
-                            origLane: seg.laneIndex ?? 0,
-                            currentLane: seg.laneIndex ?? 0,
-                          })
-                        }
-                        className="group/trim absolute left-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/35 cursor-ew-resize transition-colors duration-150"
-                      >
-                        <span className="w-[2px] h-3.5 rounded-full bg-white/35 group-hover/clip:bg-white/75 group-hover/trim:bg-white group-hover/trim:h-4 transition-all duration-150" />
-                      </div>
-
-                      <span
-                        className="w-1.5 h-1.5 rounded-full shrink-0 mr-1.5 pointer-events-none"
-                        style={{ backgroundColor: seg.accentColor || '#D93838' }}
-                      />
-                      <span className="text-[11px] font-medium text-white/95 truncate pointer-events-none">
-                        {seg.lines.map((l) => l.text).join(' / ')}
+                    <span className="px-1.5 py-[0.5px] rounded-full bg-[#0A84FF]/22 text-[#64D2FF] text-[9.5px] font-mono tabular-nums shrink-0">
+                      {bundleSpan.count} câu · {bundleSpan.totalWords} từ
+                    </span>
+                    {config.lyrics[0] && (
+                      <span className="text-[10.5px] text-white/60 truncate hidden sm:inline">
+                        {config.lyrics[0].lines.map((l) => l.text).join(' / ')}
                       </span>
+                    )}
+                  </div>
 
-                      <div
-                        title="Kéo để chỉnh hoặc mở rộng điểm kết thúc (0ms tức thì · tự chèn Layer trên nếu đè clip khác)"
-                        onPointerDown={(e) =>
-                          handleEdgePointerDown(e, {
-                            kind: 'lyric-end',
-                            segmentId: seg.id,
-                            origStart: seg.startTime,
-                            origEnd: seg.endTime,
-                            origLane: seg.laneIndex ?? 0,
-                            currentLane: seg.laneIndex ?? 0,
-                          })
-                        }
-                        className="group/trim absolute right-0 top-0 bottom-0 w-2.5 z-10 flex items-center justify-center hover:bg-[#0A84FF]/35 cursor-ew-resize transition-colors duration-150"
-                      >
-                        <span className="w-[2px] h-3.5 rounded-full bg-white/35 group-hover/clip:bg-white/75 group-hover/trim:bg-white group-hover/trim:h-4 transition-all duration-150" />
-                      </div>
-                    </div>
-                  );
-                })}
+                  {onOpenLyEd && (
+                    <button
+                      id="timeline-open-lyed-btn"
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenLyEd();
+                      }}
+                      title="Mở Lyrics Editor (LyEd)"
+                      className="pointer-events-auto h-[20px] px-2 rounded-[5px] bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.96] text-white text-[10px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 shadow-[0_1px_4px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.2)] transition-[transform,background-color] duration-150"
+                    >
+                      <span>Mở LyEd →</span>
+                      <ArrowUpRight className="w-2.5 h-2.5" strokeWidth={2.2} />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -2534,6 +2508,7 @@ export default function TimelinePanel({
                   );
                   const isSel = isMediaClipSelected('header', clip, idx);
                   const clipDur = Math.max(0.2, effEnd - effStart);
+                  const groupTone = getGroupBadgeTone(clip.groupId);
 
                   return (
                     <div
@@ -2559,6 +2534,12 @@ export default function TimelinePanel({
                               : 'cursor-pointer bg-[#271E10]/90 border-[#FF9F0A]/32 hover:bg-[#302413]/95 hover:border-[#FF9F0A]/58'
                       }`}
                     >
+                      {groupTone && (
+                        <div
+                          style={{ backgroundColor: groupTone.border }}
+                          className="absolute inset-x-1.5 top-0 h-[2px] rounded-b-full opacity-90 pointer-events-none"
+                        />
+                      )}
                       {/* Instant 0ms Left Trim Handle */}
                       <div
                         onPointerDown={(e) => {
@@ -2580,6 +2561,18 @@ export default function TimelinePanel({
                       </div>
 
                       <div className="flex items-center gap-1.5 min-w-0 pl-1 pointer-events-none">
+                        {groupTone && (
+                          <span
+                            style={{
+                              backgroundColor: groupTone.bg,
+                              color: groupTone.text,
+                              borderColor: groupTone.border,
+                            }}
+                            className="px-1 py-[0.5px] rounded border text-[9px] font-mono font-bold leading-none shrink-0"
+                          >
+                            {groupTone.shortLabel}
+                          </span>
+                        )}
                         <span className="px-1.5 py-[0.5px] rounded bg-[#FF9F0A]/18 text-[#FF9F0A] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
                           {headerClips.length > 1
                             ? `#${idx + 1}`
@@ -2639,6 +2632,7 @@ export default function TimelinePanel({
                   const isSel = isMediaClipSelected('video02', clip, idx);
                   const clipDur = Math.max(0.2, effEnd - effStart);
                   const adjacentPrev = hasAdjacentPreviousClip(v2Clips, clip);
+                  const groupTone = getGroupBadgeTone(clip.groupId);
 
                   return (
                     <div
@@ -2664,6 +2658,12 @@ export default function TimelinePanel({
                               : 'cursor-pointer bg-[#11281B]/90 border-[#30D158]/32 hover:bg-[#153122]/95 hover:border-[#30D158]/58'
                       }`}
                     >
+                      {groupTone && (
+                        <div
+                          style={{ backgroundColor: groupTone.border }}
+                          className="absolute inset-x-1.5 top-0 h-[2px] rounded-b-full opacity-90 pointer-events-none z-10"
+                        />
+                      )}
                       {/* Visual 0.25s Fade-In Wedge Overlay (hidden on seamless continuation cuts) */}
                       {!adjacentPrev && (
                         <div
@@ -2716,6 +2716,18 @@ export default function TimelinePanel({
                       </div>
 
                       <div className="flex items-center gap-1.5 min-w-0 pl-1.5 z-[1] pointer-events-none">
+                        {groupTone && (
+                          <span
+                            style={{
+                              backgroundColor: groupTone.bg,
+                              color: groupTone.text,
+                              borderColor: groupTone.border,
+                            }}
+                            className="px-1 py-[0.5px] rounded border text-[9px] font-mono font-bold leading-none shrink-0"
+                          >
+                            {groupTone.shortLabel}
+                          </span>
+                        )}
                         {!adjacentPrev && (
                           <span className="px-1.5 py-[0.5px] rounded bg-[#30D158]/20 text-[#30D158] font-mono tabular-nums text-[9.5px] font-semibold shrink-0">
                             Fade 0.25s
@@ -2776,6 +2788,7 @@ export default function TimelinePanel({
                   const isSel = isMediaClipSelected('video01', clip, idx);
                   const clipDur = Math.max(0.2, effEnd - effStart);
                   const clipSpd = clip.speed ?? config.video01.speed;
+                  const groupTone = getGroupBadgeTone(clip.groupId);
 
                   return (
                     <div
@@ -2801,6 +2814,12 @@ export default function TimelinePanel({
                               : 'cursor-pointer bg-[#132236]/90 border-[#0A84FF]/32 hover:bg-[#172942]/95 hover:border-[#0A84FF]/58'
                       }`}
                     >
+                      {groupTone && (
+                        <div
+                          style={{ backgroundColor: groupTone.border }}
+                          className="absolute inset-x-1.5 top-0 h-[2px] rounded-b-full opacity-90 pointer-events-none"
+                        />
+                      )}
                       {/* Instant 0ms Left Trim Handle */}
                       <div
                         id={idx === 0 ? 'timeline-v1-trim-start-handle' : undefined}
@@ -2822,11 +2841,25 @@ export default function TimelinePanel({
                         <span className="w-[2px] h-3.5 rounded-full bg-[#0A84FF]/70 group-hover/clip:bg-[#0A84FF] group-hover/trim:bg-white group-hover/trim:h-4 transition-all duration-150" />
                       </div>
 
-                      <span className="text-[11px] font-medium text-white/90 truncate pointer-events-none tabular-nums pl-1">
-                        {v1Clips.length > 1 ? `V1 #${idx + 1} · ` : ''}
-                        {config.video01.fileName} ({clip.sourceStart.toFixed(1)}s–
-                        {clip.sourceEnd.toFixed(1)}s · {clipSpd.toFixed(2)}×)
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0 pl-1 pointer-events-none">
+                        {groupTone && (
+                          <span
+                            style={{
+                              backgroundColor: groupTone.bg,
+                              color: groupTone.text,
+                              borderColor: groupTone.border,
+                            }}
+                            className="px-1 py-[0.5px] rounded border text-[9px] font-mono font-bold leading-none shrink-0"
+                          >
+                            {groupTone.shortLabel}
+                          </span>
+                        )}
+                        <span className="text-[11px] font-medium text-white/90 truncate tabular-nums">
+                          {v1Clips.length > 1 ? `V1 #${idx + 1} · ` : ''}
+                          {config.video01.fileName} ({clip.sourceStart.toFixed(1)}s–
+                          {clip.sourceEnd.toFixed(1)}s · {clipSpd.toFixed(2)}×)
+                        </span>
+                      </div>
 
                       <span className="text-[10px] font-mono tabular-nums text-[#5AC8FA] pointer-events-none shrink-0 pr-1">
                         {clipDur.toFixed(1)}s
@@ -2891,6 +2924,7 @@ export default function TimelinePanel({
                   const clipDur = Math.max(0.2, effEnd - effStart);
                   const clipSpd = clip.speed ?? config.bgm.speed;
                   const clipVol = clip.volume ?? config.bgm.volume;
+                  const groupTone = getGroupBadgeTone(clip.groupId);
                   const totalBgmSrc = Math.max(0.2, config.bgm.duration || clip.sourceEnd || 1);
                   const startIdx = Math.floor(
                     clamp(clip.sourceStart / totalBgmSrc, 0, 0.98) * waveformPeaks.length
@@ -2928,6 +2962,12 @@ export default function TimelinePanel({
                               : 'cursor-pointer bg-[#102330]/92 border-[#0A84FF]/28 hover:bg-[#142A3A]/95 hover:border-[#0A84FF]/54'
                       }`}
                     >
+                      {groupTone && (
+                        <div
+                          style={{ backgroundColor: groupTone.border }}
+                          className="absolute inset-x-1.5 top-0 h-[2px] rounded-b-full opacity-90 pointer-events-none z-20"
+                        />
+                      )}
                       {/* Instant 0ms Left Trim Handle */}
                       <div
                         id={idx === 0 ? 'timeline-bgm-trim-start-handle' : undefined}
@@ -2950,11 +2990,25 @@ export default function TimelinePanel({
                       </div>
 
                       <div className="flex items-center justify-between text-[10px] text-white/85 z-10 pointer-events-none pt-0.5 pl-1 pr-1 tabular-nums">
-                        <span className="truncate font-medium">
-                          {bgmClips.length > 1 ? `#${idx + 1} · ` : ''}
-                          {config.bgm.fileName} ({clipSpd.toFixed(2)}× · {Math.round(clipVol * 100)}
-                          %)
-                        </span>
+                        <div className="flex items-center gap-1 min-w-0">
+                          {groupTone && (
+                            <span
+                              style={{
+                                backgroundColor: groupTone.bg,
+                                color: groupTone.text,
+                                borderColor: groupTone.border,
+                              }}
+                              className="px-1 py-[0.5px] rounded border text-[8.5px] font-mono font-bold leading-none shrink-0"
+                            >
+                              {groupTone.shortLabel}
+                            </span>
+                          )}
+                          <span className="truncate font-medium">
+                            {bgmClips.length > 1 ? `#${idx + 1} · ` : ''}
+                            {config.bgm.fileName} ({clipSpd.toFixed(2)}× · {Math.round(clipVol * 100)}
+                            %)
+                          </span>
+                        </div>
                         <span className="font-mono text-white/55 shrink-0 ml-1">
                           {clipDur.toFixed(2)}s
                         </span>

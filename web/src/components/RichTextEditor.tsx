@@ -241,6 +241,20 @@ function populateEditorDom(
     el.style.color = color;
     el.style.fontFamily = `"${family}", var(--font-montserrat), sans-serif`;
     el.style.fontSize = `${displayPx}px`;
+    if (span.alpha !== undefined && Number.isFinite(span.alpha)) {
+      el.style.opacity = String(Math.max(0.15, Math.min(1, span.alpha)));
+    }
+    if (span.letterSpacing !== undefined && Number.isFinite(span.letterSpacing)) {
+      el.style.letterSpacing = `${(span.letterSpacing * 0.35).toFixed(2)}px`;
+    }
+    if (span.baselineShift !== undefined && Number.isFinite(span.baselineShift) && Math.abs(span.baselineShift) > 0.1) {
+      el.style.position = 'relative';
+      el.style.top = `${Math.max(-8, Math.min(8, span.baselineShift * 0.35)).toFixed(1)}px`;
+    }
+    if (span.glowEnabled !== false && (span.glowColor || (span.glowIntensity && span.glowIntensity > 0))) {
+      const gc = span.glowColor || color;
+      el.style.textShadow = `0 0 8px ${gc}`;
+    }
     if (baseStyle.textCase === 'uppercase') {
       el.style.textTransform = 'uppercase';
     } else if (baseStyle.textCase === 'lowercase') {

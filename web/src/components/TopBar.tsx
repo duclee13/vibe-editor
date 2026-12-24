@@ -2,6 +2,7 @@
 
 import React from 'react';
 import {
+  ArrowLeft,
   ChevronDown,
   Crop,
   Film,
@@ -10,6 +11,7 @@ import {
   PanelRight,
   Redo2,
   Share,
+  Type,
   Undo2,
 } from 'lucide-react';
 import { ProjectConfig } from '../../../shared/schema';
@@ -97,30 +99,49 @@ export default function TopBar({
         </button>
       </div>
 
-      {/* Center: Clean 2-Tab Sliding Glass Apple Segmented Control (Workspace | Cài đặt) */}
+      {/* Center: Clean 2-Tab Sliding Glass Apple Segmented Control (Workspace | Cài đặt) or LyEd Back Bridge */}
       <div className="shrink-0">
-        <SegmentedControl<StudioMainTab>
-          ariaLabel="Chế độ làm việc"
-          size="sm"
-          value={activeMainTab}
-          onChange={onMainTabChange}
-          options={[
-            {
-              value: 'workspace',
-              id: 'topbar-tab-workspace',
-              label: 'Workspace',
-              icon: <Layout className="w-3.5 h-3.5 hidden sm:block" strokeWidth={1.75} />,
-              title: 'Không gian dựng chính',
-            },
-            {
-              value: 'settings',
-              id: 'topbar-tab-settings',
-              label: 'Cài đặt',
-              icon: <Crop className="w-3.5 h-3.5 hidden sm:block" strokeWidth={1.75} />,
-              title: 'Căn khung 145:108 & Dải nhạc Hàng 2/5',
-            },
-          ]}
-        />
+        {activeMainTab === 'lyed' ? (
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              id="topbar-back-to-workspace-btn"
+              type="button"
+              onClick={() => onMainTabChange('workspace')}
+              title="Quay lại không gian dựng chính"
+              className="h-[30px] px-2.5 sm:px-3 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.10] shadow-apple-sm text-[12px] sm:text-[12.5px] font-medium text-white/95 hover:text-white flex items-center gap-1.5 whitespace-nowrap transition-[transform,background-color,border-color,color] duration-150"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 text-[#0A84FF]" strokeWidth={2} />
+              <span>Quay lại Workspace</span>
+            </button>
+            <div className="hidden sm:flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[#0A84FF]/14 border border-[#0A84FF]/30 text-[11px] font-semibold tracking-[-0.01em] text-[#64D2FF] whitespace-nowrap">
+              <Type className="w-3 h-3 text-[#0A84FF]" strokeWidth={2} />
+              <span>LyEd · Lyrics Editor</span>
+            </div>
+          </div>
+        ) : (
+          <SegmentedControl<'workspace' | 'settings'>
+            ariaLabel="Chế độ làm việc"
+            size="sm"
+            value={activeMainTab}
+            onChange={(tab) => onMainTabChange(tab)}
+            options={[
+              {
+                value: 'workspace',
+                id: 'topbar-tab-workspace',
+                label: 'Workspace',
+                icon: <Layout className="w-3.5 h-3.5 hidden sm:block" strokeWidth={1.75} />,
+                title: 'Không gian dựng chính',
+              },
+              {
+                value: 'settings',
+                id: 'topbar-tab-settings',
+                label: 'Cài đặt',
+                icon: <Crop className="w-3.5 h-3.5 hidden sm:block" strokeWidth={1.75} />,
+                title: 'Căn khung 145:108 & Dải nhạc Hàng 2/5',
+              },
+            ]}
+          />
+        )}
       </div>
 
       {/* Right: Tactile Undo/Redo Capsule + Primary Xuất Video Pill */}

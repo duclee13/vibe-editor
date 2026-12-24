@@ -2,6 +2,7 @@
 
 import React, { useRef } from 'react';
 import {
+  ArrowUpRight,
   Copy,
   Crop,
   FileAudio,
@@ -70,6 +71,7 @@ interface LeftPanelProps {
   onUploadVideo02: (file: File) => void;
   onLoadSyntheticDemo: () => void;
   onOpenTapSync: () => void;
+  onOpenLyEd?: () => void;
   onDuplicateSegmentById: (segmentId: string) => void;
   onAddPersistentLane: () => void;
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
@@ -95,6 +97,7 @@ export default function LeftPanel({
   onUploadVideo02,
   onLoadSyntheticDemo,
   onOpenTapSync,
+  onOpenLyEd,
   onDuplicateSegmentById,
   onAddPersistentLane,
   onUpdateConfig,
@@ -542,6 +545,20 @@ export default function LeftPanel({
         {/* ================= TAB 2: LYRICS ================= */}
         {activeTab === 'lyrics' && (
           <>
+            {onOpenLyEd && (
+              <button
+                id="left-open-lyed-btn"
+                type="button"
+                onClick={onOpenLyEd}
+                title="Mở không gian chuyên dụng Lyrics Editor (LyEd)"
+                className="w-full h-9 rounded-[9px] bg-gradient-to-b from-[#2094FF] to-[#0A84FF] hover:from-[#36A0FF] hover:to-[#1C8FFF] active:scale-[0.98] text-white font-semibold text-[12.5px] tracking-[-0.01em] flex items-center justify-center gap-1.5 shadow-[0_3px_12px_rgba(10,132,255,0.32),inset_0_1px_0_rgba(255,255,255,0.22)] transition-[transform,background-color,box-shadow] duration-150"
+              >
+                <Type className="w-3.5 h-3.5" strokeWidth={2} />
+                <span>Mở LyEd →</span>
+                <ArrowUpRight className="w-3.5 h-3.5 opacity-85" strokeWidth={2} />
+              </button>
+            )}
+
             <div className="flex items-center gap-1.5">
               <button
                 id="left-open-tapsync-btn"

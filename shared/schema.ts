@@ -42,6 +42,54 @@ export const MUSIC_BAR_TOTAL_ROWS = 5;
 export const MUSIC_BAR_ROW_TOP_NORM = 0.2;
 export const MUSIC_BAR_ROW_HEIGHT_NORM = 0.2;
 
+export type LyricTimingGranularity = 'word' | 'phrase' | 'line';
+export type LyricColorPreset =
+  | 'all-white'
+  | 'white-red-accent'
+  | 'all-red'
+  | 'white-to-red'
+  | 'custom';
+
+export interface TextGlowStyle {
+  enabled?: boolean;
+  color?: string;
+  /** 0..100 glow blur/spread radius */
+  blur?: number;
+  /** 0..100 glow intensity */
+  intensity?: number;
+}
+
+/**
+ * Character / word / sub-line rich-text override indexed strictly by Unicode code points
+ * against the object's plain text string (`[start, end)`). Unstyled characters inherit the
+ * parent object's base style cleanly while preserving Vietnamese diacritics.
+ */
+export interface LyricStyleSpan {
+  start: number;
+  end: number;
+  color?: string;
+  size?: number;
+  fontFamily?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  glow?: TextGlowStyle;
+  /** 0..1 character/span opacity override */
+  alpha?: number;
+  /** px @1080p per-span letter-spacing override */
+  letterSpacing?: number;
+  /** px @1080p vertical baseline shift (+down / -up) */
+  baselineShift?: number;
+}
+
+export interface LyricAnimationSpec {
+  revealMode: RevealMode;
+  direction: EntryDirection;
+  fadeIn: number;
+  fadeOut: number;
+  easing: [number, number, number, number];
+}
+
 export interface TextSpan {
   text: string;
   bold?: boolean;
@@ -50,10 +98,17 @@ export interface TextSpan {
   color?: string;
   fontFamily?: string;
   fontSize?: number;
+  glowEnabled?: boolean;
   glowAuto?: boolean;
   glowColor?: string;
   glowIntensity?: number;
   glowSpread?: number;
+  /** 0..1 character/span opacity override */
+  alpha?: number;
+  /** px @1080p per-span letter-spacing override */
+  letterSpacing?: number;
+  /** px @1080p vertical baseline shift (+down / -up) */
+  baselineShift?: number;
 }
 
 export interface CustomFontAsset {
@@ -138,6 +193,8 @@ export interface LyricStyleConfig {
 export interface LyricWord {
   text: string;
   startTime: number | null;
+  /** Optional shared phrase identifier when words are grouped into 1 beat (`Phrase` mode) */
+  phraseId?: string | null;
 }
 
 export interface LyricLine {
@@ -156,8 +213,12 @@ export interface LyricLine {
 
 export interface LyricSegment {
   id: string;
+  /** Optional persistent same-type group ID assigned via Ctrl+G / cleared via Ctrl+Shift+G */
+  groupId?: string | null;
   startTime: number;
   endTime: number;
+  /** Canonical line end timestamp mirrored with `endTime` for LyEd line-first clips */
+  lineEndTime?: number;
   /**
    * Explicit timeline depth lane (0 = topmost lane on timeline = drawn ON TOP of higher numbers).
    */
@@ -166,7 +227,11 @@ export interface LyricSegment {
    * Optional vertical center position (0..1) on canvas; defaults to 0.78 when omitted/null.
    */
   yNormalized?: number | null;
+  /** Tap-sync beat granularity for this text object (default 'word') */
+  timingGranularity?: LyricTimingGranularity;
   colorMode: LyricColorMode;
+  /** High-level LyEd line color preset mirrored with `colorMode` & `accentColor` */
+  colorPreset?: LyricColorPreset;
   accentColor: string;              // mặc định '#D93838'
   colorTransitionProgress: number;  // 0..1 cho white-to-accent
   colorTransitionDuration: number;  // giây
@@ -175,8 +240,15 @@ export interface LyricSegment {
   customGlowColor?: string;         // dùng khi glowMode === 'custom'
   fontScale: number;
   style?: LyricStyleConfig;
+  /** Structured animation spec synchronized with `style` & `lines[0]` */
+  animation?: LyricAnimationSpec;
+  /** Code-point indexed per-character / per-word / sub-line style overrides against full text */
+  styleSpans?: Array<LyricStyleSpan>;
   lines: Array<LyricLine>;
 }
+
+/** First-class alias for dedicated Lyrics Editor (`LyEd`) line-first text objects. */
+export type LyricTextObject = LyricSegment;
 
 export interface CropRect {
   x: number;
@@ -714,6 +786,8 @@ export type MediaTrackKind = 'bgm' | 'video01' | 'video02' | 'header';
  */
 export interface TimelineMediaClip {
   id: string;
+  /** Optional persistent same-type group ID assigned via Ctrl+G / cleared via Ctrl+Shift+G */
+  groupId?: string | null;
   /** Start timestamp on master timeline in seconds (>= 0) */
   timelineStart: number;
   /** End timestamp on master timeline in seconds (> timelineStart) */
@@ -1127,6 +1201,9 @@ export function sanitizeMediaClips(
         sourceStart: Number(srcStart.toFixed(3)),
         sourceEnd: Number(srcEnd.toFixed(3)),
       };
+      if (typeof c.groupId === 'string' && c.groupId.trim().length > 0) {
+        next.groupId = c.groupId.trim();
+      }
       if (typeof c.speed === 'number' && Number.isFinite(c.speed)) {
         next.speed = Number(Math.max(0.25, Math.min(4, c.speed)).toFixed(3));
       }
@@ -1714,10 +1791,14 @@ export function spansHaveEqualStyle(a: TextSpan, b: TextSpan): boolean {
     a.color === b.color &&
     a.fontFamily === b.fontFamily &&
     a.fontSize === b.fontSize &&
+    a.glowEnabled === b.glowEnabled &&
     a.glowAuto === b.glowAuto &&
     a.glowColor === b.glowColor &&
     a.glowIntensity === b.glowIntensity &&
-    a.glowSpread === b.glowSpread
+    a.glowSpread === b.glowSpread &&
+    a.alpha === b.alpha &&
+    a.letterSpacing === b.letterSpacing &&
+    a.baselineShift === b.baselineShift
   );
 }
 
@@ -1860,6 +1941,9 @@ export function syncLineTextAndWordsFromSpans(
     words: tokens.map((tok, idx) => ({
       text: tok,
       startTime: line.words[idx]?.text === tok ? line.words[idx]?.startTime ?? null : null,
+      ...(line.words[idx]?.text === tok && line.words[idx]?.phraseId
+        ? { phraseId: line.words[idx]?.phraseId }
+        : {}),
     })),
   };
 }
@@ -1890,7 +1974,7 @@ export function joinLinesToUnifiedSpans(
 /**
  * Splits a unified multi-line `TextSpan[]` on `\n` back into `LyricLine[]`,
  * preserving every newline (including trailing empty lines while pressing Enter!)
- * and retaining existing Tap-Sync timestamps for matching words.
+ * and retaining existing Tap-Sync timestamps & phrase groupings for matching words.
  */
 export function splitUnifiedSpansToLines(
   unifiedSpans: TextSpan[],
@@ -1934,6 +2018,9 @@ export function splitUnifiedSpansToLines(
           text: tok,
           startTime:
             prev.words[wIdx]?.text === tok ? prev.words[wIdx]?.startTime ?? null : null,
+          ...(prev.words[wIdx]?.text === tok && prev.words[wIdx]?.phraseId
+            ? { phraseId: prev.words[wIdx]?.phraseId }
+            : {}),
         })),
       };
     }
@@ -1947,13 +2034,379 @@ export function splitUnifiedSpansToLines(
     return {
       ...created,
       spans: merged,
-      revealMode: style?.animIn.preset === 'kinetic-word' ? 'word-by-word' : 'line-by-line',
+      revealMode:
+        prevLines[0]?.revealMode ??
+        (style?.animIn.preset === 'kinetic-word' ? 'word-by-word' : 'line-by-line'),
       entryDuration: style?.perWordInDuration ?? DEFAULT_CUSTOM_TEXT_FADE_IN,
       entryDirection: style?.animIn.direction ?? 'none',
       entryDistance: style?.animIn.distance ?? 24,
       exitDuration: style?.totalOutDuration ?? DEFAULT_CUSTOM_TEXT_FADE_OUT,
     };
   });
+}
+
+/**
+ * Converts a unified multi-line `TextSpan[]` array into compact code-point indexed
+ * `LyricStyleSpan[]` (`{ start, end, ...overrides }`) containing ONLY characters that
+ * actually override at least one style property relative to the parent object.
+ */
+export function textSpansToStyleSpans(unifiedSpans: TextSpan[]): LyricStyleSpan[] {
+  const out: LyricStyleSpan[] = [];
+  let cursor = 0;
+  for (const sp of mergeAdjacentSpans(unifiedSpans)) {
+    if (!sp || !sp.text) continue;
+    const len = Array.from(sp.text).length;
+    const start = cursor;
+    const end = cursor + len;
+    cursor = end;
+
+    const entry: LyricStyleSpan = { start, end };
+    let hasOverride = false;
+
+    if (sp.color !== undefined) {
+      entry.color = sp.color;
+      hasOverride = true;
+    }
+    if (sp.fontSize !== undefined && Number.isFinite(sp.fontSize) && sp.fontSize > 0) {
+      entry.size = sp.fontSize;
+      hasOverride = true;
+    }
+    if (sp.fontFamily !== undefined && sp.fontFamily.trim().length > 0) {
+      entry.fontFamily = sp.fontFamily;
+      hasOverride = true;
+    }
+    if (sp.bold !== undefined) {
+      entry.bold = sp.bold;
+      hasOverride = true;
+    }
+    if (sp.italic !== undefined) {
+      entry.italic = sp.italic;
+      hasOverride = true;
+    }
+    if (sp.underline !== undefined) {
+      entry.underline = sp.underline;
+      hasOverride = true;
+    }
+    if (
+      sp.glowEnabled !== undefined ||
+      sp.glowColor !== undefined ||
+      sp.glowSpread !== undefined ||
+      sp.glowIntensity !== undefined
+    ) {
+      entry.glow = {
+        ...(sp.glowEnabled !== undefined ? { enabled: sp.glowEnabled } : {}),
+        ...(sp.glowColor !== undefined ? { color: sp.glowColor } : {}),
+        ...(sp.glowSpread !== undefined ? { blur: sp.glowSpread } : {}),
+        ...(sp.glowIntensity !== undefined ? { intensity: sp.glowIntensity } : {}),
+      };
+      hasOverride = true;
+    }
+    if (sp.alpha !== undefined && Number.isFinite(sp.alpha)) {
+      entry.alpha = Number(Math.max(0, Math.min(1, sp.alpha)).toFixed(3));
+      hasOverride = true;
+    }
+    if (sp.letterSpacing !== undefined && Number.isFinite(sp.letterSpacing)) {
+      entry.letterSpacing = Number(sp.letterSpacing.toFixed(2));
+      hasOverride = true;
+    }
+    if (sp.baselineShift !== undefined && Number.isFinite(sp.baselineShift)) {
+      entry.baselineShift = Number(sp.baselineShift.toFixed(2));
+      hasOverride = true;
+    }
+
+    if (hasOverride && end > start) {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+/**
+ * Hydrates a plain text string + code-point indexed `LyricStyleSpan[]` back into
+ * contiguous `TextSpan[]` runs safely preserving Vietnamese diacritics.
+ */
+export function styleSpansToTextSpans(
+  plainText: string,
+  styleSpans?: LyricStyleSpan[]
+): TextSpan[] {
+  const chars = Array.from(plainText || '');
+  if (chars.length === 0) return [];
+  if (!Array.isArray(styleSpans) || styleSpans.length === 0) {
+    return [{ text: plainText }];
+  }
+
+  const cells: Array<{ ch: string; style: Omit<TextSpan, 'text'> }> = chars.map((ch) => ({
+    ch,
+    style: {},
+  }));
+
+  for (const span of styleSpans) {
+    if (!span || !Number.isFinite(span.start) || !Number.isFinite(span.end)) continue;
+    const lo = Math.max(0, Math.min(chars.length, Math.floor(span.start)));
+    const hi = Math.max(lo, Math.min(chars.length, Math.floor(span.end)));
+    for (let i = lo; i < hi; i++) {
+      const st = cells[i].style;
+      if (span.color !== undefined) st.color = span.color;
+      if (span.size !== undefined && Number.isFinite(span.size) && span.size > 0) {
+        st.fontSize = span.size;
+      }
+      if (span.fontFamily !== undefined) st.fontFamily = span.fontFamily;
+      if (span.bold !== undefined) st.bold = span.bold;
+      if (span.italic !== undefined) st.italic = span.italic;
+      if (span.underline !== undefined) st.underline = span.underline;
+      if (span.glow) {
+        if (span.glow.enabled !== undefined) st.glowEnabled = span.glow.enabled;
+        if (span.glow.color !== undefined) {
+          st.glowColor = span.glow.color;
+          st.glowAuto = false;
+        }
+        if (span.glow.blur !== undefined && Number.isFinite(span.glow.blur)) {
+          st.glowSpread = span.glow.blur;
+        }
+        if (span.glow.intensity !== undefined && Number.isFinite(span.glow.intensity)) {
+          st.glowIntensity = span.glow.intensity;
+        }
+      }
+      if (span.alpha !== undefined && Number.isFinite(span.alpha)) {
+        st.alpha = Math.max(0, Math.min(1, span.alpha));
+      }
+      if (span.letterSpacing !== undefined && Number.isFinite(span.letterSpacing)) {
+        st.letterSpacing = span.letterSpacing;
+      }
+      if (span.baselineShift !== undefined && Number.isFinite(span.baselineShift)) {
+        st.baselineShift = span.baselineShift;
+      }
+    }
+  }
+
+  return mergeAdjacentSpans(cells.map((c) => ({ text: c.ch, ...c.style })));
+}
+
+export function getSegmentPlainText(segment: Pick<LyricSegment, 'lines'>): string {
+  return (segment.lines || []).map((l) => l.text).join('\n');
+}
+
+/**
+ * Synchronizes `segment.styleSpans` from its current `lines[].spans` so both representations
+ * remain 100% consistent across Web Preview, LyEd Rich-Text Inspector, and 4K Skia Export.
+ */
+export function syncSegmentStyleSpans(segment: LyricSegment): LyricSegment {
+  const unified = joinLinesToUnifiedSpans(segment.lines);
+  return {
+    ...segment,
+    lineEndTime: segment.endTime,
+    styleSpans: textSpansToStyleSpans(unified),
+  };
+}
+
+/**
+ * Parses a line optionally containing `[phrase words]` square-bracket markers into
+ * clean display text (brackets stripped) and `LyricWord[]` with shared `phraseId`s.
+ */
+export function parsePhraseBracketLine(rawLine: string): {
+  cleanText: string;
+  words: LyricWord[];
+  hasPhrases: boolean;
+} {
+  const words: LyricWord[] = [];
+  let hasPhrases = false;
+  let phraseCounter = 0;
+
+  const regex = /\[([^\[\]]+)\]|([^\s\[\]]+)/g;
+  let match: RegExpExecArray | null = regex.exec(rawLine);
+  while (match) {
+    if (match[1] !== undefined) {
+      const innerTokens = tokenizeWords(match[1]);
+      if (innerTokens.length > 0) {
+        phraseCounter += 1;
+        const pid = innerTokens.length > 1 ? `ph-${phraseCounter}` : null;
+        if (pid) hasPhrases = true;
+        for (const tok of innerTokens) {
+          words.push({
+            text: tok,
+            startTime: null,
+            ...(pid ? { phraseId: pid } : {}),
+          });
+        }
+      }
+    } else if (match[2] !== undefined) {
+      words.push({ text: match[2], startTime: null });
+    }
+    match = regex.exec(rawLine);
+  }
+
+  const cleanText = words.map((w) => w.text).join(' ');
+  return { cleanText, words, hasPhrases };
+}
+
+export const DEFAULT_LYED_WORD_FADE_IN = 0.35;
+export const DEFAULT_LYED_LINE_FADE_OUT = 0.3;
+
+export function resolveLyricColorPreset(segment: LyricSegment): LyricColorPreset {
+  if (segment.colorPreset) return segment.colorPreset;
+  if (segment.style?.color && segment.style.color.toUpperCase() !== '#FFFFFF') {
+    return 'custom';
+  }
+  switch (segment.colorMode) {
+    case 'white-all':
+      return 'all-white';
+    case 'white-accent':
+      return 'white-red-accent';
+    case 'accent-all':
+      return 'all-red';
+    case 'white-to-accent':
+      return 'white-to-red';
+    default:
+      return 'all-white';
+  }
+}
+
+export function createLyEdDefaultStyle(
+  partial?: Partial<LyricStyleConfig>,
+  clipDuration = 3.2
+): LyricStyleConfig {
+  const base = createDefaultLyricStyle(
+    {
+      fontFamily: 'Montserrat',
+      fontSize: 38,
+      bold: true,
+      align: 'center',
+      xNormalized: 0.5,
+      yNormalized: 0.78,
+      opacity: 100,
+      letterSpacing: 0,
+      lineHeight: 1.44,
+      glowEnabled: true,
+      autoGlow: true,
+      glowColor: '#FFFFFF',
+      glowIntensity: 30,
+      glowSpread: 80,
+      totalInDuration: Math.min(DEFAULT_LYED_WORD_FADE_IN, Math.max(0.1, clipDuration * 0.45)),
+      perWordInDuration: DEFAULT_LYED_WORD_FADE_IN,
+      totalOutDuration: Math.min(DEFAULT_LYED_LINE_FADE_OUT, Math.max(0, clipDuration * 0.4)),
+      animIn: {
+        preset: 'slide',
+        duration: DEFAULT_LYED_WORD_FADE_IN,
+        direction: 'left', // glides smoothly Left-to-Right (→)
+        distance: 22,
+        startScale: 1,
+        endScale: 1,
+        wordStaggerMs: 0,
+        easing: 'expo-out', // cubic-bezier(0.16, 1, 0.3, 1)
+        easingIntensity: 100,
+        motionBlur: 0,
+      },
+      animOut: {
+        preset: 'fade',
+        duration: DEFAULT_LYED_LINE_FADE_OUT,
+        direction: 'none',
+        distance: 14,
+        startScale: 1,
+        endScale: 1,
+        wordStaggerMs: 0,
+        easing: 'smooth',
+        easingIntensity: 75,
+      },
+      ...partial,
+    },
+    { startTime: 0, endTime: clipDuration }
+  );
+  return base;
+}
+
+/**
+ * Creates a line-first `LyricTextObject` for the dedicated Lyrics Editor (`LyEd`)
+ * with default Word-by-Word reveal, Left-to-Right (`→`) `cubic-bezier(0.16, 1, 0.3, 1)`
+ * horizontal glide + opacity fade-in, and `0.30s` smooth line fade-out.
+ */
+export function createLyEdTextObject(params: {
+  id?: string;
+  rawText: string;
+  startTime: number;
+  endTime: number;
+  laneIndex?: number;
+  granularity?: LyricTimingGranularity;
+  colorPreset?: LyricColorPreset;
+  accentColor?: string;
+  styleTemplate?: Partial<LyricStyleConfig>;
+  groupId?: string | null;
+}): LyricTextObject {
+  const safeStart = Number(Math.max(0, params.startTime).toFixed(3));
+  const safeEnd = Number(Math.max(safeStart + 0.35, params.endTime).toFixed(3));
+  const clipDur = safeEnd - safeStart;
+  const id =
+    params.id ||
+    `lyr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+  const rawLines = (params.rawText || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n');
+  const effectiveRawLines = rawLines.length > 0 ? rawLines : [''];
+  const granularity = params.granularity ?? 'word';
+  const revealMode: RevealMode = granularity === 'line' ? 'line-by-line' : 'word-by-word';
+  const style = createLyEdDefaultStyle(params.styleTemplate, clipDur);
+  const perLineDur = Math.max(0.25, Number((clipDur / effectiveRawLines.length).toFixed(3)));
+
+  const lines: LyricLine[] = effectiveRawLines.map((lnText, idx) => {
+    const parsed = parsePhraseBracketLine(lnText);
+    const clean = parsed.cleanText || lnText.trim();
+    const lnStart = Number((safeStart + idx * perLineDur).toFixed(3));
+    return {
+      id: `${id}-l${idx + 1}`,
+      text: clean,
+      spans: clean ? [{ text: clean }] : [],
+      words: parsed.words,
+      revealMode,
+      manualStartTime: lnStart,
+      manualDuration: perLineDur,
+      entryDuration: style.perWordInDuration,
+      entryDirection: style.animIn.direction,
+      entryDistance: style.animIn.distance,
+      exitDuration: style.totalOutDuration,
+    };
+  });
+
+  const colorPreset = params.colorPreset ?? 'all-white';
+  const accentColor = params.accentColor || '#D93838';
+  const colorMode: LyricColorMode =
+    colorPreset === 'white-red-accent'
+      ? 'white-accent'
+      : colorPreset === 'all-red'
+        ? 'accent-all'
+        : colorPreset === 'white-to-red'
+          ? 'white-to-accent'
+          : 'white-all';
+
+  return {
+    id,
+    ...(params.groupId ? { groupId: params.groupId } : {}),
+    startTime: safeStart,
+    endTime: safeEnd,
+    lineEndTime: safeEnd,
+    laneIndex: Math.max(0, Math.floor(params.laneIndex ?? 0)),
+    yNormalized: style.yNormalized,
+    timingGranularity: granularity,
+    colorMode,
+    colorPreset,
+    accentColor,
+    colorTransitionProgress: 0.5,
+    colorTransitionDuration: 0.35,
+    glowIntensity: style.glowIntensity / 100,
+    glowMode: style.autoGlow ? 'auto' : 'custom',
+    customGlowColor: style.glowColor,
+    fontScale: 1,
+    style,
+    animation: {
+      revealMode,
+      direction: style.animIn.direction,
+      fadeIn: style.perWordInDuration,
+      fadeOut: style.totalOutDuration,
+      easing: [0.16, 1, 0.3, 1],
+    },
+    styleSpans: [],
+    lines,
+  };
 }
 
 export function createDefaultLyricLine(
@@ -1985,7 +2438,7 @@ export function createDefaultLyricLine(
 /**
  * Normalizes any loaded or legacy ProjectConfig (enforcing 1.58% right scrollbar pre-crop,
  * 145:108 primary preset, permanent silent V2-to-V1 crop lock, Row 2 of 5 music bar,
- * rich LyricStyleConfig defaults, explicit laneIndex, and cinematic fadeIn/fadeOut values).
+ * rich LyricStyleConfig defaults, explicit laneIndex, styleSpans, and cinematic fadeIn/fadeOut values).
  */
 export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
   const rawPreset = raw.render?.aspectRatioPreset;
@@ -2015,17 +2468,39 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
 
   const lyrics: LyricSegment[] = (raw.lyrics || []).map((seg) => {
     const style = createDefaultLyricStyle(seg.style, seg);
-    const lines = (seg.lines || []).map((ln) => ({
+    let lines: LyricLine[] = (seg.lines || []).map((ln) => ({
       ...ln,
       spans: ensureLineSpans(ln),
     }));
+
+    // If caller supplied indexed `styleSpans` without hydrated per-line spans, hydrate them cleanly
+    const hasPerLineOverrides = lines.some((ln) =>
+      (ln.spans || []).some((sp) => Object.keys(sp).length > 1)
+    );
+    if (!hasPerLineOverrides && Array.isArray(seg.styleSpans) && seg.styleSpans.length > 0) {
+      const fullPlain = lines.map((l) => l.text).join('\n');
+      const hydratedUnified = styleSpansToTextSpans(fullPlain, seg.styleSpans);
+      lines = splitUnifiedSpansToLines(hydratedUnified, lines, seg.startTime, style);
+    }
+
+    const unified = joinLinesToUnifiedSpans(lines);
+    const derivedStyleSpans = textSpansToStyleSpans(unified);
+    const cleanGroupId =
+      typeof seg.groupId === 'string' && seg.groupId.trim().length > 0
+        ? seg.groupId.trim()
+        : undefined;
+
     return {
       ...seg,
+      ...(cleanGroupId ? { groupId: cleanGroupId } : { groupId: undefined }),
+      lineEndTime: Number.isFinite(seg.lineEndTime) ? seg.lineEndTime : seg.endTime,
       laneIndex:
         typeof seg.laneIndex === 'number' && Number.isFinite(seg.laneIndex) && seg.laneIndex >= 0
           ? Math.floor(seg.laneIndex)
           : 0,
       yNormalized: style.yNormalized,
+      timingGranularity: seg.timingGranularity ?? 'word',
+      colorPreset: resolveLyricColorPreset({ ...seg, style }),
       glowIntensity:
         typeof seg.glowIntensity === 'number' && Number.isFinite(seg.glowIntensity)
           ? seg.glowIntensity
@@ -2033,6 +2508,14 @@ export function normalizeProjectConfig(raw: ProjectConfig): ProjectConfig {
       glowMode: style.autoGlow ? 'auto' : 'custom',
       customGlowColor: style.glowColor || seg.customGlowColor || seg.accentColor || '#D93838',
       style,
+      animation: seg.animation ?? {
+        revealMode: lines[0]?.revealMode ?? 'word-by-word',
+        direction: style.animIn.direction,
+        fadeIn: style.perWordInDuration,
+        fadeOut: style.totalOutDuration,
+        easing: normalizedRender.entryBezier,
+      },
+      styleSpans: derivedStyleSpans,
       lines,
     };
   });

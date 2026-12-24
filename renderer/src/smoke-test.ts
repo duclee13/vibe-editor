@@ -44,6 +44,7 @@ import {
   createDefaultLyricLine,
   createDefaultLyricStyle,
   createDefaultProjectConfig,
+  createLyEdTextObject,
   findActiveClipAtTime,
   getProgramDuration,
   getResolvedBgmClips,
@@ -52,17 +53,21 @@ import {
   getResolvedVideo02Clips,
   normalizeProjectConfig,
   parseEditorialHeaderFromFilename,
+  parsePhraseBracketLine,
 } from '../../shared/schema';
 import {
   deleteMediaTrackClip,
   deleteUnifiedClipGroup,
   duplicateMediaTrackClip,
+  expandSelectionKeysWithGroups,
+  groupSelectedClips,
   moveMediaTrackClip,
   moveUnifiedClipGroup,
   pasteMediaTrackClipAtTime,
   splitMediaTrackClipAtTime,
   trimMediaTrackClipLeft,
   trimMediaTrackClipRight,
+  ungroupSelectedClips,
 } from '../../shared/timeline-utils';
 import {
   HEADER_CASCADE_BASE_DELAY,
@@ -1602,6 +1607,178 @@ async function runSmokeTest(): Promise<void> {
       }
       console.log(
         '[smoke-test] Cross-Type & Cross-Layer Unified Group Move (+1.25s sync, t=0 clamp) & Atomic Batch Delete PASSED.'
+      );
+
+      // 4) LyEd defaults & Phrase bracket parser
+      const lyedPhraseObj = createLyEdTextObject({
+        rawText: 'Thành Đô [ước mơ] đêm',
+        startTime: 2.0,
+        endTime: 5.0,
+        laneIndex: 0,
+        granularity: 'phrase',
+      });
+      if (
+        lyedPhraseObj.animation?.revealMode !== 'word-by-word' ||
+        lyedPhraseObj.animation?.direction !== 'left' ||
+        Math.abs((lyedPhraseObj.animation?.fadeOut ?? 0) - 0.3) > 1e-6 ||
+        lyedPhraseObj.colorPreset !== 'all-white' ||
+        (lyedPhraseObj.styleSpans?.length ?? 0) !== 0
+      ) {
+        throw new Error(
+          `Unexpected createLyEdTextObject defaults: ${JSON.stringify(lyedPhraseObj.animation)} colorPreset=${lyedPhraseObj.colorPreset}`
+        );
+      }
+      const parsedPhrase = parsePhraseBracketLine('Thành Đô [ước mơ] đêm');
+      const uocWord = parsedPhrase.words.find((w) => w.text === 'ước');
+      const moWord = parsedPhrase.words.find((w) => w.text === 'mơ');
+      if (!uocWord?.phraseId || uocWord.phraseId !== moWord?.phraseId) {
+        throw new Error(
+          `parsePhraseBracketLine failed to assign shared phraseId: ${JSON.stringify(parsedPhrase.words)}`
+        );
+      }
+
+      // 5) Two-level rich-text styleSpans Vietnamese Skia parity + NO leaked preview contrast shadow
+      const richBase = createLyEdTextObject({
+        rawText: 'Thành Đô ước mơ đêm',
+        startTime: 1.0,
+        endTime: 5.0,
+        laneIndex: 0,
+        granularity: 'word',
+      });
+      const richStamps = [1.0, 1.3, 1.6, 1.9, 2.2];
+      const richObj = {
+        ...richBase,
+        lines: richBase.lines.map((ln) => ({
+          ...ln,
+          words: ln.words.map((w, idx) => ({ ...w, startTime: richStamps[idx] ?? 2.2 })),
+        })),
+        styleSpans: [
+          {
+            start: 0,
+            end: 8,
+            color: '#FF453A',
+            size: 54,
+            fontFamily: 'UTM Neutra',
+            glow: { enabled: true, color: '#0A84FF', blur: 60, intensity: 75 },
+            alpha: 0.85,
+            letterSpacing: 3,
+            baselineShift: -6,
+          },
+          {
+            start: 9,
+            end: 15,
+            color: '#FFD60A',
+            size: 42,
+            fontFamily: 'Arno Pro',
+            italic: true,
+          },
+        ],
+      };
+      const richCfg = normalizeProjectConfig({
+        ...createDefaultProjectConfig(),
+        lyrics: [richObj],
+        lyricLaneCount: 1,
+      });
+      const richCanvas = createCanvas(960, 720);
+      const richCtx = richCanvas.getContext('2d') as unknown as OverlayCanvasContext;
+      renderOverlayFrame(richCtx, 960, 720, 2.6, richCfg, { lyricsOnly: true });
+      const richData = richCanvas.getContext('2d').getImageData(0, 0, 960, 720).data;
+      let richLit = 0;
+      let redLit = 0;
+      let yellowLit = 0;
+      for (let i = 0; i < richData.length; i += 4) {
+        const r = richData[i];
+        const g = richData[i + 1];
+        const b = richData[i + 2];
+        const a = richData[i + 3];
+        if (a > 40) {
+          richLit++;
+          if (r > 180 && g < 110 && b < 110) redLit++;
+          if (r > 180 && g > 150 && b < 100) yellowLit++;
+        }
+      }
+      if (richLit <= 200 || redLit <= 20 || yellowLit <= 20) {
+        throw new Error(
+          `LyEd rich styleSpans Skia render failed: lit=${richLit}, red=${redLit}, yellow=${yellowLit}`
+        );
+      }
+
+      // Ensure pure white lyric without previewContrastHelperBgHex emits ZERO dark shadow pixels
+      const pureWhiteBase = createLyEdTextObject({
+        rawText: 'Sáng trắng',
+        startTime: 0.5,
+        endTime: 4.0,
+        laneIndex: 0,
+        granularity: 'word',
+      });
+      const pureWhiteObj = {
+        ...pureWhiteBase,
+        style: createDefaultLyricStyle({
+          ...pureWhiteBase.style,
+          autoGlow: false,
+          glowIntensity: 0,
+          shadowOpacity: 0,
+        }),
+        lines: pureWhiteBase.lines.map((ln) => ({
+          ...ln,
+          words: ln.words.map((w, idx) => ({ ...w, startTime: 0.5 + idx * 0.2 })),
+        })),
+      };
+      const whiteCfg = normalizeProjectConfig({
+        ...createDefaultProjectConfig(),
+        lyrics: [pureWhiteObj],
+        lyricLaneCount: 1,
+      });
+      const whiteCanvas = createCanvas(960, 720);
+      const whiteCtx = whiteCanvas.getContext('2d') as unknown as OverlayCanvasContext;
+      renderOverlayFrame(whiteCtx, 960, 720, 1.5, whiteCfg, { lyricsOnly: true });
+      const whiteData = whiteCanvas.getContext('2d').getImageData(0, 0, 960, 720).data;
+      let darkShadowPx = 0;
+      for (let i = 0; i < whiteData.length; i += 4) {
+        if (whiteData[i] < 30 && whiteData[i + 1] < 30 && whiteData[i + 2] < 30 && whiteData[i + 3] > 20) {
+          darkShadowPx++;
+        }
+      }
+      if (darkShadowPx > 0) {
+        throw new Error(
+          `Expected 0 dark contrast-helper shadow pixels in 4K Skia export when previewContrastHelperBgHex is omitted, got ${darkShadowPx}`
+        );
+      }
+
+      // 6) Universal Same-Type Grouping (Ctrl+G / Ctrl+Shift+G)
+      const mcBgm = getResolvedBgmClips(mc);
+      const grpRes = groupSelectedClips(mc, [`bgm:${mcBgm[0].id}`, `bgm:${mcBgm[1].id}`]);
+      if (!grpRes.ok) {
+        throw new Error(`Expected same-type BGM grouping to succeed, got: ${grpRes.message}`);
+      }
+      const groupedBgm = getResolvedBgmClips(grpRes.config);
+      if (!groupedBgm[0].groupId || groupedBgm[0].groupId !== groupedBgm[1].groupId) {
+        throw new Error('groupSelectedClips did not assign shared groupId to both BGM clips');
+      }
+      const expandedKeys = expandSelectionKeysWithGroups(grpRes.config, [`bgm:${mcBgm[0].id}`]);
+      if (expandedKeys.length !== 2) {
+        throw new Error(`expandSelectionKeysWithGroups expected 2 keys, got ${expandedKeys.length}`);
+      }
+      const mixedGrpRes = groupSelectedClips(mixedCfg, [`bgm:${rBgm.id}`, `lyric:${lyr.id}`]);
+      if (
+        mixedGrpRes.ok ||
+        mixedGrpRes.reason !== 'mixed-types' ||
+        mixedGrpRes.message !== 'Chỉ nhóm được các object cùng loại'
+      ) {
+        throw new Error(
+          `Expected mixed-types refusal toast, got: ${JSON.stringify(mixedGrpRes)}`
+        );
+      }
+      const ungrpRes = ungroupSelectedClips(grpRes.config, [`bgm:${mcBgm[0].id}`]);
+      if (!ungrpRes.ok) {
+        throw new Error('ungroupSelectedClips failed on grouped BGM clips');
+      }
+      const ungroupedBgm = getResolvedBgmClips(ungrpRes.config);
+      if (ungroupedBgm[0].groupId || ungroupedBgm[1].groupId) {
+        throw new Error('ungroupSelectedClips did not clear groupId on both BGM clips');
+      }
+      console.log(
+        `[smoke-test] LyEd defaults, Phrase brackets, Rich styleSpans Skia parity (lit=${richLit}, red=${redLit}, yellow=${yellowLit}, darkShadow=${darkShadowPx}) & Ctrl+G grouping PASSED.`
       );
     }
 

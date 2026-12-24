@@ -1054,6 +1054,15 @@ function getOffscreenV2Bar(width: number, height: number): HTMLCanvasElement {
   return offscreenV2Bar;
 }
 
+export interface LivePreviewRenderOptions {
+  /** When true (LyEd solid-background mode), hides Video 01, Video 02, Row 2 Glow, and Header */
+  hideVideoBackground?: boolean;
+  /** Solid backdrop color hex used when hideVideoBackground is true (default '#FFFFFF') */
+  solidBackgroundColor?: string;
+  /** Preview-only contrast safeguard for light text on light solid backgrounds (NEVER baked into 4K export) */
+  enableLightBgContrastHelper?: boolean;
+}
+
 /**
  * Renders the complete live preview frame (100% mathematically identical to 4K Skia renderer).
  */
@@ -1063,8 +1072,36 @@ export function renderLiveCompositePreview(
   height: number,
   timeSec: number,
   config: ProjectConfig,
-  media: PreviewMediaSources
+  media: PreviewMediaSources,
+  options?: LivePreviewRenderOptions
 ): void {
+  if (options?.hideVideoBackground) {
+    const solidBg = options.solidBackgroundColor || '#FFFFFF';
+    ctx.save();
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = solidBg;
+    ctx.fillRect(0, 0, width, height);
+    ctx.restore();
+
+    const mont = getCanvasMontserratFamily();
+    renderOverlayFrame(ctx as unknown as OverlayCanvasContext, width, height, timeSec, config, {
+      fontFamily: mont,
+      fontFamilies: {
+        semiBold: mont,
+        bold: mont,
+        extraBold: mont,
+        familyMap: buildBrowserCanvasFontMap(config),
+      },
+      clearCanvas: false,
+      applyBlackFadeInCanvas: false,
+      skipMusicBarBackdrop: true,
+      lyricsOnly: true,
+      previewContrastHelperBgHex:
+        options.enableLightBgContrastHelper !== false ? solidBg : undefined,
+    });
+    return;
+  }
+
   const scale1080 = width / 1080;
   const envelope = computeTimelineEnvelope(timeSec, config);
 
