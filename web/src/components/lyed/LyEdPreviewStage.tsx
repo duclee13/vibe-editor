@@ -25,6 +25,7 @@ import {
 } from '../../../../shared/schema';
 import {
   OverlayCanvasContext,
+  isLightBackgroundColor,
   layoutLyricSegment,
   normalizeOverlayFonts,
 } from '../../../../shared/overlay-engine';
@@ -46,7 +47,9 @@ import { LYED_SOLID_BG_SWATCHES } from './lyed-helpers';
 
 interface LyEdPreviewStageProps {
   config: ProjectConfig;
-  currentTime: number;
+  initialTime: number;
+  subscribeLiveTime: (listener: (timeSec: number) => void) => () => void;
+  getCurrentTime: () => number;
   programDuration: number;
   isPlaying: boolean;
   isMuted: boolean;
@@ -64,7 +67,7 @@ interface LyEdPreviewStageProps {
   onSelectItem?: (item: SelectedTimelineItem) => void;
   onTogglePlay: () => void;
   onToggleMute: () => void;
-  onSeek: (time: number) => void;
+  onSeek: (time: number, opts?: { scrubbing?: boolean }) => void;
   onStepFrame: (deltaFrames: number) => void;
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
 }
@@ -140,9 +143,11 @@ function applyPatchToSeg(seg: LyricSegment, patch: LivePatch): LyricSegment {
   });
 }
 
-export default function LyEdPreviewStage({
+function LyEdPreviewStage({
   config,
-  currentTime,
+  initialTime,
+  subscribeLiveTime,
+  getCurrentTime,
   programDuration,
   isPlaying,
   isMuted,
@@ -163,16 +168,28 @@ export default function LyEdPreviewStage({
   onStepFrame,
   onUpdateConfig,
 }: LyEdPreviewStageProps) {
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const timecodeSpanRef = useRef<HTMLSpanElement | null>(null);
+  const gizmoBoxRef = useRef<HTMLDivElement | null>(null);
 
-  const [canvasCssSize, setCanvasCssSize] = useState({ width: 0, height: 0 });
+  const [fittedCssSize, setFittedCssSize] = useState({ width: 0, height: 0 });
   const [manip, setManip] = useState<DragManip | null>(null);
   const [livePatch, setLivePatch] = useState<LivePatch | null>(null);
   const [snapGuides, setSnapGuides] = useState({ vertical: false, horizontal: false });
 
   const livePatchRef = useRef<LivePatch | null>(null);
   livePatchRef.current = livePatch;
+
+  const liveTimeRef = useRef<number>(initialTime);
+  const drawRafRef = useRef<number | null>(null);
+  const manipRafRef = useRef<number | null>(null);
+  const pendingManipEventRef = useRef<{
+    clientX: number;
+    clientY: number;
+    altKey: boolean;
+  } | null>(null);
 
   const effectiveConfig = useMemo<ProjectConfig>(() => {
     if (!livePatch) return config;
@@ -189,62 +206,48 @@ export default function LyEdPreviewStage({
     [effectiveConfig]
   );
 
-  // Track rendered canvas CSS size for pixel-accurate gizmo alignment
+  const isLightSolidBg = useMemo(
+    () => hideVideoBackground && isLightBackgroundColor(solidBgColor),
+    [hideVideoBackground, solidBgColor]
+  );
+
+  // Measure available stage container box and fit 145:108 canvas strictly inside (ZERO bottom/side clipping!)
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const syncRect = () => {
-      const rect = canvas.getBoundingClientRect();
-      setCanvasCssSize((prev) =>
-        Math.abs(prev.width - rect.width) < 0.5 && Math.abs(prev.height - rect.height) < 0.5
+    const stage = stageContainerRef.current;
+    if (!stage) return;
+    const aspect = renderSize.width / Math.max(1, renderSize.height);
+
+    const recomputeFit = () => {
+      const style = window.getComputedStyle(stage);
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const availW = Math.max(120, stage.clientWidth - padX);
+      const availH = Math.max(100, stage.clientHeight - padY);
+
+      let w = availW;
+      let h = w / aspect;
+      if (h > availH) {
+        h = availH;
+        w = h * aspect;
+      }
+      const nextW = Math.max(1, Math.floor(w));
+      const nextH = Math.max(1, Math.floor(h));
+      setFittedCssSize((prev) =>
+        Math.abs(prev.width - nextW) < 1 && Math.abs(prev.height - nextH) < 1
           ? prev
-          : { width: rect.width, height: rect.height }
+          : { width: nextW, height: nextH }
       );
     };
-    syncRect();
+
+    recomputeFit();
     if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', syncRect);
-      return () => window.removeEventListener('resize', syncRect);
+      window.addEventListener('resize', recomputeFit);
+      return () => window.removeEventListener('resize', recomputeFit);
     }
-    const obs = new ResizeObserver(syncRect);
-    obs.observe(canvas);
-    return () => obs.disconnect();
-  }, [renderSize.width, renderSize.height]);
-
-  // Render live frame into 145:108 preview canvas
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    if (canvas.width !== renderSize.width || canvas.height !== renderSize.height) {
-      canvas.width = renderSize.width;
-      canvas.height = renderSize.height;
-    }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    renderLiveCompositePreview(
-      ctx,
-      renderSize.width,
-      renderSize.height,
-      currentTime,
-      effectiveConfig,
-      mediaSources,
-      {
-        hideVideoBackground,
-        solidBackgroundColor: solidBgColor,
-        enableLightBgContrastHelper: true,
-      }
-    );
-  }, [
-    currentTime,
-    effectiveConfig,
-    hideVideoBackground,
-    mediaFrameTick,
-    mediaSources,
-    renderSize.height,
-    renderSize.width,
-    solidBgColor,
-  ]);
+    const ro = new ResizeObserver(recomputeFit);
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [renderSize.height, renderSize.width]);
 
   const getMeasureContext = useCallback((): OverlayCanvasContext | null => {
     if (typeof document === 'undefined') return null;
@@ -256,12 +259,12 @@ export default function LyEdPreviewStage({
     return measureCanvasRef.current.getContext('2d') as unknown as OverlayCanvasContext | null;
   }, []);
 
-  // Selection gizmo box for currently selected Text object
+  // Selection gizmo box (NEVER depends on currentTime — zero layoutLyricSegment cost during playback/scrub!)
   const selectedGizmo = useMemo(() => {
     if (
       !selectedSegmentId ||
-      canvasCssSize.width <= 4 ||
-      canvasCssSize.height <= 4
+      fittedCssSize.width <= 4 ||
+      fittedCssSize.height <= 4
     ) {
       return null;
     }
@@ -290,8 +293,8 @@ export default function LyEdPreviewStage({
     const top = layout.bounds.top - padCanvas;
     const bottom = layout.bounds.bottom + padCanvas;
 
-    const sx = canvasCssSize.width / Math.max(1, renderSize.width);
-    const sy = canvasCssSize.height / Math.max(1, renderSize.height);
+    const sx = fittedCssSize.width / Math.max(1, renderSize.width);
+    const sy = fittedCssSize.height / Math.max(1, renderSize.height);
 
     const cssLeft = left * sx;
     const cssTop = top * sy;
@@ -302,7 +305,8 @@ export default function LyEdPreviewStage({
 
     return {
       segmentId: seg.id,
-      isActiveAtTime: currentTime >= seg.startTime - 0.02 && currentTime <= seg.endTime + 0.02,
+      startTime: seg.startTime,
+      endTime: seg.endTime,
       cssLeft,
       cssTop,
       cssWidth,
@@ -315,36 +319,142 @@ export default function LyEdPreviewStage({
       boxCenterOffsetNormX: ((left + right) / 2 - layout.anchorX) / Math.max(1, renderSize.width),
     };
   }, [
-    canvasCssSize.height,
-    canvasCssSize.width,
-    currentTime,
     effectiveConfig,
+    fittedCssSize.height,
+    fittedCssSize.width,
     getMeasureContext,
     renderSize.height,
     renderSize.width,
     selectedSegmentId,
   ]);
 
-  // Pointer drag lifecycle for direct canvas move / scale / rotate with magnetic center snap guides
+  // Keep latest render parameters in a ref for 60fps zero-re-render canvas painting
+  const renderParamsRef = useRef({
+    effectiveConfig,
+    hideVideoBackground,
+    solidBgColor,
+    mediaSources,
+    renderSize,
+    selectedGizmo,
+  });
+  renderParamsRef.current = {
+    effectiveConfig,
+    hideVideoBackground,
+    solidBgColor,
+    mediaSources,
+    renderSize,
+    selectedGizmo,
+  };
+
+  const paintAtTime = useCallback((timeSec: number) => {
+    const canvas = canvasRef.current;
+    const params = renderParamsRef.current;
+    if (canvas) {
+      if (
+        canvas.width !== params.renderSize.width ||
+        canvas.height !== params.renderSize.height
+      ) {
+        canvas.width = params.renderSize.width;
+        canvas.height = params.renderSize.height;
+      }
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        renderLiveCompositePreview(
+          ctx,
+          params.renderSize.width,
+          params.renderSize.height,
+          timeSec,
+          params.effectiveConfig,
+          params.mediaSources,
+          {
+            hideVideoBackground: params.hideVideoBackground,
+            solidBackgroundColor: params.solidBgColor,
+            enableLightBgContrastHelper: true,
+          }
+        );
+      }
+    }
+
+    if (timecodeSpanRef.current) {
+      timecodeSpanRef.current.textContent = formatTimecode(timeSec);
+    }
+
+    if (gizmoBoxRef.current && params.selectedGizmo) {
+      const visible =
+        timeSec >= params.selectedGizmo.startTime - 0.02 &&
+        timeSec <= params.selectedGizmo.endTime + 0.02;
+      gizmoBoxRef.current.style.display = visible ? 'block' : 'none';
+    }
+  }, []);
+
+  // Subscribe to 60fps imperative time ticks (coalesced to 1 RAF per frame — ZERO React re-renders!)
+  useEffect(() => {
+    liveTimeRef.current = getCurrentTime();
+    paintAtTime(liveTimeRef.current);
+
+    const unsubscribe = subscribeLiveTime((nextT) => {
+      liveTimeRef.current = nextT;
+      if (timecodeSpanRef.current) {
+        timecodeSpanRef.current.textContent = formatTimecode(nextT);
+      }
+      if (drawRafRef.current === null) {
+        drawRafRef.current = requestAnimationFrame(() => {
+          drawRafRef.current = null;
+          paintAtTime(liveTimeRef.current);
+        });
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      if (drawRafRef.current !== null) {
+        cancelAnimationFrame(drawRafRef.current);
+        drawRafRef.current = null;
+      }
+    };
+  }, [getCurrentTime, paintAtTime, subscribeLiveTime]);
+
+  // Repaint immediately whenever config, background toggle, solid color, media frame, or size changes
+  useEffect(() => {
+    const t = getCurrentTime();
+    liveTimeRef.current = t;
+    paintAtTime(t);
+  }, [
+    effectiveConfig,
+    getCurrentTime,
+    hideVideoBackground,
+    mediaFrameTick,
+    mediaSources,
+    paintAtTime,
+    renderSize.height,
+    renderSize.width,
+    selectedGizmo,
+    solidBgColor,
+  ]);
+
+  // Pointer drag lifecycle for direct canvas move / scale / rotate with RAF coalescing & safe bounds [0.06..0.92]
   useEffect(() => {
     if (!manip) return;
 
-    const onMove = (e: PointerEvent) => {
+    const flushManip = () => {
+      manipRafRef.current = null;
+      const ev = pendingManipEventRef.current;
+      if (!ev) return;
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 4 || rect.height <= 4) return;
 
       if (manip.mode === 'move') {
-        const dxNorm = (e.clientX - manip.startClientX) / rect.width;
-        const dyNorm = (e.clientY - manip.startClientY) / rect.height;
+        const dxNorm = (ev.clientX - manip.startClientX) / rect.width;
+        const dyNorm = (ev.clientY - manip.startClientY) / rect.height;
 
         let nextX = clamp(manip.origXNorm + dxNorm, 0.04, 0.96);
-        let nextY = clamp(manip.origYNorm + dyNorm, 0.06, 0.95);
+        let nextY = clamp(manip.origYNorm + dyNorm, 0.06, 0.92);
         let snapV = false;
         let snapH = false;
 
-        if (!e.altKey) {
+        if (!ev.altKey) {
           const threshX = CENTER_SNAP_PX / rect.width;
           const threshY = CENTER_SNAP_PX / rect.height;
           const visualCenterX = nextX + manip.boxCenterOffsetNormX;
@@ -358,7 +468,11 @@ export default function LyEdPreviewStage({
           }
         }
 
-        setSnapGuides({ vertical: snapV, horizontal: snapH });
+        setSnapGuides((prev) =>
+          prev.vertical === snapV && prev.horizontal === snapH
+            ? prev
+            : { vertical: snapV, horizontal: snapH }
+        );
         setLivePatch({
           segmentId: manip.segmentId,
           xNormalized: Number(nextX.toFixed(4)),
@@ -370,7 +484,7 @@ export default function LyEdPreviewStage({
       if (manip.mode === 'scale') {
         const currDist = Math.max(
           8,
-          Math.hypot(e.clientX - manip.centerClientX, e.clientY - manip.centerClientY)
+          Math.hypot(ev.clientX - manip.centerClientX, ev.clientY - manip.centerClientY)
         );
         const rawScale = clamp(currDist / Math.max(12, manip.startDist), 0.25, 4.5);
         const nextFontSize = Math.round(clamp(manip.origFontSize * rawScale, 12, 160));
@@ -385,7 +499,7 @@ export default function LyEdPreviewStage({
 
       if (manip.mode === 'rotate') {
         const currAngleDeg =
-          (Math.atan2(e.clientY - manip.pivotClientY, e.clientX - manip.pivotClientX) * 180) /
+          (Math.atan2(ev.clientY - manip.pivotClientY, ev.clientX - manip.pivotClientX) * 180) /
           Math.PI;
         let delta = currAngleDeg - manip.startAngleDeg;
         while (delta > 180) delta -= 360;
@@ -393,13 +507,29 @@ export default function LyEdPreviewStage({
         let nextRot = manip.origRotationDeg + delta;
         while (nextRot > 180) nextRot -= 360;
         while (nextRot < -180) nextRot += 360;
-        if (!e.altKey && Math.abs(nextRot) <= 4) nextRot = 0;
+        if (!ev.altKey && Math.abs(nextRot) <= 4) nextRot = 0;
         else nextRot = Math.round(nextRot * 2) / 2;
         setLivePatch({ segmentId: manip.segmentId, rotationDeg: nextRot });
       }
     };
 
+    const onMove = (e: PointerEvent) => {
+      pendingManipEventRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        altKey: e.altKey,
+      };
+      if (manipRafRef.current === null) {
+        manipRafRef.current = requestAnimationFrame(flushManip);
+      }
+    };
+
     const onEnd = () => {
+      if (manipRafRef.current !== null) {
+        cancelAnimationFrame(manipRafRef.current);
+        manipRafRef.current = null;
+      }
+      pendingManipEventRef.current = null;
       const committed = livePatchRef.current;
       setManip(null);
       setSnapGuides({ vertical: false, horizontal: false });
@@ -418,6 +548,10 @@ export default function LyEdPreviewStage({
     window.addEventListener('pointerup', onEnd);
     window.addEventListener('pointercancel', onEnd);
     return () => {
+      if (manipRafRef.current !== null) {
+        cancelAnimationFrame(manipRafRef.current);
+        manipRafRef.current = null;
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onEnd);
       window.removeEventListener('pointercancel', onEnd);
@@ -434,6 +568,7 @@ export default function LyEdPreviewStage({
 
     const clickX = ((e.clientX - rect.left) / rect.width) * renderSize.width;
     const clickY = ((e.clientY - rect.top) / rect.height) * renderSize.height;
+    const nowT = getCurrentTime();
 
     const mont = getCanvasMontserratFamily();
     const fonts = normalizeOverlayFonts(undefined, mont);
@@ -441,7 +576,7 @@ export default function LyEdPreviewStage({
     const scale1080 = renderSize.width / 1080;
 
     const visibleTopFirst = [...config.lyrics]
-      .filter((s) => currentTime >= s.startTime - 0.02 && currentTime <= s.endTime + 0.02)
+      .filter((s) => nowT >= s.startTime - 0.02 && nowT <= s.endTime + 0.02)
       .sort((a, b) => (a.laneIndex ?? 0) - (b.laneIndex ?? 0));
 
     for (const seg of visibleTopFirst) {
@@ -469,6 +604,11 @@ export default function LyEdPreviewStage({
         localY <= layout.bounds.bottom + pad
       ) {
         e.preventDefault();
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore if synthetic
+        }
         onSelectSegment(seg.id);
         const boxCenterOffsetNormX =
           ((layout.bounds.left + layout.bounds.right) / 2 - layout.anchorX) /
@@ -487,13 +627,18 @@ export default function LyEdPreviewStage({
     }
   };
 
-  const startCornerScale = (e: React.PointerEvent) => {
+  const startCornerScale = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.preventDefault();
     if (!selectedGizmo) return;
     const canvas = canvasRef.current;
     const seg = effectiveConfig.lyrics.find((s) => s.id === selectedGizmo.segmentId);
     if (!canvas || !seg) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     const rect = canvas.getBoundingClientRect();
     const style = createDefaultLyricStyle(seg.style, seg);
     const unrotCx = selectedGizmo.cssLeft + selectedGizmo.cssWidth / 2;
@@ -501,8 +646,10 @@ export default function LyEdPreviewStage({
     const relX = unrotCx - selectedGizmo.pivotCssX;
     const relY = unrotCy - selectedGizmo.pivotCssY;
     const rad = (selectedGizmo.rotationDeg * Math.PI) / 180;
-    const centerClientX = rect.left + selectedGizmo.pivotCssX + relX * Math.cos(rad) - relY * Math.sin(rad);
-    const centerClientY = rect.top + selectedGizmo.pivotCssY + relX * Math.sin(rad) + relY * Math.cos(rad);
+    const centerClientX =
+      rect.left + selectedGizmo.pivotCssX + relX * Math.cos(rad) - relY * Math.sin(rad);
+    const centerClientY =
+      rect.top + selectedGizmo.pivotCssY + relX * Math.sin(rad) + relY * Math.cos(rad);
     const startDist = Math.max(14, Math.hypot(e.clientX - centerClientX, e.clientY - centerClientY));
 
     setManip({
@@ -515,13 +662,18 @@ export default function LyEdPreviewStage({
     });
   };
 
-  const startRotation = (e: React.PointerEvent) => {
+  const startRotation = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.preventDefault();
     if (!selectedGizmo) return;
     const canvas = canvasRef.current;
     const seg = effectiveConfig.lyrics.find((s) => s.id === selectedGizmo.segmentId);
     if (!canvas || !seg) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
     const rect = canvas.getBoundingClientRect();
     const style = createDefaultLyricStyle(seg.style, seg);
     const pivotClientX = rect.left + selectedGizmo.pivotCssX;
@@ -538,12 +690,17 @@ export default function LyEdPreviewStage({
     });
   };
 
+  const initialGizmoVisible =
+    selectedGizmo !== null &&
+    liveTimeRef.current >= selectedGizmo.startTime - 0.02 &&
+    liveTimeRef.current <= selectedGizmo.endTime + 0.02;
+
   return (
     <section
       id="lyed-preview-stage"
       className="flex-1 min-w-0 min-h-0 bg-[#070709] flex flex-col items-center justify-between overflow-hidden select-none relative"
     >
-      {/* Top Frosted LyEd Preview Toolbar: Ẩn nền video + Solid Color Swatches + Contrast Safeguard */}
+      {/* Top Frosted LyEd Preview Toolbar: Ẩn nền video + Solid Color Swatches + Auto-Contrast Pill */}
       <div className="w-full px-3 py-2 border-b border-white/[0.07] bg-[#111114]/88 backdrop-blur-xl flex flex-wrap items-center justify-between gap-2 shrink-0 z-20">
         <div className="flex items-center gap-2.5 flex-wrap">
           <label
@@ -610,12 +767,14 @@ export default function LyEdPreviewStage({
         </div>
 
         <div className="flex items-center gap-2">
-          {hideVideoBackground && (
+          {isLightSolidBg && (
             <span
-              title="Bóng tương phản dịu tự động kích hoạt khi chữ sáng nằm trên nền sáng (chỉ hiển thị khi chỉnh sửa, KHÔNG xuất vào 4K)"
-              className="hidden lg:inline-flex items-center px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] text-[10px] text-[rgba(235,235,245,0.62)]"
+              id="lyed-light-bg-invert-note"
+              title="Chữ màu sáng tự hiển thị bằng màu than đậm #111114 khi nền sáng để dễ chỉnh sửa — màu chữ gốc & bản xuất 4K giữ nguyên 100%"
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.10] text-[10px] text-[rgba(235,235,245,0.72)] whitespace-nowrap"
             >
-              Tương phản Preview · 145:108
+              <span className="w-1.5 h-1.5 rounded-full bg-[#FFD60A] shrink-0" />
+              <span>Tự đảo tối để dễ nhìn trên nền sáng</span>
             </span>
           )}
           {isTapSyncActive && (
@@ -626,17 +785,34 @@ export default function LyEdPreviewStage({
         </div>
       </div>
 
-      {/* Main 145:108 Preview Canvas Stage */}
-      <div className="flex-1 min-h-0 w-full flex items-center justify-center p-2.5 sm:p-4 overflow-hidden">
-        <div className="relative max-w-full max-h-full flex items-center justify-center">
+      {/* Main 145:108 Preview Canvas Stage — ResizeObserver exact aspect fit (ZERO bottom clipping!) */}
+      <div
+        ref={stageContainerRef}
+        className="flex-1 min-h-0 w-full flex items-center justify-center p-2.5 sm:p-4 overflow-hidden"
+      >
+        <div
+          style={
+            fittedCssSize.width > 0
+              ? { width: `${fittedCssSize.width}px`, height: `${fittedCssSize.height}px` }
+              : undefined
+          }
+          className="relative flex items-center justify-center shrink-0"
+        >
           <canvas
             id="lyed-preview-canvas"
             ref={canvasRef}
             onPointerDown={handleCanvasPointerDown}
-            style={{
-              aspectRatio: `${renderSize.width} / ${renderSize.height}`,
-            }}
-            className="max-w-full max-h-[calc(100vh-370px)] md:max-h-full w-auto h-auto rounded-[10px] border border-white/[0.10] shadow-apple-stage bg-black block cursor-default touch-none"
+            style={
+              fittedCssSize.width > 0
+                ? {
+                    width: `${fittedCssSize.width}px`,
+                    height: `${fittedCssSize.height}px`,
+                  }
+                : {
+                    aspectRatio: `${renderSize.width} / ${renderSize.height}`,
+                  }
+            }
+            className="rounded-[10px] border border-white/[0.10] shadow-apple-stage bg-black block cursor-default touch-none"
           />
 
           {/* Magnetic Center Snap Guides */}
@@ -648,9 +824,11 @@ export default function LyEdPreviewStage({
           )}
 
           {/* Direct Manipulation Selection Gizmo for Active Text Object */}
-          {selectedGizmo && selectedGizmo.isActiveAtTime && (
+          {selectedGizmo && (
             <div
+              ref={gizmoBoxRef}
               style={{
+                display: initialGizmoVisible ? 'block' : 'none',
                 left: `${selectedGizmo.cssLeft}px`,
                 top: `${selectedGizmo.cssTop}px`,
                 width: `${selectedGizmo.cssWidth}px`,
@@ -662,6 +840,11 @@ export default function LyEdPreviewStage({
                 if (e.button !== 0) return;
                 e.stopPropagation();
                 e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
                 const seg = effectiveConfig.lyrics.find(
                   (s) => s.id === selectedGizmo.segmentId
                 );
@@ -761,7 +944,7 @@ export default function LyEdPreviewStage({
           </button>
 
           <div className="px-2 font-mono tabular-nums text-[11.5px] text-white/90 flex items-center gap-1">
-            <span>{formatTimecode(currentTime)}</span>
+            <span ref={timecodeSpanRef}>{formatTimecode(initialTime)}</span>
             <span className="text-white/35">/</span>
             <span className="text-white/55">{formatTimecode(programDuration)}</span>
           </div>
@@ -811,3 +994,5 @@ export default function LyEdPreviewStage({
     </section>
   );
 }
+
+export default React.memo(LyEdPreviewStage);

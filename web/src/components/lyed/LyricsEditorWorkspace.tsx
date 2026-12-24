@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Layers, Mic2, Sliders } from 'lucide-react';
 import {
   LyricTimingGranularity,
@@ -23,7 +23,9 @@ import {
 
 interface LyricsEditorWorkspaceProps {
   config: ProjectConfig;
-  currentTime: number;
+  initialTime: number;
+  subscribeLiveTime: (listener: (timeSec: number) => void) => () => void;
+  getCurrentTime: () => number;
   programDuration: number;
   timelineLimit: number;
   isPlaying: boolean;
@@ -64,7 +66,7 @@ interface LyricsEditorWorkspaceProps {
   onStartPlayback: () => void;
   onPausePlayback: () => void;
   onToggleMute: () => void;
-  onSeek: (time: number) => void;
+  onSeek: (time: number, opts?: { scrubbing?: boolean }) => void;
   onStepFrame: (deltaFrames: number) => void;
   getTrueBgmTimelineTime: () => number;
   onUploadCustomFont: (file: File) => Promise<string | null>;
@@ -73,9 +75,11 @@ interface LyricsEditorWorkspaceProps {
 
 type MobileLyEdPane = 'tap' | 'timeline' | 'inspector';
 
-export default function LyricsEditorWorkspace({
+function LyricsEditorWorkspace({
   config,
-  currentTime,
+  initialTime,
+  subscribeLiveTime,
+  getCurrentTime,
   programDuration,
   timelineLimit,
   isPlaying,
@@ -125,6 +129,39 @@ export default function LyricsEditorWorkspace({
   const [granularity, setGranularity] = useState<LyricTimingGranularity>('word');
   const [tapCursor, setTapCursor] = useState<number>(0);
   const [mobilePane, setMobilePane] = useState<MobileLyEdPane>('tap');
+
+  const lyricsRef = useRef(config.lyrics);
+  lyricsRef.current = config.lyrics;
+
+  const findPlayingSegmentId = useCallback((t: number): string | null => {
+    const list = lyricsRef.current;
+    for (let i = 0; i < list.length; i++) {
+      const seg = list[i];
+      if (t >= seg.startTime && t <= seg.endTime) {
+        return seg.id;
+      }
+    }
+    return null;
+  }, []);
+
+  const [playingSegmentId, setPlayingSegmentId] = useState<string | null>(() =>
+    findPlayingSegmentId(initialTime)
+  );
+
+  // Only triggers a React update when the active lyric sentence actually changes (0 re-renders per frame while scrubbing/playing)
+  useEffect(() => {
+    const syncPlaying = (t: number) => {
+      const nextId = findPlayingSegmentId(t);
+      setPlayingSegmentId((prev) => (prev === nextId ? prev : nextId));
+    };
+    syncPlaying(getCurrentTime());
+    return subscribeLiveTime(syncPlaying);
+  }, [findPlayingSegmentId, getCurrentTime, subscribeLiveTime]);
+
+  useEffect(() => {
+    const nextId = findPlayingSegmentId(getCurrentTime());
+    setPlayingSegmentId((prev) => (prev === nextId ? prev : nextId));
+  }, [config.lyrics, findPlayingSegmentId, getCurrentTime]);
 
   const tapUnits = useMemo(
     () => buildTapBeatUnits(config.lyrics, granularity),
@@ -311,7 +348,7 @@ export default function LyricsEditorWorkspace({
     const lastEnd =
       config.lyrics.length > 0
         ? Math.max(...config.lyrics.map((s) => s.endTime)) + 0.1
-        : Math.max(currentTime, config.activeBar.activateAt + 0.35);
+        : Math.max(getCurrentTime(), config.activeBar.activateAt + 0.35);
     const created = createLyEdTextObject({
       rawText: 'Nhập câu lời mới',
       startTime: lastEnd,
@@ -327,7 +364,22 @@ export default function LyricsEditorWorkspace({
     }));
     onSelectSegment(created.id, false);
     onSeek(created.startTime + 0.1);
-  }, [config.activeBar.activateAt, config.lyrics, currentTime, granularity, onSeek, onSelectSegment, onUpdateConfig]);
+  }, [
+    config.activeBar.activateAt,
+    config.lyrics,
+    getCurrentTime,
+    granularity,
+    onSeek,
+    onSelectSegment,
+    onUpdateConfig,
+  ]);
+
+  const handleSelectSingleSegment = useCallback(
+    (segId: string) => {
+      onSelectSegment(segId, false);
+    },
+    [onSelectSegment]
+  );
 
   const handleDeleteById = useCallback(
     (segmentId: string) => {
@@ -350,7 +402,8 @@ export default function LyricsEditorWorkspace({
   const leftPanel = (
     <LyEdLyricsTapPanel
       config={config}
-      currentTime={currentTime}
+      playingSegmentId={playingSegmentId}
+      getCurrentTime={getCurrentTime}
       programDuration={programDuration}
       selectedSegmentIds={selectedSegmentIds}
       granularity={granularity}
@@ -389,7 +442,9 @@ export default function LyricsEditorWorkspace({
   const timelinePanel = (
     <LyEdTimeline
       config={config}
-      currentTime={currentTime}
+      initialTime={initialTime}
+      subscribeLiveTime={subscribeLiveTime}
+      getCurrentTime={getCurrentTime}
       isPlaying={isPlaying}
       pxPerSec={pxPerSec}
       onPxPerSecChange={onPxPerSecChange}
@@ -425,7 +480,9 @@ export default function LyricsEditorWorkspace({
 
         <LyEdPreviewStage
           config={config}
-          currentTime={currentTime}
+          initialTime={initialTime}
+          subscribeLiveTime={subscribeLiveTime}
+          getCurrentTime={getCurrentTime}
           programDuration={programDuration}
           isPlaying={isPlaying}
           isMuted={isMuted}
@@ -439,7 +496,7 @@ export default function LyricsEditorWorkspace({
           onHideVideoBackgroundChange={onHideVideoBackgroundChange}
           onSolidBgColorChange={onSolidBgColorChange}
           onPlaybackSpeedChange={onPlaybackSpeedChange}
-          onSelectSegment={(segId) => onSelectSegment(segId, false)}
+          onSelectSegment={handleSelectSingleSegment}
           onTogglePlay={onTogglePlay}
           onToggleMute={onToggleMute}
           onSeek={onSeek}
@@ -492,3 +549,5 @@ export default function LyricsEditorWorkspace({
     </div>
   );
 }
+
+export default React.memo(LyricsEditorWorkspace);

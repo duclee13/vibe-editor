@@ -130,7 +130,7 @@ function inspectActiveSpanValues(
   };
 }
 
-export default function LyEdInspector({
+function LyEdInspector({
   config,
   selectedSegmentIds,
   activeSegment,
@@ -878,7 +878,7 @@ export default function LyEdInspector({
                   <button
                     type="button"
                     onClick={() =>
-                      updateBaseStyle((st) => ({ ...st, xNormalized: 0.5, yNormalized: 0.78 }))
+                      updateBaseStyle((st) => ({ ...st, xNormalized: 0.5, yNormalized: 0.74 }))
                     }
                     className="text-[10.5px] text-[#0A84FF] hover:underline flex items-center gap-1"
                   >
@@ -904,9 +904,9 @@ export default function LyEdInspector({
                 <AppleSlider
                   label="Pos Y"
                   min={6}
-                  max={95}
+                  max={92}
                   step={0.5}
-                  defaultValue={78}
+                  defaultValue={74}
                   value={Number((activeStyle.yNormalized * 100).toFixed(1))}
                   formatValue={(v) => `${v.toFixed(1)}%`}
                   onChange={(pct) =>
@@ -1168,3 +1168,5 @@ export default function LyEdInspector({
     </aside>
   );
 }
+
+export default React.memo(LyEdInspector);

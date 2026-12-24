@@ -1336,8 +1336,34 @@ function computeAnimTransform(
   return { alpha, dx, dy, scale: Math.max(0.05, scale) };
 }
 
+const PREVIEW_LIGHT_BG_DARK_INK: RgbColor = { r: 17, g: 17, b: 20 }; // #111114
+
 function relativeLuminance(c: RgbColor): number {
   return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255;
+}
+
+function srgbLinearLuminance(c: RgbColor): number {
+  const lin = (v: number) => {
+    const s = clamp(v / 255, 0, 1);
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+}
+
+function wcagContrastRatio(a: RgbColor, b: RgbColor): number {
+  const la = srgbLinearLuminance(a);
+  const lb = srgbLinearLuminance(b);
+  const hi = Math.max(la, lb);
+  const lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * Returns true when a solid preview background color is light (luminance > 0.6),
+ * triggering the LyEd preview-only dark-ink readability safeguard for low-contrast text.
+ */
+export function isLightBackgroundColor(hex: string): boolean {
+  return relativeLuminance(hexToRgb(hex)) > 0.6;
 }
 
 /**
@@ -1368,18 +1394,23 @@ function computeSegmentWordColor(
   totalWordsInLine: number,
   wordBeatTime: number,
   timeSec: number,
-  isWordByWordReveal: boolean
+  isWordByWordReveal: boolean,
+  previewLightBgRgb: RgbColor | null = null
 ): { color: RgbColor; glowBoost: number } {
   const white: RgbColor = { r: 255, g: 255, b: 255 };
+  const baseLightEndpoint =
+    previewLightBgRgb && wcagContrastRatio(white, previewLightBgRgb) < 2.5
+      ? PREVIEW_LIGHT_BG_DARK_INK
+      : white;
   const accent = hexToRgb(segment.accentColor || '#D93838');
 
   switch (segment.colorMode) {
     case 'white-all':
-      return { color: white, glowBoost: 0.95 };
+      return { color: baseLightEndpoint, glowBoost: 0.95 };
     case 'white-accent': {
       if ((segment.lines?.length ?? 0) > 1) {
         return lineIndex === 0
-          ? { color: white, glowBoost: 0.92 }
+          ? { color: baseLightEndpoint, glowBoost: 0.92 }
           : { color: accent, glowBoost: 1.0 };
       }
       // Single-line sentence: highlight the closing accent word(s) so "Trắng + Nhấn Đỏ" is crisp on 1-line clips
@@ -1388,22 +1419,23 @@ function computeSegmentWordColor(
         accentCount > 0 && wordIndexInLine >= totalWordsInLine - accentCount;
       return isAccented
         ? { color: accent, glowBoost: 1.0 }
-        : { color: white, glowBoost: 0.92 };
+        : { color: baseLightEndpoint, glowBoost: 0.92 };
     }
     case 'accent-all':
       return { color: accent, glowBoost: 1.0 };
     case 'white-to-accent': {
       // Smooth White -> Red active word progression across beat timestamps
+      // (auto-uses #111114 -> Red in LyEd light-background preview for crisp readability)
       const transDur = Math.max(0.1, Math.min(0.45, segment.colorTransitionDuration || 0.28));
       const delayAfterEntry = isWordByWordReveal ? 0.08 : 0;
       const mix = clamp((timeSec - (wordBeatTime + delayAfterEntry)) / transDur, 0, 1);
       return {
-        color: lerpRgb(white, accent, mix),
+        color: lerpRgb(baseLightEndpoint, accent, mix),
         glowBoost: 0.88 + 0.12 * mix,
       };
     }
     default:
-      return { color: white, glowBoost: 0.95 };
+      return { color: baseLightEndpoint, glowBoost: 0.95 };
   }
 }
 
@@ -1455,7 +1487,7 @@ function buildGlyphFontCss(
  * Ordered render passes per glyph. Drop Shadow is rendered as its own dedicated pass
  * BEFORE Glow and the crisp text core so it is always clearly visible in Preview & 4K Skia.
  */
-type GlyphPass = 'preview-contrast' | 'shadow' | 'glow' | 'stroke' | 'core';
+type GlyphPass = 'shadow' | 'glow' | 'stroke' | 'core';
 
 interface GlyphPaint {
   coreColor: RgbColor;
@@ -1477,25 +1509,43 @@ function resolveGlyphPaint(
   defaultLineColor: RgbColor,
   glowBoost: number,
   segmentAccentHex: string,
-  style: LyricStyleConfig
+  style: LyricStyleConfig,
+  previewLightBgRgb: RgbColor | null = null
 ): GlyphPaint {
-  const coreColor = glyph.colorHex
+  let coreColor = glyph.colorHex
     ? hexToRgb(glyph.colorHex)
     : style.color
       ? hexToRgb(style.color)
       : defaultLineColor;
-  const { outerHalo, innerCorona } = deriveAutoGlowPalette(
+  let { outerHalo, innerCorona } = deriveAutoGlowPalette(
     coreColor,
     segmentAccentHex,
     glyph.glowAuto ? 'auto' : 'custom',
     glyph.glowAuto ? undefined : glyph.glowColor || style.glowColor || '#FFFFFF'
   );
+  let intensity01 = clamp((glyph.glowIntensity / 100) * glowBoost, 0, 1);
+  let spread01 = clamp(glyph.glowSpread / 100, 0, 1);
+
+  // Preview-only readability safeguard on light solid backgrounds (luminance > 0.6):
+  // NEVER mutates stored text/span colors and NEVER runs in 4K Skia export.
+  if (previewLightBgRgb) {
+    if (wcagContrastRatio(coreColor, previewLightBgRgb) < 2.5) {
+      coreColor = PREVIEW_LIGHT_BG_DARK_INK;
+    }
+    if (glyph.glowEnabled && wcagContrastRatio(outerHalo, previewLightBgRgb) < 2.2) {
+      outerHalo = PREVIEW_LIGHT_BG_DARK_INK;
+      innerCorona = PREVIEW_LIGHT_BG_DARK_INK;
+      intensity01 = intensity01 * 0.24;
+      spread01 = spread01 * 0.55;
+    }
+  }
+
   return {
     coreColor,
     outerHalo,
     innerCorona,
-    intensity01: clamp((glyph.glowIntensity / 100) * glowBoost, 0, 1),
-    spread01: clamp(glyph.glowSpread / 100, 0, 1),
+    intensity01,
+    spread01,
     glowEnabled: glyph.glowEnabled,
   };
 }
@@ -1556,7 +1606,7 @@ function drawGlyphShadowOnly(
 
 /**
  * Character-level multi-pass renderer on a shared alphabetic baseline
- * (Preview Contrast Helper → Shadow → Luminous Glow → Stroke → Motion-Blur ghosts → Core).
+ * (Shadow → Luminous Glow → Stroke → Motion-Blur ghosts → Core).
  */
 function drawGlyphPass(
   ctx: OverlayCanvasContext,
@@ -1569,8 +1619,7 @@ function drawGlyphPass(
   style: LyricStyleConfig,
   scale1080: number,
   motionBlur: GlyphMotionBlur | null,
-  offscreenShiftPx: number,
-  previewLightBgLum: number | null
+  offscreenShiftPx: number
 ): void {
   const effectiveAlpha = clamp(alpha * clamp(glyph.alpha, 0, 1), 0, 1);
   if (effectiveAlpha <= 0.002 || !glyph.ch || glyph.isSpace) return;
@@ -1580,23 +1629,6 @@ function drawGlyphPass(
   ctx.font = glyph.fontCss;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-
-  if (pass === 'preview-contrast') {
-    // Preview-only safeguard when light text sits on a light solid backdrop in LyEd (NEVER used in 4K export)
-    if (previewLightBgLum === null || previewLightBgLum <= 0.55) return;
-    const glyphLum = relativeLuminance(paint.coreColor);
-    if (glyphLum <= 0.52) return;
-    ctx.save();
-    ctx.globalAlpha = clamp(effectiveAlpha * 0.72, 0, 1);
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.42)';
-    ctx.shadowBlur = Math.max(4, 10 * scale1080);
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 1.5 * scale1080;
-    ctx.fillText(glyph.ch, x, drawY);
-    ctx.restore();
-    return;
-  }
 
   if (pass === 'shadow') {
     drawGlyphShadowOnly(
@@ -1884,7 +1916,7 @@ export function layoutLyricSegment(
   );
   const lineGap = refFontPx * clamp(style.lineHeight || 1.48, 0.8, 3);
   const xNorm = clamp(style.xNormalized ?? 0.5, 0.04, 0.96);
-  const yNorm = clamp(style.yNormalized ?? segment.yNormalized ?? 0.78, 0.06, 0.95);
+  const yNorm = clamp(style.yNormalized ?? segment.yNormalized ?? 0.74, 0.06, 0.92);
   const anchorX = width * xNorm;
   const blockCenterY = height * yNorm;
   const totalBlockSpan = Math.max(0, lines.length - 1) * lineGap;
@@ -2306,9 +2338,11 @@ function drawKineticLyrics(
 ): void {
   if (outroFactor <= 0.002 || !config.lyrics || config.lyrics.length === 0) return;
   const bezier = config.render.entryBezier;
-  const previewLightBgLum = previewContrastHelperBgHex
-    ? relativeLuminance(hexToRgb(previewContrastHelperBgHex))
+  const rawPreviewBgRgb = previewContrastHelperBgHex
+    ? hexToRgb(previewContrastHelperBgHex)
     : null;
+  const previewLightBgRgb =
+    rawPreviewBgRgb && relativeLuminance(rawPreviewBgRgb) > 0.6 ? rawPreviewBgRgb : null;
 
   // Smaller laneIndex (0 = L1) renders LAST / ON TOP
   const orderedSegments = [...config.lyrics].sort((a, b) => {
@@ -2326,6 +2360,13 @@ function drawKineticLyrics(
     const objectOpacity = clamp(style.opacity / 100, 0, 1);
     if (objectOpacity <= 0.002) continue;
     if (layout.words.length === 0 && !style.bgEnabled) continue;
+
+    // If the text already sits on an opaque dark background box, keep its true light ink
+    const hasDarkBackBox =
+      Boolean(style.bgEnabled) &&
+      (style.bgOpacity ?? 0) >= 40 &&
+      relativeLuminance(hexToRgb(style.bgColor || '#000000')) <= 0.45;
+    const effectiveLightBgRgb = hasDarkBackBox ? null : previewLightBgRgb;
 
     const { starts, beatTimes, effWordDur, timing, isWordByWord } =
       resolveSegmentWordStartTimes(segment, style, layout.words);
@@ -2407,10 +2448,18 @@ function drawKineticLyrics(
         lineTotalWords,
         beatTime,
         timeSec,
-        isWordByWord
+        isWordByWord,
+        effectiveLightBgRgb
       );
       const paints = word.glyphs.map((item) =>
-        resolveGlyphPaint(item.glyph, color, glowBoost, segment.accentColor || '#D93838', style)
+        resolveGlyphPaint(
+          item.glyph,
+          color,
+          glowBoost,
+          segment.accentColor || '#D93838',
+          style,
+          effectiveLightBgRgb
+        )
       );
 
       let motionBlur: GlyphMotionBlur | null = null;
@@ -2442,9 +2491,6 @@ function drawKineticLyrics(
     const offscreenShiftPx = Math.max(width, height) + 512;
     const hasAnySpanGlow = states.some((st) => st.paints.some((pt) => pt.glowEnabled && pt.intensity01 > 0.005));
     const passes: GlyphPass[] = [];
-    if (previewLightBgLum !== null && previewLightBgLum > 0.55) {
-      passes.push('preview-contrast');
-    }
     if (style.shadowEnabled) passes.push('shadow');
     if (style.glowEnabled !== false || hasAnySpanGlow) passes.push('glow');
     if (style.strokeEnabled && style.strokeWidth > 0.05) passes.push('stroke');
@@ -2471,8 +2517,7 @@ function drawKineticLyrics(
             style,
             scale1080,
             pass === 'core' ? st.motionBlur : null,
-            offscreenShiftPx,
-            previewLightBgLum
+            offscreenShiftPx
           );
         });
         ctx.restore();

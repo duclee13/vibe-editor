@@ -1692,7 +1692,7 @@ export function createDefaultLyricStyle(
           legacySeg?.yNormalized !== undefined &&
           Number.isFinite(legacySeg.yNormalized)
         ? legacySeg.yNormalized
-        : 0.78,
+        : 0.74,
     rotationDeg: Number.isFinite(partial?.rotationDeg) ? Number(partial!.rotationDeg) : 0,
     opacity: Number.isFinite(partial?.opacity) ? Number(partial!.opacity) : 100,
     color: partial?.color,
@@ -2261,6 +2261,8 @@ export function resolveLyricColorPreset(segment: LyricSegment): LyricColorPreset
   }
 }
 
+export const DEFAULT_LYED_Y_NORMALIZED = 0.74;
+
 export function createLyEdDefaultStyle(
   partial?: Partial<LyricStyleConfig>,
   clipDuration = 3.2
@@ -2272,7 +2274,7 @@ export function createLyEdDefaultStyle(
       bold: true,
       align: 'center',
       xNormalized: 0.5,
-      yNormalized: 0.78,
+      yNormalized: DEFAULT_LYED_Y_NORMALIZED,
       opacity: 100,
       letterSpacing: 0,
       lineHeight: 1.44,

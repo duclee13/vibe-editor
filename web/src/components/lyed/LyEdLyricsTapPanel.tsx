@@ -37,7 +37,8 @@ import {
 
 interface LyEdLyricsTapPanelProps {
   config: ProjectConfig;
-  currentTime: number;
+  playingSegmentId: string | null;
+  getCurrentTime: () => number;
   programDuration: number;
   selectedSegmentIds: string[];
   granularity: LyricTimingGranularity;
@@ -60,9 +61,10 @@ interface LyEdLyricsTapPanelProps {
 
 type LeftSubTab = 'cards' | 'batch';
 
-export default function LyEdLyricsTapPanel({
+function LyEdLyricsTapPanel({
   config,
-  currentTime,
+  playingSegmentId,
+  getCurrentTime,
   programDuration,
   selectedSegmentIds,
   granularity,
@@ -131,7 +133,7 @@ export default function LyEdLyricsTapPanel({
     const lastEnd =
       orderedLyrics.length > 0
         ? Math.max(...orderedLyrics.map((s) => s.endTime)) + 0.1
-        : Math.max(currentTime, config.activeBar.activateAt + 0.35);
+        : Math.max(getCurrentTime(), config.activeBar.activateAt + 0.35);
     const created = createLyEdTextObject({
       rawText: 'Nhập câu lời mới tại đây',
       startTime: lastEnd,
@@ -435,7 +437,7 @@ export default function LyEdLyricsTapPanel({
             ) : (
               orderedLyrics.map((seg, idx) => {
                 const isSelected = selectedSet.has(seg.id);
-                const isPlayingNow = currentTime >= seg.startTime && currentTime <= seg.endTime;
+                const isPlayingNow = playingSegmentId === seg.id;
                 const segUnits = unitsBySegment.get(seg.id) ?? [];
                 const groupTone = getGroupBadgeTone(seg.groupId);
                 const plainMultiLine = joinLinesToUnifiedSpans(seg.lines)
@@ -638,3 +640,5 @@ export default function LyEdLyricsTapPanel({
     </aside>
   );
 }
+
+export default React.memo(LyEdLyricsTapPanel);

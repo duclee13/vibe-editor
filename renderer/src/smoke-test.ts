@@ -1609,7 +1609,7 @@ async function runSmokeTest(): Promise<void> {
         '[smoke-test] Cross-Type & Cross-Layer Unified Group Move (+1.25s sync, t=0 clamp) & Atomic Batch Delete PASSED.'
       );
 
-      // 4) LyEd defaults & Phrase bracket parser
+      // 4) LyEd defaults (including yNormalized=0.74 safe lower-third position) & Phrase bracket parser
       const lyedPhraseObj = createLyEdTextObject({
         rawText: 'Thành Đô [ước mơ] đêm',
         startTime: 2.0,
@@ -1622,10 +1622,12 @@ async function runSmokeTest(): Promise<void> {
         lyedPhraseObj.animation?.direction !== 'left' ||
         Math.abs((lyedPhraseObj.animation?.fadeOut ?? 0) - 0.3) > 1e-6 ||
         lyedPhraseObj.colorPreset !== 'all-white' ||
-        (lyedPhraseObj.styleSpans?.length ?? 0) !== 0
+        (lyedPhraseObj.styleSpans?.length ?? 0) !== 0 ||
+        Math.abs((lyedPhraseObj.yNormalized ?? 0) - 0.74) > 1e-6 ||
+        Math.abs((lyedPhraseObj.style?.yNormalized ?? 0) - 0.74) > 1e-6
       ) {
         throw new Error(
-          `Unexpected createLyEdTextObject defaults: ${JSON.stringify(lyedPhraseObj.animation)} colorPreset=${lyedPhraseObj.colorPreset}`
+          `Unexpected createLyEdTextObject defaults: ${JSON.stringify(lyedPhraseObj.animation)} colorPreset=${lyedPhraseObj.colorPreset} y=${lyedPhraseObj.yNormalized}/${lyedPhraseObj.style?.yNormalized}`
         );
       }
       const parsedPhrase = parsePhraseBracketLine('Thành Đô [ước mơ] đêm');
@@ -1637,7 +1639,7 @@ async function runSmokeTest(): Promise<void> {
         );
       }
 
-      // 5) Two-level rich-text styleSpans Vietnamese Skia parity + NO leaked preview contrast shadow
+      // 5) Two-level rich-text styleSpans Vietnamese Skia parity + Preview-Only Light-BG Auto-Inversion (#111114)
       const richBase = createLyEdTextObject({
         rawText: 'Thành Đô ước mơ đêm',
         startTime: 1.0,
@@ -1686,6 +1688,7 @@ async function runSmokeTest(): Promise<void> {
       let richLit = 0;
       let redLit = 0;
       let yellowLit = 0;
+      let richMaxLitY = 0;
       for (let i = 0; i < richData.length; i += 4) {
         const r = richData[i];
         const g = richData[i + 1];
@@ -1693,17 +1696,22 @@ async function runSmokeTest(): Promise<void> {
         const a = richData[i + 3];
         if (a > 40) {
           richLit++;
+          const py = Math.floor((i / 4) / 960);
+          if (py > richMaxLitY) richMaxLitY = py;
           if (r > 180 && g < 110 && b < 110) redLit++;
           if (r > 180 && g > 150 && b < 100) yellowLit++;
         }
       }
-      if (richLit <= 200 || redLit <= 20 || yellowLit <= 20) {
+      if (richLit <= 200 || redLit <= 20 || yellowLit <= 20 || richMaxLitY >= 705) {
         throw new Error(
-          `LyEd rich styleSpans Skia render failed: lit=${richLit}, red=${redLit}, yellow=${yellowLit}`
+          `LyEd rich styleSpans Skia render failed: lit=${richLit}, red=${redLit}, yellow=${yellowLit}, maxY=${richMaxLitY}`
         );
       }
 
-      // Ensure pure white lyric without previewContrastHelperBgHex emits ZERO dark shadow pixels
+      // Ensure pure white lyric:
+      //  (a) with NO previewContrastHelperBgHex (4K Skia export) -> pure white, ZERO dark pixels
+      //  (b) with previewContrastHelperBgHex='#000000' -> pure white, ZERO dark pixels
+      //  (c) with previewContrastHelperBgHex='#FFFFFF' (light LyEd preview) -> auto-inverted to crisp dark charcoal #111114
       const pureWhiteBase = createLyEdTextObject({
         rawText: 'Sáng trắng',
         startTime: 0.5,
@@ -1729,19 +1737,42 @@ async function runSmokeTest(): Promise<void> {
         lyrics: [pureWhiteObj],
         lyricLaneCount: 1,
       });
-      const whiteCanvas = createCanvas(960, 720);
-      const whiteCtx = whiteCanvas.getContext('2d') as unknown as OverlayCanvasContext;
-      renderOverlayFrame(whiteCtx, 960, 720, 1.5, whiteCfg, { lyricsOnly: true });
-      const whiteData = whiteCanvas.getContext('2d').getImageData(0, 0, 960, 720).data;
-      let darkShadowPx = 0;
-      for (let i = 0; i < whiteData.length; i += 4) {
-        if (whiteData[i] < 30 && whiteData[i + 1] < 30 && whiteData[i + 2] < 30 && whiteData[i + 3] > 20) {
-          darkShadowPx++;
+
+      const countBrightAndDarkPx = (bgHex?: string) => {
+        const cv = createCanvas(960, 720);
+        const cx = cv.getContext('2d') as unknown as OverlayCanvasContext;
+        renderOverlayFrame(cx, 960, 720, 1.5, whiteCfg, {
+          lyricsOnly: true,
+          previewContrastHelperBgHex: bgHex,
+        });
+        const img = cv.getContext('2d').getImageData(0, 0, 960, 720).data;
+        let bright = 0;
+        let dark = 0;
+        for (let i = 0; i < img.length; i += 4) {
+          if (img[i + 3] <= 20) continue;
+          if (img[i] > 230 && img[i + 1] > 230 && img[i + 2] > 230) bright++;
+          if (img[i] <= 30 && img[i + 1] <= 30 && img[i + 2] <= 30 && img[i + 3] > 180) dark++;
         }
-      }
-      if (darkShadowPx > 0) {
+        return { bright, dark };
+      };
+
+      const exportWhiteStats = countBrightAndDarkPx(undefined);
+      const darkBgWhiteStats = countBrightAndDarkPx('#000000');
+      const lightBgInvertStats = countBrightAndDarkPx('#FFFFFF');
+
+      if (exportWhiteStats.bright < 100 || exportWhiteStats.dark > 0) {
         throw new Error(
-          `Expected 0 dark contrast-helper shadow pixels in 4K Skia export when previewContrastHelperBgHex is omitted, got ${darkShadowPx}`
+          `Expected pure white pixels and 0 dark pixels in 4K Skia export when previewContrastHelperBgHex is omitted, got ${JSON.stringify(exportWhiteStats)}`
+        );
+      }
+      if (darkBgWhiteStats.bright < 100 || darkBgWhiteStats.dark > 0) {
+        throw new Error(
+          `Expected pure white pixels and 0 dark pixels on #000000 backdrop, got ${JSON.stringify(darkBgWhiteStats)}`
+        );
+      }
+      if (lightBgInvertStats.dark < 100 || lightBgInvertStats.bright > 0) {
+        throw new Error(
+          `Expected automatic dark charcoal #111114 auto-inversion on #FFFFFF preview backdrop, got ${JSON.stringify(lightBgInvertStats)}`
         );
       }
 
@@ -1778,7 +1809,7 @@ async function runSmokeTest(): Promise<void> {
         throw new Error('ungroupSelectedClips did not clear groupId on both BGM clips');
       }
       console.log(
-        `[smoke-test] LyEd defaults, Phrase brackets, Rich styleSpans Skia parity (lit=${richLit}, red=${redLit}, yellow=${yellowLit}, darkShadow=${darkShadowPx}) & Ctrl+G grouping PASSED.`
+        `[smoke-test] LyEd defaults (y=0.74, maxY=${richMaxLitY}/720), Phrase brackets, Rich styleSpans Skia parity (lit=${richLit}, red=${redLit}, yellow=${yellowLit}), Preview Light-BG #111114 auto-invert (whiteBgDarkPx=${lightBgInvertStats.dark}, exportDarkPx=${exportWhiteStats.dark}) & Ctrl+G grouping PASSED.`
       );
     }
 

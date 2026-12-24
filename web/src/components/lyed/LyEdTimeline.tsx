@@ -26,8 +26,10 @@ import {
 import {
   LyricSegment,
   ProjectConfig,
+  TimelineMediaClip,
   computeTimelineLimit,
   createLyEdTextObject,
+  getEffectiveBgmDuration,
   getLongestTimelineObjectEnd,
   getResolvedBgmClips,
 } from '../../../../shared/schema';
@@ -55,7 +57,9 @@ const EASED_TRANSITION =
 
 interface LyEdTimelineProps {
   config: ProjectConfig;
-  currentTime: number;
+  initialTime: number;
+  subscribeLiveTime: (listener: (timeSec: number) => void) => () => void;
+  getCurrentTime: () => number;
   isPlaying: boolean;
   pxPerSec: number;
   onPxPerSecChange: (px: number) => void;
@@ -78,7 +82,7 @@ interface LyEdTimelineProps {
   onAddLane: () => void;
   onReorderLayer: (fromLane: number, toLane: number) => void;
   onDeleteLayer: (laneIndex: number) => void;
-  onSeek: (time: number) => void;
+  onSeek: (time: number, opts?: { scrubbing?: boolean }) => void;
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
 }
 
@@ -207,9 +211,236 @@ function buildSegmentWordTicks(seg: LyricSegment): WordBeatTick[] {
   return ticks;
 }
 
-export default function LyEdTimeline({
+/**
+ * Memoized static ruler ticks so playhead scrub/playback triggers ZERO ruler re-renders.
+ */
+const LyEdRulerTicks = React.memo(function LyEdRulerTicks({
+  maxRulerSec,
+  pxPerSec,
+}: {
+  maxRulerSec: number;
+  pxPerSec: number;
+}) {
+  const rulerTicks = useMemo(() => {
+    const step =
+      pxPerSec >= 110 ? 0.5 : pxPerSec >= 48 ? 1 : pxPerSec >= 24 ? 2 : pxPerSec >= 14 ? 5 : 10;
+    const list: Array<{ sec: number; major: boolean }> = [];
+    for (let t = 0; t <= maxRulerSec; t += step) {
+      const rounded = Number(t.toFixed(2));
+      const major = step < 1 ? Math.abs(rounded % 1) < 1e-3 : true;
+      list.push({ sec: rounded, major });
+    }
+    return list;
+  }, [maxRulerSec, pxPerSec]);
+
+  return (
+    <>
+      {rulerTicks.map((tick) => (
+        <div
+          key={tick.sec}
+          style={{ left: `${tick.sec * pxPerSec}px` }}
+          className="absolute top-0 bottom-0 flex flex-col justify-end pointer-events-none"
+        >
+          {tick.major && (
+            <span className="text-[10px] font-mono tabular-nums text-[rgba(235,235,245,0.62)] pl-1 leading-none mb-0.5">
+              {formatTimecode(tick.sec).slice(0, 5)}
+            </span>
+          )}
+          <div className={`w-px ${tick.major ? 'h-2.5 bg-white/35' : 'h-1.5 bg-white/14'}`} />
+        </div>
+      ))}
+    </>
+  );
+});
+
+/**
+ * Memoized static lane row dividers.
+ */
+const LyEdLaneBackgrounds = React.memo(function LyEdLaneBackgrounds({
+  laneCount,
+}: {
+  laneCount: number;
+}) {
+  return (
+    <>
+      {Array.from({ length: laneCount }).map((_, idx) => (
+        <div
+          key={`lyed-row-bg-${idx}`}
+          style={{ top: `${idx * LANE_ROW_HEIGHT}px`, height: `${LANE_ROW_HEIGHT}px` }}
+          className="absolute inset-x-0 border-b border-white/[0.04] pointer-events-none"
+        />
+      ))}
+    </>
+  );
+});
+
+/**
+ * Lightweight <canvas> BGM Reference Waveform:
+ * - Scales 1:1 with `bgmDuration * pxPerSec` across the entire song duration (zero cutoff!)
+ * - Replaces hundreds of DOM <div> bars with 1 single memoized canvas
+ * - Crisp HiDPI rendering capped cleanly below browser canvas texture limits at all zoom levels
+ */
+const LyEdBgmWaveformCanvas = React.memo(function LyEdBgmWaveformCanvas({
+  bgmClips,
+  bgmSourceDuration,
+  waveformPeaks,
+  pxPerSec,
+  trackPixelWidth,
+}: {
+  bgmClips: TimelineMediaClip[];
+  bgmSourceDuration: number;
+  waveformPeaks: number[];
+  pxPerSec: number;
+  trackPixelWidth: number;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const cssW = Math.max(1, Math.round(trackPixelWidth));
+    const cssH = 32;
+    const rawDpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    // Safely cap backing pixel width below 12288px so extreme zoom never blanks canvas
+    const dpr = cssW * rawDpr > 12288 ? Math.max(0.5, 12288 / cssW) : rawDpr;
+    const backingW = Math.max(1, Math.round(cssW * dpr));
+    const backingH = Math.max(1, Math.round(cssH * dpr));
+
+    if (canvas.width !== backingW || canvas.height !== backingH) {
+      canvas.width = backingW;
+      canvas.height = backingH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const peaks = waveformPeaks.length > 0 ? waveformPeaks : [0.25, 0.5, 0.35, 0.6];
+    const peaksLen = peaks.length;
+
+    const effectiveClips: TimelineMediaClip[] =
+      bgmClips.length > 0
+        ? bgmClips
+        : bgmSourceDuration > 0.05
+          ? [
+              {
+                id: 'bgm-fallback',
+                timelineStart: 0,
+                timelineEnd: bgmSourceDuration,
+                sourceStart: 0,
+                sourceEnd: bgmSourceDuration,
+              },
+            ]
+          : [];
+
+    const drawRoundedRect = (x: number, y: number, w: number, h: number, r: number) => {
+      const rad = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rad, y);
+      ctx.lineTo(x + w - rad, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+      ctx.lineTo(x + w, y + h - rad);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+      ctx.lineTo(x + rad, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+      ctx.lineTo(x, y + rad);
+      ctx.quadraticCurveTo(x, y, x + rad, y);
+      ctx.closePath();
+    };
+
+    for (const clip of effectiveClips) {
+      const x0 = clip.timelineStart * pxPerSec;
+      const x1 = clip.timelineEnd * pxPerSec;
+      const clipW = Math.max(6, x1 - x0);
+      const boxTop = 3;
+      const boxH = cssH - 6;
+
+      // Subtle translucent blue capsule aligned 1:1 with clip timeline bounds
+      drawRoundedRect(x0, boxTop, clipW, boxH, 5);
+      ctx.fillStyle = 'rgba(10, 132, 255, 0.11)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(10, 132, 255, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Resample waveform peaks evenly across the ENTIRE [x0..x1] pixel width
+      const padX = 3;
+      const innerX = x0 + padX;
+      const innerW = Math.max(2, clipW - padX * 2);
+      const baseY = boxTop + boxH - 2;
+      const maxBarH = Math.max(4, boxH - 5);
+      const barPitch = 3; // 2px crisp bar + 1px gap
+      const barW = 2;
+      const numBars = Math.max(1, Math.floor(innerW / barPitch));
+
+      const totalBgmSrc = Math.max(0.1, bgmSourceDuration || clip.sourceEnd || 1);
+      const srcSpan = Math.max(0.05, clip.sourceEnd - clip.sourceStart);
+
+      ctx.save();
+      drawRoundedRect(x0 + 1, boxTop + 1, Math.max(2, clipW - 2), Math.max(2, boxH - 2), 4);
+      ctx.clip();
+
+      for (let b = 0; b < numBars; b++) {
+        const u0 = b / numBars;
+        const u1 = (b + 1) / numBars;
+        const srcFrac0 = clamp((clip.sourceStart + u0 * srcSpan) / totalBgmSrc, 0, 1);
+        const srcFrac1 = clamp((clip.sourceStart + u1 * srcSpan) / totalBgmSrc, 0, 1);
+        const idx0 = srcFrac0 * (peaksLen - 1);
+        const idx1 = srcFrac1 * (peaksLen - 1);
+
+        let peak = 0.15;
+        if (Math.floor(idx1) > Math.floor(idx0)) {
+          const lo = Math.max(0, Math.floor(idx0));
+          const hi = Math.min(peaksLen - 1, Math.ceil(idx1));
+          let localMax = 0;
+          for (let k = lo; k <= hi; k++) {
+            if (peaks[k] > localMax) localMax = peaks[k];
+          }
+          peak = localMax;
+        } else {
+          const lo = Math.max(0, Math.floor(idx0));
+          const hi = Math.min(peaksLen - 1, lo + 1);
+          const frac = idx0 - lo;
+          peak = peaks[lo] * (1 - frac) + peaks[hi] * frac;
+        }
+
+        const barH = Math.max(2, Math.round(clamp(peak, 0.08, 1) * maxBarH));
+        ctx.fillStyle =
+          peak >= 0.72 ? 'rgba(90, 200, 250, 0.86)' : 'rgba(10, 132, 255, 0.52)';
+        ctx.fillRect(innerX + b * barPitch, baseY - barH, barW, barH);
+      }
+
+      // Crisp end-of-clip duration watermark on the right edge if wide enough
+      if (clipW >= 78) {
+        const label = formatTimecode(clip.timelineEnd);
+        ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = 'rgba(235, 235, 245, 0.58)';
+        ctx.fillText(label, x1 - 5, boxTop + 2);
+      }
+
+      ctx.restore();
+    }
+  }, [bgmClips, bgmSourceDuration, pxPerSec, trackPixelWidth, waveformPeaks]);
+
+  return (
+    <canvas
+      id="lyed-bgm-waveform-canvas"
+      ref={canvasRef}
+      style={{ width: `${trackPixelWidth}px`, height: '32px' }}
+      className="block pointer-events-none"
+    />
+  );
+});
+
+function LyEdTimeline({
   config,
-  currentTime,
+  initialTime,
+  subscribeLiveTime,
+  getCurrentTime,
   isPlaying,
   pxPerSec,
   onPxPerSecChange,
@@ -242,8 +473,14 @@ export default function LyEdTimeline({
   const hScrollbarBarRef = useRef<HTMLDivElement | null>(null);
   const hScrollbarTrackRef = useRef<HTMLDivElement | null>(null);
 
-  const [isScrubbingPlayhead, setIsScrubbingPlayhead] = useState(false);
-  const [isResizingHeight, setIsResizingHeight] = useState(false);
+  // Direct GPU-composited playhead & snap guide DOM refs (60fps, ZERO React re-renders!)
+  const rulerPlayheadRef = useRef<HTMLDivElement | null>(null);
+  const tracksPlayheadRef = useRef<HTMLDivElement | null>(null);
+  const waveformPlayheadRef = useRef<HTMLDivElement | null>(null);
+  const scrollbarPlayheadRef = useRef<HTMLDivElement | null>(null);
+  const scrubSnapBadgeRef = useRef<HTMLDivElement | null>(null);
+  const scrubSnapLineRef = useRef<HTMLDivElement | null>(null);
+
   const [isDraggingHScroll, setIsDraggingHScroll] = useState(false);
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
@@ -255,36 +492,90 @@ export default function LyEdTimeline({
     railWidth: 0,
   });
 
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingMoveRef = useRef<{
-    items: UnifiedGroupMoveItem[];
-    downX: number;
-    downY: number;
-  } | null>(null);
-  const hScrollDragRef = useRef<{
-    startClientX: number;
-    startScrollLeft: number;
-    trackTravelPx: number;
-    maxScroll: number;
-  } | null>(null);
+  const activeDragRef = useRef<ActiveDragState | null>(null);
+  activeDragRef.current = activeDrag;
 
+  const isScrubbingRef = useRef(false);
+  const isDraggingHScrollRef = useRef(false);
+  isDraggingHScrollRef.current = isDraggingHScroll;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const wasPlayingRef = useRef(false);
   const manualPanWhilePlayingRef = useRef(false);
 
+  const scrubSessionRef = useRef<{
+    pointerId: number;
+    snapTargets: number[];
+    latestClientX: number;
+    altKey: boolean;
+    lastTime: number;
+    rafId: number | null;
+  } | null>(null);
+
+  const clipDragSessionRef = useRef<{
+    pointerId: number;
+    snapTargets: number[];
+    latestClientX: number;
+    latestClientY: number;
+    altKey: boolean;
+    rafId: number | null;
+    pendingItems?: UnifiedGroupMoveItem[];
+    downX: number;
+    downY: number;
+    holdTimer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+
+  const hScrollDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startScrollLeft: number;
+    trackTravelPx: number;
+    maxScroll: number;
+    latestClientX: number;
+    rafId: number | null;
+  } | null>(null);
+
+  const resizeSessionRef = useRef<{
+    pointerId: number;
+    latestClientY: number;
+    rafId: number | null;
+  } | null>(null);
+
   const selectedSet = useMemo(() => new Set(selectedSegmentIds), [selectedSegmentIds]);
   const timelineLimit = useMemo(() => computeTimelineLimit(config), [config]);
   const lastObjectEnd = useMemo(() => getLongestTimelineObjectEnd(config), [config]);
   const bgmClips = useMemo(() => getResolvedBgmClips(config), [config]);
+  const bgmTotalDuration = useMemo(() => {
+    const maxClipEnd = bgmClips.reduce((m, c) => Math.max(m, c.timelineEnd), 0);
+    return Math.max(maxClipEnd, getEffectiveBgmDuration(config.bgm), config.bgm.duration || 0);
+  }, [bgmClips, config.bgm]);
 
   const laneCount = useMemo(() => {
     const maxSegLane = config.lyrics.reduce((m, s) => Math.max(m, s.laneIndex ?? 0), 0);
     return Math.max(1, config.lyricLaneCount ?? 1, maxSegLane + 1);
   }, [config.lyricLaneCount, config.lyrics]);
 
-  const maxRulerSec = useMemo(() => Math.ceil(timelineLimit), [timelineLimit]);
+  const maxRulerSec = useMemo(
+    () => Math.ceil(Math.max(timelineLimit, bgmTotalDuration)),
+    [bgmTotalDuration, timelineLimit]
+  );
   const trackPixelWidth = Math.max(560, Math.round(maxRulerSec * pxPerSec) + 96);
+
+  // Precompute word ticks per segment ONLY when config.lyrics changes (never during playhead scrub!)
+  const wordTicksBySegmentId = useMemo(() => {
+    const map = new Map<string, WordBeatTick[]>();
+    for (const seg of config.lyrics) {
+      map.set(seg.id, buildSegmentWordTicks(seg));
+    }
+    return map;
+  }, [config.lyrics]);
+
+  const pxPerSecRef = useRef(pxPerSec);
+  pxPerSecRef.current = pxPerSec;
+  const trackPixelWidthRef = useRef(trackPixelWidth);
+  trackPixelWidthRef.current = trackPixelWidth;
+  const timelineLimitRef = useRef(timelineLimit);
+  timelineLimitRef.current = timelineLimit;
 
   const canGroup = selectedSegmentIds.length >= 2;
   const canUngroup = useMemo(
@@ -292,18 +583,38 @@ export default function LyEdTimeline({
     [config.lyrics, selectedSet]
   );
 
-  const clearPendingHold = useCallback(() => {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
+  // Direct GPU-composited playhead positioning (zero layout thrash, zero CSS transition lag)
+  const applyPlayheadDomPosition = useCallback((timeSec: number) => {
+    const xPx = Math.max(0, timeSec) * pxPerSecRef.current;
+    const transform = `translate3d(${xPx.toFixed(2)}px, 0, 0)`;
+    if (rulerPlayheadRef.current) rulerPlayheadRef.current.style.transform = transform;
+    if (tracksPlayheadRef.current) tracksPlayheadRef.current.style.transform = transform;
+    if (waveformPlayheadRef.current) waveformPlayheadRef.current.style.transform = transform;
+    if (scrollbarPlayheadRef.current) {
+      const pct = clamp(xPx / Math.max(1, trackPixelWidthRef.current), 0, 1) * 100;
+      scrollbarPlayheadRef.current.style.left = `${pct.toFixed(2)}%`;
     }
-    pendingMoveRef.current = null;
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-    };
+  const applyScrubSnapDom = useCallback((guideTime: number | null) => {
+    const show = guideTime !== null;
+    if (scrubSnapLineRef.current) {
+      scrubSnapLineRef.current.style.display = show ? 'block' : 'none';
+      if (show) {
+        scrubSnapLineRef.current.style.transform = `translate3d(${(
+          guideTime * pxPerSecRef.current
+        ).toFixed(2)}px, 0, 0)`;
+      }
+    }
+    if (scrubSnapBadgeRef.current) {
+      scrubSnapBadgeRef.current.style.display = show ? 'block' : 'none';
+      if (show) {
+        scrubSnapBadgeRef.current.style.transform = `translate3d(${(
+          guideTime * pxPerSecRef.current
+        ).toFixed(2)}px, 0, 0) translateX(-50%)`;
+        scrubSnapBadgeRef.current.textContent = `${guideTime.toFixed(2)}s`;
+      }
+    }
   }, []);
 
   const syncScrollMetrics = useCallback(() => {
@@ -349,6 +660,78 @@ export default function LyEdTimeline({
     },
     [syncScrollMetrics]
   );
+
+  // Follow playhead smoothly ONLY while playing (direct inside 60fps time subscriber!)
+  const followPlayheadIfPlaying = useCallback(
+    (timeSec: number, isJustStarted: boolean) => {
+      if (
+        !isPlayingRef.current ||
+        isScrubbingRef.current ||
+        activeDragRef.current ||
+        isDraggingHScrollRef.current ||
+        manualPanWhilePlayingRef.current
+      ) {
+        return;
+      }
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const viewLeft = container.scrollLeft;
+      const viewWidth = Math.max(
+        120,
+        rulerScrollRef.current?.clientWidth || container.clientWidth - 176
+      );
+      const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+      if (maxScroll <= 0.5) return;
+      const playheadPx = timeSec * pxPerSecRef.current;
+
+      if (isJustStarted) {
+        if (playheadPx < viewLeft + 4 || playheadPx > viewLeft + viewWidth - 24) {
+          const leadIn = Math.min(72, Math.round(viewWidth * 0.18));
+          applyHorizontalScroll(clamp(playheadPx - leadIn, 0, maxScroll));
+        }
+        return;
+      }
+
+      const rightMargin = Math.min(96, Math.max(40, Math.round(viewWidth * 0.18)));
+      if (playheadPx >= viewLeft + viewWidth - rightMargin && viewLeft < maxScroll - 0.5) {
+        applyHorizontalScroll(clamp(playheadPx - (viewWidth - rightMargin), 0, maxScroll));
+      } else if (playheadPx < viewLeft) {
+        applyHorizontalScroll(clamp(playheadPx - 24, 0, maxScroll));
+      }
+    },
+    [applyHorizontalScroll]
+  );
+
+  // Reset playback-only follow flag whenever playback starts/stops
+  useEffect(() => {
+    if (!isPlaying) {
+      wasPlayingRef.current = false;
+      manualPanWhilePlayingRef.current = false;
+      return;
+    }
+    const justStarted = !wasPlayingRef.current;
+    wasPlayingRef.current = true;
+    if (justStarted) {
+      manualPanWhilePlayingRef.current = false;
+      followPlayheadIfPlaying(getCurrentTime(), true);
+    }
+  }, [followPlayheadIfPlaying, getCurrentTime, isPlaying]);
+
+  // Subscribe to 60fps imperative time ticks -> GPU translate3d playhead movement (ZERO React re-renders!)
+  useEffect(() => {
+    applyPlayheadDomPosition(getCurrentTime());
+    return subscribeLiveTime((nextT) => {
+      applyPlayheadDomPosition(nextT);
+      if (isPlayingRef.current) {
+        followPlayheadIfPlaying(nextT, false);
+      }
+    });
+  }, [applyPlayheadDomPosition, followPlayheadIfPlaying, getCurrentTime, subscribeLiveTime]);
+
+  // Re-sync playhead DOM position when zoom or track width changes
+  useEffect(() => {
+    applyPlayheadDomPosition(getCurrentTime());
+  }, [applyPlayheadDomPosition, getCurrentTime, pxPerSec, trackPixelWidth]);
 
   useEffect(() => {
     const rafId = requestAnimationFrame(() => syncScrollMetrics());
@@ -402,340 +785,366 @@ export default function LyEdTimeline({
     };
   }, [applyHorizontalScroll]);
 
-  // Horizontal scrollbar thumb drag
+  // Cleanup any pending RAFs / timers on unmount
   useEffect(() => {
-    if (!isDraggingHScroll) return;
-    const onMove = (e: PointerEvent) => {
-      const drag = hScrollDragRef.current;
-      if (!drag || drag.trackTravelPx <= 0 || drag.maxScroll <= 0) return;
-      const dx = e.clientX - drag.startClientX;
-      applyHorizontalScroll(drag.startScrollLeft + (dx / drag.trackTravelPx) * drag.maxScroll);
-    };
-    const onUp = () => {
-      hScrollDragRef.current = null;
-      setIsDraggingHScroll(false);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
     return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-  }, [applyHorizontalScroll, isDraggingHScroll]);
-
-  // Playback-Only Auto-Scroll (Free Pan When Paused)
-  useEffect(() => {
-    if (!isPlaying) {
-      wasPlayingRef.current = false;
-      manualPanWhilePlayingRef.current = false;
-      return;
-    }
-    const justStarted = !wasPlayingRef.current;
-    wasPlayingRef.current = true;
-    if (justStarted) manualPanWhilePlayingRef.current = false;
-
-    if (
-      isScrubbingPlayhead ||
-      activeDrag ||
-      isDraggingHScroll ||
-      manualPanWhilePlayingRef.current
-    ) {
-      return;
-    }
-    const container = scrollContainerRef.current;
-    if (!container) return;
-    const viewLeft = container.scrollLeft;
-    const viewWidth = Math.max(
-      120,
-      rulerScrollRef.current?.clientWidth || container.clientWidth - 176
-    );
-    const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
-    if (maxScroll <= 0.5) return;
-    const playheadPx = currentTime * pxPerSec;
-
-    if (justStarted) {
-      if (playheadPx < viewLeft + 4 || playheadPx > viewLeft + viewWidth - 24) {
-        const leadIn = Math.min(72, Math.round(viewWidth * 0.18));
-        applyHorizontalScroll(clamp(playheadPx - leadIn, 0, maxScroll));
+      if (scrubSessionRef.current?.rafId != null) {
+        cancelAnimationFrame(scrubSessionRef.current.rafId);
       }
-      return;
+      if (clipDragSessionRef.current?.rafId != null) {
+        cancelAnimationFrame(clipDragSessionRef.current.rafId);
+      }
+      if (clipDragSessionRef.current?.holdTimer) {
+        clearTimeout(clipDragSessionRef.current.holdTimer);
+      }
+      if (hScrollDragRef.current?.rafId != null) {
+        cancelAnimationFrame(hScrollDragRef.current.rafId);
+      }
+      if (resizeSessionRef.current?.rafId != null) {
+        cancelAnimationFrame(resizeSessionRef.current.rafId);
+      }
+    };
+  }, []);
+
+  const clientXToRawTime = useCallback((clientX: number): number => {
+    const refEl = tracksAreaRef.current ?? rulerInnerRef.current;
+    if (!refEl) return 0;
+    const rect = refEl.getBoundingClientRect();
+    return clamp((clientX - rect.left) / pxPerSecRef.current, 0, timelineLimitRef.current);
+  }, []);
+
+  // ================= POINTER-CAPTURED 60FPS PLAYHEAD SCRUB =================
+  const beginPlayheadScrub = (e: React.PointerEvent<HTMLElement>, seekOnDown = true) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported
     }
+    const snapTargets = collectTimelineSnapTargets(config);
+    const raw = clientXToRawTime(e.clientX);
+    const initialSnapped = seekOnDown
+      ? snapSingleTimestamp({
+          rawTime: raw,
+          targets: snapTargets,
+          pxPerSec: pxPerSecRef.current,
+          thresholdPx: 8,
+          disableSnap: e.altKey,
+          minTime: 0,
+          maxTime: timelineLimitRef.current,
+        })
+      : { time: getCurrentTime(), snapGuideTime: null };
 
-    const rightMargin = Math.min(96, Math.max(40, Math.round(viewWidth * 0.18)));
-    if (playheadPx >= viewLeft + viewWidth - rightMargin && viewLeft < maxScroll - 0.5) {
-      applyHorizontalScroll(clamp(playheadPx - (viewWidth - rightMargin), 0, maxScroll));
-    } else if (playheadPx < viewLeft) {
-      applyHorizontalScroll(clamp(playheadPx - 24, 0, maxScroll));
+    isScrubbingRef.current = true;
+    scrubSessionRef.current = {
+      pointerId: e.pointerId,
+      snapTargets,
+      latestClientX: e.clientX,
+      altKey: e.altKey,
+      lastTime: initialSnapped.time,
+      rafId: null,
+    };
+
+    if (seekOnDown) {
+      applyPlayheadDomPosition(initialSnapped.time);
+      applyScrubSnapDom(initialSnapped.snapGuideTime);
+      onSeek(initialSnapped.time, { scrubbing: true });
     }
-  }, [
-    activeDrag,
-    applyHorizontalScroll,
-    currentTime,
-    isDraggingHScroll,
-    isPlaying,
-    isScrubbingPlayhead,
-    pxPerSec,
-  ]);
+  };
 
-  const clientXToRawTime = useCallback(
-    (clientX: number): number => {
-      const refEl = tracksAreaRef.current ?? rulerInnerRef.current;
-      if (!refEl) return 0;
-      const rect = refEl.getBoundingClientRect();
-      return clamp((clientX - rect.left) / pxPerSec, 0, timelineLimit);
-    },
-    [pxPerSec, timelineLimit]
-  );
-
-  // Playhead scrub drag
-  useEffect(() => {
-    if (!isScrubbingPlayhead) return;
-    const onMove = (e: PointerEvent) => {
-      const raw = clientXToRawTime(e.clientX);
-      const targets = collectTimelineSnapTargets(config);
+  const movePlayheadScrub = (e: React.PointerEvent<HTMLElement>) => {
+    const sess = scrubSessionRef.current;
+    if (!sess || sess.pointerId !== e.pointerId) return;
+    sess.latestClientX = e.clientX;
+    sess.altKey = e.altKey;
+    if (sess.rafId !== null) return;
+    sess.rafId = requestAnimationFrame(() => {
+      const cur = scrubSessionRef.current;
+      if (!cur) return;
+      cur.rafId = null;
+      const raw = clientXToRawTime(cur.latestClientX);
       const snapped = snapSingleTimestamp({
         rawTime: raw,
-        targets,
-        pxPerSec,
+        targets: cur.snapTargets,
+        pxPerSec: pxPerSecRef.current,
         thresholdPx: 8,
-        disableSnap: e.altKey,
+        disableSnap: cur.altKey,
         minTime: 0,
-        maxTime: timelineLimit,
+        maxTime: timelineLimitRef.current,
       });
-      setSnapGuideTime(snapped.snapGuideTime);
-      onSeek(snapped.time);
-    };
-    const onUp = () => {
-      setIsScrubbingPlayhead(false);
-      setSnapGuideTime(null);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-  }, [clientXToRawTime, config, isScrubbingPlayhead, onSeek, pxPerSec, timelineLimit]);
+      cur.lastTime = snapped.time;
+      applyPlayheadDomPosition(snapped.time);
+      applyScrubSnapDom(snapped.snapGuideTime);
+      onSeek(snapped.time, { scrubbing: true });
+    });
+  };
 
-  // Height splitter drag
-  useEffect(() => {
-    if (!isResizingHeight) return;
-    const onMove = (e: PointerEvent) => {
-      onTimelineHeightChange(Math.round(clamp(window.innerHeight - e.clientY, 170, 440)));
-    };
-    const onUp = () => setIsResizingHeight(false);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-  }, [isResizingHeight, onTimelineHeightChange]);
-
-  // Active clip body / trim handle / word-beat tick drag lifecycle
-  useEffect(() => {
-    if (!activeDrag) return;
-
-    const onMove = (e: PointerEvent) => {
-      const rawDeltaSec = (e.clientX - activeDrag.armedClientX) / pxPerSec;
-      const t = activeDrag.target;
-
-      if (t.kind === 'word-tick') {
-        const nextWordTime = Number(
-          clamp(t.origTime + rawDeltaSec, t.minTime, t.maxTime).toFixed(3)
-        );
-        const moved = Math.abs(e.clientX - activeDrag.armedClientX) > 3;
-        setActiveDrag((prev) =>
-          prev && prev.target.kind === 'word-tick'
-            ? {
-                ...prev,
-                target: moved ? { ...prev.target, hasMoved: true } : prev.target,
-                previewWordTime: nextWordTime,
-              }
-            : prev
-        );
-        return;
+  const endPlayheadScrub = (e: React.PointerEvent<HTMLElement>) => {
+    const sess = scrubSessionRef.current;
+    if (!sess || sess.pointerId !== e.pointerId) return;
+    if (sess.rafId !== null) {
+      cancelAnimationFrame(sess.rafId);
+    }
+    const finalTime = sess.lastTime;
+    scrubSessionRef.current = null;
+    isScrubbingRef.current = false;
+    applyScrubSnapDom(null);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
       }
+    } catch {
+      // ignore
+    }
+    onSeek(finalTime, { scrubbing: false });
+  };
 
-      if (t.kind === 'group-move') {
-        const exclIds = new Set(t.items.map((it) => it.id));
-        const targets = collectTimelineSnapTargets(config, {
-          excludeSegmentIds: exclIds,
-          includePlayheadTime: currentTime,
-        });
-        const minOrig = Math.min(...t.items.map((it) => it.origStart));
-        const maxOrig = Math.max(...t.items.map((it) => it.origEnd));
-        const span = Math.max(0.25, maxOrig - minOrig);
-        const snapped = snapIntervalEdges({
-          rawStart: minOrig + rawDeltaSec,
-          duration: span,
-          targets,
-          pxPerSec,
-          thresholdPx: 9,
-          disableSnap: e.altKey,
-          maxLimit: timelineLimit,
-        });
-        const deltaSec = Number((snapped.startTime - minOrig).toFixed(3));
-        const deltaLane = Math.round((e.clientY - activeDrag.armedClientY) / LANE_ROW_HEIGHT);
-        setSnapGuideTime(snapped.snapGuideTime);
-        setActiveDrag((prev) => (prev ? { ...prev, deltaSec, deltaLane } : null));
-        return;
-      }
+  // ================= POINTER-CAPTURED 60FPS CLIP / TRIM / WORD-TICK DRAG =================
+  const flushClipDragMove = useCallback(() => {
+    const sess = clipDragSessionRef.current;
+    if (!sess) return;
+    sess.rafId = null;
+    const drag = activeDragRef.current;
+    if (!drag) return;
 
-      if (t.kind === 'edge-start' || t.kind === 'edge-end') {
-        const targets = collectTimelineSnapTargets(config, {
-          excludeSegmentIds: t.segmentId,
-          includePlayheadTime: currentTime,
-        });
-        if (t.kind === 'edge-start') {
-          const snapped = snapSingleTimestamp({
-            rawTime: t.origStart + rawDeltaSec,
-            targets,
-            pxPerSec,
-            thresholdPx: 9,
-            disableSnap: e.altKey,
-            minTime: 0,
-            maxTime: Math.max(0, t.origEnd - 0.25),
-          });
-          setSnapGuideTime(snapped.snapGuideTime);
-          setActiveDrag((prev) =>
-            prev
-              ? { ...prev, previewStart: Number(snapped.time.toFixed(3)), previewEnd: t.origEnd }
-              : null
-          );
-        } else {
-          const snapped = snapSingleTimestamp({
-            rawTime: t.origEnd + rawDeltaSec,
-            targets,
-            pxPerSec,
-            thresholdPx: 9,
-            disableSnap: e.altKey,
-            minTime: Math.min(timelineLimit, t.origStart + 0.25),
-            maxTime: timelineLimit,
-          });
-          setSnapGuideTime(snapped.snapGuideTime);
-          setActiveDrag((prev) =>
-            prev
-              ? { ...prev, previewStart: t.origStart, previewEnd: Number(snapped.time.toFixed(3)) }
-              : null
-          );
-        }
-      }
-    };
+    const rawDeltaSec = (sess.latestClientX - drag.armedClientX) / pxPerSecRef.current;
+    const t = drag.target;
 
-    const onUp = () => {
-      const snap = activeDrag;
-      setSnapGuideTime(null);
-      setActiveDrag(null);
-
-      if (snap.target.kind === 'word-tick') {
-        const wt = snap.target;
-        const finalTime = snap.previewWordTime ?? wt.origTime;
-        if (!wt.hasMoved) {
-          onSeek(wt.origTime);
-          return;
-        }
-        const wordIdxSet = new Set(wt.wordIndices);
-        onUpdateConfig((prev) => ({
-          ...prev,
-          lyrics: prev.lyrics.map((seg) => {
-            if (seg.id !== wt.segmentId) return seg;
-            return {
-              ...seg,
-              lines: seg.lines.map((ln, lIdx) =>
-                lIdx !== wt.lineIndex
-                  ? ln
-                  : {
-                      ...ln,
-                      words: ln.words.map((w, wIdx) =>
-                        wordIdxSet.has(wIdx) ? { ...w, startTime: finalTime } : w
-                      ),
-                    }
-              ),
-            };
-          }),
-        }));
-        return;
-      }
-
-      if (snap.target.kind === 'group-move') {
-        if (Math.abs(snap.deltaSec) > 1e-4 || snap.deltaLane !== 0) {
-          onUpdateConfig((prev) =>
-            moveUnifiedClipGroup(
-              prev,
-              snap.target.kind === 'group-move' ? snap.target.items : [],
-              snap.deltaSec,
-              snap.deltaLane,
-              timelineLimit
-            )
-          );
-        }
-        return;
-      }
-
-      if (snap.target.kind === 'edge-start' || snap.target.kind === 'edge-end') {
-        const et = snap.target;
-        onUpdateConfig((prev) => {
-          const updated = prev.lyrics.map((seg) => {
-            if (seg.id !== et.segmentId) return seg;
-            if (et.kind === 'edge-start') {
-              const nextStart = clamp(
-                snap.previewStart ?? et.origStart,
-                0,
-                Math.max(0, et.origEnd - 0.25)
-              );
-              return {
-                ...trimLyricSegmentLeft(seg, Number(nextStart.toFixed(3))),
-                laneIndex: et.currentLane,
-              };
+    if (t.kind === 'word-tick') {
+      const nextWordTime = Number(
+        clamp(t.origTime + rawDeltaSec, t.minTime, t.maxTime).toFixed(3)
+      );
+      const moved = Math.abs(sess.latestClientX - drag.armedClientX) > 3;
+      setActiveDrag((prev) =>
+        prev && prev.target.kind === 'word-tick'
+          ? {
+              ...prev,
+              target: moved ? { ...prev.target, hasMoved: true } : prev.target,
+              previewWordTime: nextWordTime,
             }
-            const nextEnd = Number(
-              clamp(
-                snap.previewEnd ?? et.origEnd,
-                Math.min(timelineLimit, et.origStart + 0.25),
-                timelineLimit
-              ).toFixed(3)
+          : prev
+      );
+      return;
+    }
+
+    if (t.kind === 'group-move') {
+      const minOrig = Math.min(...t.items.map((it) => it.origStart));
+      const maxOrig = Math.max(...t.items.map((it) => it.origEnd));
+      const span = Math.max(0.25, maxOrig - minOrig);
+      const snapped = snapIntervalEdges({
+        rawStart: minOrig + rawDeltaSec,
+        duration: span,
+        targets: sess.snapTargets,
+        pxPerSec: pxPerSecRef.current,
+        thresholdPx: 9,
+        disableSnap: sess.altKey,
+        maxLimit: timelineLimitRef.current,
+      });
+      const deltaSec = Number((snapped.startTime - minOrig).toFixed(3));
+      const deltaLane = Math.round((sess.latestClientY - drag.armedClientY) / LANE_ROW_HEIGHT);
+      setSnapGuideTime(snapped.snapGuideTime);
+      setActiveDrag((prev) => (prev ? { ...prev, deltaSec, deltaLane } : null));
+      return;
+    }
+
+    if (t.kind === 'edge-start' || t.kind === 'edge-end') {
+      if (t.kind === 'edge-start') {
+        const snapped = snapSingleTimestamp({
+          rawTime: t.origStart + rawDeltaSec,
+          targets: sess.snapTargets,
+          pxPerSec: pxPerSecRef.current,
+          thresholdPx: 9,
+          disableSnap: sess.altKey,
+          minTime: 0,
+          maxTime: Math.max(0, t.origEnd - 0.25),
+        });
+        setSnapGuideTime(snapped.snapGuideTime);
+        setActiveDrag((prev) =>
+          prev
+            ? { ...prev, previewStart: Number(snapped.time.toFixed(3)), previewEnd: t.origEnd }
+            : null
+        );
+      } else {
+        const snapped = snapSingleTimestamp({
+          rawTime: t.origEnd + rawDeltaSec,
+          targets: sess.snapTargets,
+          pxPerSec: pxPerSecRef.current,
+          thresholdPx: 9,
+          disableSnap: sess.altKey,
+          minTime: Math.min(timelineLimitRef.current, t.origStart + 0.25),
+          maxTime: timelineLimitRef.current,
+        });
+        setSnapGuideTime(snapped.snapGuideTime);
+        setActiveDrag((prev) =>
+          prev
+            ? { ...prev, previewStart: t.origStart, previewEnd: Number(snapped.time.toFixed(3)) }
+            : null
+        );
+      }
+    }
+  }, []);
+
+  const commitActiveClipDrag = useCallback(() => {
+    const snap = activeDragRef.current;
+    setSnapGuideTime(null);
+    setActiveDrag(null);
+    if (!snap) return;
+
+    if (snap.target.kind === 'word-tick') {
+      const wt = snap.target;
+      const finalTime = snap.previewWordTime ?? wt.origTime;
+      if (!wt.hasMoved) {
+        onSeek(wt.origTime);
+        return;
+      }
+      const wordIdxSet = new Set(wt.wordIndices);
+      onUpdateConfig((prev) => ({
+        ...prev,
+        lyrics: prev.lyrics.map((seg) => {
+          if (seg.id !== wt.segmentId) return seg;
+          return {
+            ...seg,
+            lines: seg.lines.map((ln, lIdx) =>
+              lIdx !== wt.lineIndex
+                ? ln
+                : {
+                    ...ln,
+                    words: ln.words.map((w, wIdx) =>
+                      wordIdxSet.has(wIdx) ? { ...w, startTime: finalTime } : w
+                    ),
+                  }
+            ),
+          };
+        }),
+      }));
+      return;
+    }
+
+    if (snap.target.kind === 'group-move') {
+      if (Math.abs(snap.deltaSec) > 1e-4 || snap.deltaLane !== 0) {
+        onUpdateConfig((prev) =>
+          moveUnifiedClipGroup(
+            prev,
+            snap.target.kind === 'group-move' ? snap.target.items : [],
+            snap.deltaSec,
+            snap.deltaLane,
+            timelineLimitRef.current
+          )
+        );
+      }
+      return;
+    }
+
+    if (snap.target.kind === 'edge-start' || snap.target.kind === 'edge-end') {
+      const et = snap.target;
+      const limit = timelineLimitRef.current;
+      onUpdateConfig((prev) => {
+        const updated = prev.lyrics.map((seg) => {
+          if (seg.id !== et.segmentId) return seg;
+          if (et.kind === 'edge-start') {
+            const nextStart = clamp(
+              snap.previewStart ?? et.origStart,
+              0,
+              Math.max(0, et.origEnd - 0.25)
             );
             return {
-              ...seg,
-              endTime: nextEnd,
-              lineEndTime: nextEnd,
+              ...trimLyricSegmentLeft(seg, Number(nextStart.toFixed(3))),
               laneIndex: et.currentLane,
             };
-          });
-          const sanitized = sanitizeAllLyricLaneCollisions(updated, {
-            priorityIds: new Set([et.segmentId]),
-            compactEmptyLanes: true,
-            minLaneCount: prev.lyricLaneCount ?? 1,
-          });
+          }
+          const nextEnd = Number(
+            clamp(
+              snap.previewEnd ?? et.origEnd,
+              Math.min(limit, et.origStart + 0.25),
+              limit
+            ).toFixed(3)
+          );
           return {
-            ...prev,
-            lyricLaneCount: sanitized.laneCount,
-            lyrics: sanitized.lyrics,
+            ...seg,
+            endTime: nextEnd,
+            lineEndTime: nextEnd,
+            laneIndex: et.currentLane,
           };
         });
+        const sanitized = sanitizeAllLyricLaneCollisions(updated, {
+          priorityIds: new Set([et.segmentId]),
+          compactEmptyLanes: true,
+          minLaneCount: prev.lyricLaneCount ?? 1,
+        });
+        return {
+          ...prev,
+          lyricLaneCount: sanitized.laneCount,
+          lyrics: sanitized.lyrics,
+        };
+      });
+    }
+  }, [onSeek, onUpdateConfig]);
+
+  const clearClipDragSession = useCallback(() => {
+    const sess = clipDragSessionRef.current;
+    if (sess) {
+      if (sess.holdTimer) clearTimeout(sess.holdTimer);
+      if (sess.rafId !== null) cancelAnimationFrame(sess.rafId);
+      clipDragSessionRef.current = null;
+    }
+  }, []);
+
+  const handleCapturedDragMove = (e: React.PointerEvent<HTMLElement>) => {
+    const sess = clipDragSessionRef.current;
+    if (!sess || sess.pointerId !== e.pointerId) return;
+    sess.latestClientX = e.clientX;
+    sess.latestClientY = e.clientY;
+    sess.altKey = e.altKey;
+
+    // Upgrade armed press-and-hold body drag immediately once pointer moves > 4px
+    if (!activeDragRef.current && sess.pendingItems) {
+      if (Math.hypot(e.clientX - sess.downX, e.clientY - sess.downY) > 4) {
+        if (sess.holdTimer) {
+          clearTimeout(sess.holdTimer);
+          sess.holdTimer = null;
+        }
+        const nextDrag: ActiveDragState = {
+          target: { kind: 'group-move', items: sess.pendingItems },
+          armedClientX: sess.downX,
+          armedClientY: sess.downY,
+          deltaSec: 0,
+          deltaLane: 0,
+        };
+        activeDragRef.current = nextDrag;
+        setActiveDrag(nextDrag);
+        sess.pendingItems = undefined;
+      } else {
+        return;
       }
-    };
+    }
 
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-  }, [activeDrag, config, currentTime, onSeek, onUpdateConfig, pxPerSec, timelineLimit]);
+    if (!activeDragRef.current) return;
+    if (sess.rafId === null) {
+      sess.rafId = requestAnimationFrame(flushClipDragMove);
+    }
+  };
 
-  const handleClipBodyPointerDown = (e: React.PointerEvent, seg: LyricSegment) => {
+  const handleCapturedDragEnd = (e: React.PointerEvent<HTMLElement>) => {
+    const sess = clipDragSessionRef.current;
+    if (!sess || sess.pointerId !== e.pointerId) return;
+    clearClipDragSession();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (activeDragRef.current) {
+      commitActiveClipDrag();
+    }
+  };
+
+  const handleClipBodyPointerDown = (e: React.PointerEvent<HTMLDivElement>, seg: LyricSegment) => {
     e.stopPropagation();
-    clearPendingHold();
+    clearClipDragSession();
     const isMulti = e.ctrlKey || e.metaKey;
     if (e.button === 0 && isMulti) {
       onSelectSegment(seg.id, true);
@@ -743,6 +1152,12 @@ export default function LyEdTimeline({
     }
     if (e.button !== 0 && e.button !== 2) return;
     if (e.button === 2) e.preventDefault();
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
 
     const segKey = toSelectionKey('lyric', seg.id);
     const alreadyMulti = selectedSet.has(seg.id) && selectedSegmentIds.length > 1;
@@ -779,86 +1194,317 @@ export default function LyEdTimeline({
       });
     }
 
+    const exclIds = new Set(items.map((it) => it.id));
+    const snapTargets = collectTimelineSnapTargets(config, {
+      excludeSegmentIds: exclIds,
+      includePlayheadTime: getCurrentTime(),
+    });
+
     if (e.button === 2) {
-      setActiveDrag({
+      const nextDrag: ActiveDragState = {
         target: { kind: 'group-move', items },
         armedClientX: e.clientX,
         armedClientY: e.clientY,
         deltaSec: 0,
         deltaLane: 0,
-      });
+      };
+      activeDragRef.current = nextDrag;
+      setActiveDrag(nextDrag);
+      clipDragSessionRef.current = {
+        pointerId: e.pointerId,
+        snapTargets,
+        latestClientX: e.clientX,
+        latestClientY: e.clientY,
+        altKey: e.altKey,
+        rafId: null,
+        downX: e.clientX,
+        downY: e.clientY,
+        holdTimer: null,
+      };
       return;
     }
 
-    pendingMoveRef.current = { items, downX: e.clientX, downY: e.clientY };
-    holdTimerRef.current = setTimeout(() => {
-      const pending = pendingMoveRef.current;
-      if (!pending) return;
-      setActiveDrag({
-        target: { kind: 'group-move', items: pending.items },
-        armedClientX: pending.downX,
-        armedClientY: pending.downY,
+    const holdTimer = setTimeout(() => {
+      const cur = clipDragSessionRef.current;
+      if (!cur || !cur.pendingItems) return;
+      const nextDrag: ActiveDragState = {
+        target: { kind: 'group-move', items: cur.pendingItems },
+        armedClientX: cur.downX,
+        armedClientY: cur.downY,
         deltaSec: 0,
         deltaLane: 0,
-      });
-      pendingMoveRef.current = null;
-      holdTimerRef.current = null;
+      };
+      activeDragRef.current = nextDrag;
+      setActiveDrag(nextDrag);
+      cur.pendingItems = undefined;
+      cur.holdTimer = null;
     }, HOLD_ARM_MS);
 
-    const onEarlyMove = (mv: PointerEvent) => {
-      const pending = pendingMoveRef.current;
-      if (!pending) {
-        window.removeEventListener('pointermove', onEarlyMove);
-        window.removeEventListener('pointerup', onEarlyUp);
-        return;
-      }
-      if (Math.hypot(mv.clientX - pending.downX, mv.clientY - pending.downY) > 5) {
-        if (holdTimerRef.current) {
-          clearTimeout(holdTimerRef.current);
-          holdTimerRef.current = null;
-        }
-        setActiveDrag({
-          target: { kind: 'group-move', items: pending.items },
-          armedClientX: pending.downX,
-          armedClientY: pending.downY,
-          deltaSec: 0,
-          deltaLane: 0,
-        });
-        pendingMoveRef.current = null;
-        window.removeEventListener('pointermove', onEarlyMove);
-        window.removeEventListener('pointerup', onEarlyUp);
-      }
+    clipDragSessionRef.current = {
+      pointerId: e.pointerId,
+      snapTargets,
+      latestClientX: e.clientX,
+      latestClientY: e.clientY,
+      altKey: e.altKey,
+      rafId: null,
+      pendingItems: items,
+      downX: e.clientX,
+      downY: e.clientY,
+      holdTimer,
     };
-    const onEarlyUp = () => {
-      clearPendingHold();
-      window.removeEventListener('pointermove', onEarlyMove);
-      window.removeEventListener('pointerup', onEarlyUp);
+  };
+
+  const handleEdgePointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    kind: 'edge-start' | 'edge-end',
+    seg: LyricSegment
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    clearClipDragSession();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    onSelectSegment(seg.id, false);
+    const snapTargets = collectTimelineSnapTargets(config, {
+      excludeSegmentIds: seg.id,
+      includePlayheadTime: getCurrentTime(),
+    });
+    const nextDrag: ActiveDragState = {
+      target: {
+        kind,
+        segmentId: seg.id,
+        origStart: seg.startTime,
+        origEnd: seg.endTime,
+        currentLane: seg.laneIndex ?? 0,
+      },
+      armedClientX: e.clientX,
+      armedClientY: e.clientY,
+      deltaSec: 0,
+      deltaLane: 0,
+      previewStart: seg.startTime,
+      previewEnd: seg.endTime,
     };
-    window.addEventListener('pointermove', onEarlyMove);
-    window.addEventListener('pointerup', onEarlyUp);
+    activeDragRef.current = nextDrag;
+    setActiveDrag(nextDrag);
+    clipDragSessionRef.current = {
+      pointerId: e.pointerId,
+      snapTargets,
+      latestClientX: e.clientX,
+      latestClientY: e.clientY,
+      altKey: e.altKey,
+      rafId: null,
+      downX: e.clientX,
+      downY: e.clientY,
+      holdTimer: null,
+    };
+  };
+
+  const handleWordTickPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    seg: LyricSegment,
+    tick: WordBeatTick
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    clearClipDragSession();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    onSelectSegment(seg.id, false);
+    const nextDrag: ActiveDragState = {
+      target: {
+        kind: 'word-tick',
+        segmentId: seg.id,
+        lineIndex: tick.lineIndex,
+        wordIndices: tick.wordIndices,
+        origTime: tick.timeSec,
+        minTime: tick.minTime,
+        maxTime: tick.maxTime,
+        hasMoved: false,
+      },
+      armedClientX: e.clientX,
+      armedClientY: e.clientY,
+      deltaSec: 0,
+      deltaLane: 0,
+      previewWordTime: tick.timeSec,
+    };
+    activeDragRef.current = nextDrag;
+    setActiveDrag(nextDrag);
+    clipDragSessionRef.current = {
+      pointerId: e.pointerId,
+      snapTargets: [],
+      latestClientX: e.clientX,
+      latestClientY: e.clientY,
+      altKey: e.altKey,
+      rafId: null,
+      downX: e.clientX,
+      downY: e.clientY,
+      holdTimer: null,
+    };
+  };
+
+  // ================= POINTER-CAPTURED HORIZONTAL SCROLLBAR & RESIZER =================
+  const handleHThumbDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (isPlayingRef.current) manualPanWhilePlayingRef.current = true;
+    const sc = scrollContainerRef.current;
+    const rail = hScrollbarTrackRef.current;
+    if (!sc || !rail) return;
+    const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
+    if (maxScroll <= 1) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const railW = rail.clientWidth;
+    const viewportW = Math.max(
+      120,
+      rulerScrollRef.current?.clientWidth || Math.max(120, sc.clientWidth - 176)
+    );
+    const contentW = Math.max(viewportW, Math.max(trackPixelWidth, viewportW + maxScroll));
+    const ratio = clamp(viewportW / Math.max(1, contentW), 0.05, 1);
+    const thumbW = clamp(Math.round(railW * ratio), 36, Math.max(36, railW - 4));
+    hScrollDragRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startScrollLeft: sc.scrollLeft,
+      trackTravelPx: Math.max(1, railW - thumbW),
+      maxScroll,
+      latestClientX: e.clientX,
+      rafId: null,
+    };
+    setIsDraggingHScroll(true);
+  };
+
+  const handleHTrackDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    if (isPlayingRef.current) manualPanWhilePlayingRef.current = true;
+    const sc = scrollContainerRef.current;
+    const rail = hScrollbarTrackRef.current;
+    if (!sc || !rail) return;
+    const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
+    if (maxScroll <= 1) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const rect = rail.getBoundingClientRect();
+    const viewportW = Math.max(
+      120,
+      rulerScrollRef.current?.clientWidth || Math.max(120, sc.clientWidth - 176)
+    );
+    const contentW = Math.max(viewportW, Math.max(trackPixelWidth, viewportW + maxScroll));
+    const ratio = clamp(viewportW / Math.max(1, contentW), 0.05, 1);
+    const thumbW = clamp(Math.round(rect.width * ratio), 36, Math.max(36, rect.width - 4));
+    const travelPx = Math.max(1, rect.width - thumbW);
+    const desiredLeft = clamp(e.clientX - rect.left - thumbW / 2, 0, travelPx);
+    const nextScrollLeft = (desiredLeft / travelPx) * maxScroll;
+    applyHorizontalScroll(nextScrollLeft);
+    hScrollDragRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startScrollLeft: nextScrollLeft,
+      trackTravelPx: travelPx,
+      maxScroll,
+      latestClientX: e.clientX,
+      rafId: null,
+    };
+    setIsDraggingHScroll(true);
+  };
+
+  const handleHScrollMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = hScrollDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    drag.latestClientX = e.clientX;
+    if (drag.rafId !== null) return;
+    drag.rafId = requestAnimationFrame(() => {
+      const cur = hScrollDragRef.current;
+      if (!cur) return;
+      cur.rafId = null;
+      if (cur.trackTravelPx <= 0 || cur.maxScroll <= 0) return;
+      const dx = cur.latestClientX - cur.startClientX;
+      applyHorizontalScroll(cur.startScrollLeft + (dx / cur.trackTravelPx) * cur.maxScroll);
+    });
+  };
+
+  const handleHScrollEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = hScrollDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (drag.rafId !== null) cancelAnimationFrame(drag.rafId);
+    hScrollDragRef.current = null;
+    setIsDraggingHScroll(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleResizeDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    resizeSessionRef.current = {
+      pointerId: e.pointerId,
+      latestClientY: e.clientY,
+      rafId: null,
+    };
+  };
+
+  const handleResizeMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const sess = resizeSessionRef.current;
+    if (!sess || sess.pointerId !== e.pointerId) return;
+    sess.latestClientY = e.clientY;
+    if (sess.rafId !== null) return;
+    sess.rafId = requestAnimationFrame(() => {
+      const cur = resizeSessionRef.current;
+      if (!cur) return;
+      cur.rafId = null;
+      onTimelineHeightChange(Math.round(clamp(window.innerHeight - cur.latestClientY, 170, 440)));
+    });
+  };
+
+  const handleResizeEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const sess = resizeSessionRef.current;
+    if (!sess || sess.pointerId !== e.pointerId) return;
+    if (sess.rafId !== null) cancelAnimationFrame(sess.rafId);
+    resizeSessionRef.current = null;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const fitZoom = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const usableW = Math.max(240, el.clientWidth - 180);
-    const fitSpan = Math.max(6, lastObjectEnd + 2);
+    const fitSpan = Math.max(6, Math.max(lastObjectEnd, bgmTotalDuration) + 1.5);
     onPxPerSecChange(clamp(Math.floor(usableW / fitSpan), 14, 220));
   };
 
-  const rulerTicks = useMemo(() => {
-    const step =
-      pxPerSec >= 110 ? 0.5 : pxPerSec >= 48 ? 1 : pxPerSec >= 24 ? 2 : pxPerSec >= 14 ? 5 : 10;
-    const list: Array<{ sec: number; major: boolean }> = [];
-    for (let t = 0; t <= maxRulerSec; t += step) {
-      const rounded = Number(t.toFixed(2));
-      const major = step < 1 ? Math.abs(rounded % 1) < 1e-3 : true;
-      list.push({ sec: rounded, major });
-    }
-    return list;
-  }, [maxRulerSec, pxPerSec]);
-
-  // Horizontal scrollbar math
+  // Horizontal scrollbar geometry
   const canHScroll = scrollMetrics.maxScroll > 1;
   const hVisibleRatio = canHScroll
     ? clamp(scrollMetrics.viewportW / Math.max(1, scrollMetrics.contentW), 0.05, 1)
@@ -881,67 +1527,13 @@ export default function LyEdTimeline({
     0,
     timelineLimit
   );
-  const playheadRailPct = clamp((currentTime * pxPerSec) / Math.max(1, trackPixelWidth), 0, 1) * 100;
 
-  const handleHThumbDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    e.preventDefault();
-    if (isPlayingRef.current) manualPanWhilePlayingRef.current = true;
-    const sc = scrollContainerRef.current;
-    const rail = hScrollbarTrackRef.current;
-    if (!sc || !rail) return;
-    const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
-    if (maxScroll <= 1) return;
-    const railW = rail.clientWidth;
-    const viewportW = Math.max(
-      120,
-      rulerScrollRef.current?.clientWidth || Math.max(120, sc.clientWidth - 176)
-    );
-    const contentW = Math.max(viewportW, Math.max(trackPixelWidth, viewportW + maxScroll));
-    const ratio = clamp(viewportW / Math.max(1, contentW), 0.05, 1);
-    const thumbW = clamp(Math.round(railW * ratio), 36, Math.max(36, railW - 4));
-    hScrollDragRef.current = {
-      startClientX: e.clientX,
-      startScrollLeft: sc.scrollLeft,
-      trackTravelPx: Math.max(1, railW - thumbW),
-      maxScroll,
-    };
-    setIsDraggingHScroll(true);
-  };
-
-  const handleHTrackDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    if (isPlayingRef.current) manualPanWhilePlayingRef.current = true;
-    const sc = scrollContainerRef.current;
-    const rail = hScrollbarTrackRef.current;
-    if (!sc || !rail) return;
-    const maxScroll = Math.max(0, sc.scrollWidth - sc.clientWidth);
-    if (maxScroll <= 1) return;
-    const rect = rail.getBoundingClientRect();
-    const viewportW = Math.max(
-      120,
-      rulerScrollRef.current?.clientWidth || Math.max(120, sc.clientWidth - 176)
-    );
-    const contentW = Math.max(viewportW, Math.max(trackPixelWidth, viewportW + maxScroll));
-    const ratio = clamp(viewportW / Math.max(1, contentW), 0.05, 1);
-    const thumbW = clamp(Math.round(rect.width * ratio), 36, Math.max(36, rect.width - 4));
-    const travelPx = Math.max(1, rect.width - thumbW);
-    const desiredLeft = clamp(e.clientX - rect.left - thumbW / 2, 0, travelPx);
-    const nextScrollLeft = (desiredLeft / travelPx) * maxScroll;
-    applyHorizontalScroll(nextScrollLeft);
-    hScrollDragRef.current = {
-      startClientX: e.clientX,
-      startScrollLeft: nextScrollLeft,
-      trackTravelPx: travelPx,
-      maxScroll,
-    };
-    setIsDraggingHScroll(true);
-  };
-
-  const playheadLeft = currentTime * pxPerSec;
+  const initialPlayheadPx = Math.max(0, initialTime) * pxPerSec;
+  const initialPlayheadTransform = `translate3d(${initialPlayheadPx.toFixed(2)}px, 0, 0)`;
+  const initialRailPct = clamp(initialPlayheadPx / Math.max(1, trackPixelWidth), 0, 1) * 100;
 
   const handleQuickAddOnLane = (laneIdx: number) => {
-    const start = Number(Math.max(0, currentTime).toFixed(2));
+    const start = Number(Math.max(0, getCurrentTime()).toFixed(2));
     const created = createLyEdTextObject({
       rawText: 'Câu lời mới',
       startTime: start,
@@ -970,11 +1562,14 @@ export default function LyEdTimeline({
       onContextMenu={(e) => e.preventDefault()}
       className="shrink-0 bg-[#111114] border-t border-white/[0.08] flex flex-col select-none relative"
     >
-      {/* Top Resizer */}
+      {/* Top Resizer (Pointer-Captured) */}
       <div
-        onPointerDown={() => setIsResizingHeight(true)}
+        onPointerDown={handleResizeDown}
+        onPointerMove={handleResizeMove}
+        onPointerUp={handleResizeEnd}
+        onPointerCancel={handleResizeEnd}
         title="Kéo để đổi chiều cao Timeline LyEd"
-        className="hidden md:flex h-1.5 w-full bg-[#0D0D10] hover:bg-[#0A84FF]/30 cursor-row-resize items-center justify-center transition-colors shrink-0"
+        className="hidden md:flex h-1.5 w-full bg-[#0D0D10] hover:bg-[#0A84FF]/30 cursor-row-resize items-center justify-center transition-colors shrink-0 touch-none"
       >
         <GripHorizontal className="w-3.5 h-2.5 text-white/25" strokeWidth={1.75} />
       </div>
@@ -1126,7 +1721,7 @@ export default function LyEdTimeline({
         </div>
       </div>
 
-      {/* Sticky Opaque Time Ruler */}
+      {/* Sticky Opaque Time Ruler (Pointer-Captured Scrubbing) */}
       <div className="h-7 shrink-0 flex bg-[#0D0D10] border-b border-white/[0.08] relative z-40">
         <div className="w-36 sm:w-44 shrink-0 bg-[#16161A] border-r border-white/[0.08] px-2.5 flex items-center justify-between text-[10px] text-[rgba(235,235,245,0.52)]">
           <span className="uppercase tracking-[0.04em] font-semibold">Text Layers</span>
@@ -1146,27 +1741,15 @@ export default function LyEdTimeline({
           <div
             ref={rulerInnerRef}
             style={{ width: `${trackPixelWidth}px` }}
-            onPointerDown={(e) => {
-              const raw = clientXToRawTime(e.clientX);
-              onSeek(raw);
-              setIsScrubbingPlayhead(true);
-            }}
-            className="h-full relative cursor-ew-resize"
+            onPointerDown={(e) => beginPlayheadScrub(e, true)}
+            onPointerMove={movePlayheadScrub}
+            onPointerUp={endPlayheadScrub}
+            onPointerCancel={endPlayheadScrub}
+            className="h-full relative cursor-ew-resize touch-none"
           >
-            {rulerTicks.map((tick) => (
-              <div
-                key={tick.sec}
-                style={{ left: `${tick.sec * pxPerSec}px` }}
-                className="absolute top-0 bottom-0 flex flex-col justify-end pointer-events-none"
-              >
-                {tick.major && (
-                  <span className="text-[10px] font-mono tabular-nums text-[rgba(235,235,245,0.62)] pl-1 leading-none mb-0.5">
-                    {formatTimecode(tick.sec).slice(0, 5)}
-                  </span>
-                )}
-                <div className={`w-px ${tick.major ? 'h-2.5 bg-white/35' : 'h-1.5 bg-white/14'}`} />
-              </div>
-            ))}
+            <LyEdRulerTicks maxRulerSec={maxRulerSec} pxPerSec={pxPerSec} />
+
+            {/* Clip-Drag Snap Time Badge */}
             {snapGuideTime !== null && (
               <div
                 style={{ left: `${snapGuideTime * pxPerSec}px` }}
@@ -1175,13 +1758,23 @@ export default function LyEdTimeline({
                 {snapGuideTime.toFixed(2)}s
               </div>
             )}
+
+            {/* Direct-DOM Scrub Snap Time Badge (ZERO React re-renders) */}
             <div
-              style={{ left: `${playheadLeft}px` }}
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                setIsScrubbingPlayhead(true);
-              }}
-              className="absolute top-0 bottom-0 w-4 -ml-2 cursor-ew-resize z-40 flex flex-col items-center justify-end group touch-none"
+              ref={scrubSnapBadgeRef}
+              style={{ display: 'none', left: 0 }}
+              className="absolute top-0.5 px-1.5 py-0.5 rounded-[5px] bg-[#FF9F0A] text-black font-mono tabular-nums text-[9.5px] font-bold whitespace-nowrap shadow-md z-30 pointer-events-none will-change-transform"
+            />
+
+            {/* Direct-DOM GPU Playhead Handle (Pointer-Captured, ZERO CSS transition lag!) */}
+            <div
+              ref={rulerPlayheadRef}
+              style={{ left: 0, transform: initialPlayheadTransform }}
+              onPointerDown={(e) => beginPlayheadScrub(e, false)}
+              onPointerMove={movePlayheadScrub}
+              onPointerUp={endPlayheadScrub}
+              onPointerCancel={endPlayheadScrub}
+              className="absolute top-0 bottom-0 w-4 -ml-2 cursor-ew-resize z-40 flex flex-col items-center justify-end group touch-none will-change-transform"
             >
               <div className="w-3 h-4 rounded-t-[3.5px] rounded-b-[7px] bg-white group-hover:bg-[#0A84FF] border border-black/25 shadow-[0_2px_6px_rgba(0,0,0,0.65)] transition-colors" />
             </div>
@@ -1189,7 +1782,7 @@ export default function LyEdTimeline({
         </div>
       </div>
 
-      {/* Scrollable Stacked Text Layers + Read-Only BGM Waveform Strip */}
+      {/* Scrollable Stacked Text Layers + 1:1 Canvas BGM Waveform Strip */}
       <div
         id="lyed-timeline-scroll-container"
         ref={scrollContainerRef}
@@ -1264,18 +1857,15 @@ export default function LyEdTimeline({
               onPointerDown={(e) => {
                 if (e.target === e.currentTarget) {
                   onClearSelection();
-                  onSeek(clientXToRawTime(e.clientX));
+                  beginPlayheadScrub(e, true);
                 }
               }}
-              className="relative shrink-0"
+              onPointerMove={movePlayheadScrub}
+              onPointerUp={endPlayheadScrub}
+              onPointerCancel={endPlayheadScrub}
+              className="relative shrink-0 touch-none"
             >
-              {Array.from({ length: laneCount }).map((_, idx) => (
-                <div
-                  key={`lyed-row-bg-${idx}`}
-                  style={{ top: `${idx * LANE_ROW_HEIGHT}px`, height: `${LANE_ROW_HEIGHT}px` }}
-                  className="absolute inset-x-0 border-b border-white/[0.04] pointer-events-none"
-                />
-              ))}
+              <LyEdLaneBackgrounds laneCount={laneCount} />
 
               {/* Text Clip Capsules with Draggable Word-Beat Ticks */}
               {config.lyrics.map((seg) => {
@@ -1296,7 +1886,8 @@ export default function LyEdTimeline({
 
                 if (groupMoveItem && activeDrag?.target.kind === 'group-move') {
                   effStart = Math.max(0, groupMoveItem.origStart + activeDrag.deltaSec);
-                  effEnd = effStart + Math.max(0.25, groupMoveItem.origEnd - groupMoveItem.origStart);
+                  effEnd =
+                    effStart + Math.max(0.25, groupMoveItem.origEnd - groupMoveItem.origStart);
                   effLane = Math.max(0, (groupMoveItem.origLane ?? 0) + activeDrag.deltaLane);
                 } else if (isEdgeDrag && activeDrag) {
                   effStart = activeDrag.previewStart ?? seg.startTime;
@@ -1309,7 +1900,7 @@ export default function LyEdTimeline({
                 const height = LANE_ROW_HEIGHT - 6;
                 const isSel = selectedSet.has(seg.id);
                 const groupTone = getGroupBadgeTone(seg.groupId);
-                const wordTicks = buildSegmentWordTicks(seg);
+                const wordTicks = wordTicksBySegmentId.get(seg.id) ?? [];
                 const displayText =
                   seg.lines.map((l) => l.text).join(' / ').trim() || '(Trống)';
 
@@ -1327,6 +1918,9 @@ export default function LyEdTimeline({
                       zIndex: isDragging ? 20 : isSel ? 12 : 6,
                     }}
                     onPointerDown={(e) => handleClipBodyPointerDown(e, seg)}
+                    onPointerMove={handleCapturedDragMove}
+                    onPointerUp={handleCapturedDragEnd}
+                    onPointerCancel={handleCapturedDragEnd}
                     title="Nhấn chọn · Ctrl+Click chọn nhiều · Kéo để di chuyển · Kéo chấm nhịp bên dưới để căn từng từ"
                     className={`group/clip absolute rounded-[8px] border px-2.5 flex flex-col justify-between overflow-hidden touch-none shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] ${
                       isSel
@@ -1342,29 +1936,13 @@ export default function LyEdTimeline({
                       />
                     )}
 
-                    {/* Left 0ms trim handle */}
+                    {/* Left 0ms trim handle (Pointer-Captured) */}
                     <div
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        onSelectSegment(seg.id, false);
-                        setActiveDrag({
-                          target: {
-                            kind: 'edge-start',
-                            segmentId: seg.id,
-                            origStart: seg.startTime,
-                            origEnd: seg.endTime,
-                            currentLane: seg.laneIndex ?? 0,
-                          },
-                          armedClientX: e.clientX,
-                          armedClientY: e.clientY,
-                          deltaSec: 0,
-                          deltaLane: 0,
-                          previewStart: seg.startTime,
-                          previewEnd: seg.endTime,
-                        });
-                      }}
-                      className="group/trim absolute left-0 top-0 bottom-0 w-2.5 z-20 flex items-center justify-center hover:bg-[#0A84FF]/35 cursor-ew-resize"
+                      onPointerDown={(e) => handleEdgePointerDown(e, 'edge-start', seg)}
+                      onPointerMove={handleCapturedDragMove}
+                      onPointerUp={handleCapturedDragEnd}
+                      onPointerCancel={handleCapturedDragEnd}
+                      className="group/trim absolute left-0 top-0 bottom-0 w-2.5 z-20 flex items-center justify-center hover:bg-[#0A84FF]/35 cursor-ew-resize touch-none"
                     >
                       <span className="w-[2px] h-4 rounded-full bg-white/35 group-hover/clip:bg-white/75 group-hover/trim:bg-white" />
                     </div>
@@ -1400,36 +1978,22 @@ export default function LyEdTimeline({
                         const effTickTime = isDraggingTick
                           ? activeDrag.previewWordTime ?? tick.timeSec
                           : tick.timeSec;
-                        const relX = clamp((effTickTime - effStart) * pxPerSec, 6, Math.max(6, width - 6));
+                        const relX = clamp(
+                          (effTickTime - effStart) * pxPerSec,
+                          6,
+                          Math.max(6, width - 6)
+                        );
 
                         return (
                           <div
                             key={tick.key}
                             style={{ left: `${relX}px` }}
-                            onPointerDown={(e) => {
-                              e.stopPropagation();
-                              e.preventDefault();
-                              onSelectSegment(seg.id, false);
-                              setActiveDrag({
-                                target: {
-                                  kind: 'word-tick',
-                                  segmentId: seg.id,
-                                  lineIndex: tick.lineIndex,
-                                  wordIndices: tick.wordIndices,
-                                  origTime: tick.timeSec,
-                                  minTime: tick.minTime,
-                                  maxTime: tick.maxTime,
-                                  hasMoved: false,
-                                },
-                                armedClientX: e.clientX,
-                                armedClientY: e.clientY,
-                                deltaSec: 0,
-                                deltaLane: 0,
-                                previewWordTime: tick.timeSec,
-                              });
-                            }}
+                            onPointerDown={(e) => handleWordTickPointerDown(e, seg, tick)}
+                            onPointerMove={handleCapturedDragMove}
+                            onPointerUp={handleCapturedDragEnd}
+                            onPointerCancel={handleCapturedDragEnd}
                             title={`"${tick.label}" (${effTickTime.toFixed(2)}s) — kéo ngang để tinh chỉnh nhịp`}
-                            className="pointer-events-auto absolute bottom-0 -translate-x-1/2 w-2.5 h-3 flex flex-col items-center justify-end cursor-ew-resize group/tick z-10"
+                            className="pointer-events-auto absolute bottom-0 -translate-x-1/2 w-2.5 h-3 flex flex-col items-center justify-end cursor-ew-resize group/tick z-10 touch-none"
                           >
                             <span
                               className={`w-[1px] h-2 transition-colors ${
@@ -1454,29 +2018,13 @@ export default function LyEdTimeline({
                       })}
                     </div>
 
-                    {/* Right 0ms trim handle */}
+                    {/* Right 0ms trim handle (Pointer-Captured) */}
                     <div
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        onSelectSegment(seg.id, false);
-                        setActiveDrag({
-                          target: {
-                            kind: 'edge-end',
-                            segmentId: seg.id,
-                            origStart: seg.startTime,
-                            origEnd: seg.endTime,
-                            currentLane: seg.laneIndex ?? 0,
-                          },
-                          armedClientX: e.clientX,
-                          armedClientY: e.clientY,
-                          deltaSec: 0,
-                          deltaLane: 0,
-                          previewStart: seg.startTime,
-                          previewEnd: seg.endTime,
-                        });
-                      }}
-                      className="group/trim absolute right-0 top-0 bottom-0 w-2.5 z-20 flex items-center justify-center hover:bg-[#0A84FF]/35 cursor-ew-resize"
+                      onPointerDown={(e) => handleEdgePointerDown(e, 'edge-end', seg)}
+                      onPointerMove={handleCapturedDragMove}
+                      onPointerUp={handleCapturedDragEnd}
+                      onPointerCancel={handleCapturedDragEnd}
+                      className="group/trim absolute right-0 top-0 bottom-0 w-2.5 z-20 flex items-center justify-center hover:bg-[#0A84FF]/35 cursor-ew-resize touch-none"
                     >
                       <span className="w-[2px] h-4 rounded-full bg-white/35 group-hover/clip:bg-white/75 group-hover/trim:bg-white" />
                     </div>
@@ -1484,7 +2032,7 @@ export default function LyEdTimeline({
                 );
               })}
 
-              {/* Vertical Magnetic Snap Guideline */}
+              {/* Clip-Drag Vertical Magnetic Snap Guideline */}
               {snapGuideTime !== null && (
                 <div
                   style={{ left: `${snapGuideTime * pxPerSec}px` }}
@@ -1492,76 +2040,63 @@ export default function LyEdTimeline({
                 />
               )}
 
-              {/* Playhead Line */}
+              {/* Direct-DOM Scrub Snap Vertical Line (ZERO React re-renders) */}
               <div
-                style={{ left: `${playheadLeft}px` }}
-                className="absolute top-0 bottom-0 w-[1.5px] -ml-[0.75px] bg-white shadow-[0_0_8px_rgba(10,132,255,0.45)] z-[25] pointer-events-none"
+                ref={scrubSnapLineRef}
+                style={{ display: 'none', left: 0 }}
+                className="absolute top-0 bottom-0 w-[1.5px] bg-[#FF9F0A] shadow-[0_0_8px_rgba(255,159,10,0.65)] z-20 pointer-events-none will-change-transform"
+              />
+
+              {/* Direct-DOM GPU Playhead Line (ZERO CSS transition lag) */}
+              <div
+                ref={tracksPlayheadRef}
+                style={{ left: 0, transform: initialPlayheadTransform }}
+                className="absolute top-0 bottom-0 w-[1.5px] -ml-[0.75px] bg-white shadow-[0_0_8px_rgba(10,132,255,0.45)] z-[25] pointer-events-none will-change-transform"
               />
             </div>
           </div>
 
-          {/* Slim Read-Only BGM Audio Waveform Strip (Pinned Bottom Reference) */}
+          {/* Slim Read-Only BGM Audio Waveform Strip (1:1 Canvas Scaled to bgmDuration * pxPerSec) */}
           <div className="h-8 shrink-0 flex border-t border-white/[0.08] bg-[#09090C]">
-            <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-[#141418] border-r border-white/[0.08] px-2.5 flex items-center justify-between text-[10px] text-[rgba(235,235,245,0.48)]">
-              <span className="flex items-center gap-1.5 truncate">
+            <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-[#141418] border-r border-white/[0.08] px-2.5 flex items-center justify-between gap-1 text-[10px] text-[rgba(235,235,245,0.48)]">
+              <span className="flex items-center gap-1.5 min-w-0">
                 <Music className="w-3 h-3 text-[#0A84FF]/80 shrink-0" strokeWidth={1.75} />
-                <span className="truncate font-medium">BGM (tham chiếu)</span>
+                <span className="truncate font-medium">BGM</span>
               </span>
-              <Lock className="w-2.5 h-2.5 text-white/30 shrink-0" strokeWidth={1.75} />
+              <span className="flex items-center gap-1 shrink-0 font-mono tabular-nums text-[9px] text-white/45">
+                <span>{formatTimecode(bgmTotalDuration).slice(0, 5)}</span>
+                <Lock className="w-2.5 h-2.5 text-white/30" strokeWidth={1.75} />
+              </span>
             </div>
 
             <div
-              style={{ width: `${trackPixelWidth}px` }}
-              onPointerDown={(e) => onSeek(clientXToRawTime(e.clientX))}
-              className="relative h-full shrink-0 cursor-pointer"
+              style={{ width: `${trackPixelWidth}px`, minWidth: `${trackPixelWidth}px` }}
+              onPointerDown={(e) => beginPlayheadScrub(e, true)}
+              onPointerMove={movePlayheadScrub}
+              onPointerUp={endPlayheadScrub}
+              onPointerCancel={endPlayheadScrub}
+              className="relative h-full shrink-0 cursor-ew-resize touch-none"
             >
-              {bgmClips.map((clip) => {
-                const clipDur = Math.max(0.2, clip.timelineEnd - clip.timelineStart);
-                const totalBgmSrc = Math.max(0.2, config.bgm.duration || clip.sourceEnd || 1);
-                const startIdx = Math.floor(
-                  clamp(clip.sourceStart / totalBgmSrc, 0, 0.98) * waveformPeaks.length
-                );
-                const endIdx = Math.max(
-                  startIdx + 4,
-                  Math.ceil(clamp(clip.sourceEnd / totalBgmSrc, 0.02, 1) * waveformPeaks.length)
-                );
-                const slicedPeaks = waveformPeaks.slice(
-                  startIdx,
-                  Math.min(waveformPeaks.length, endIdx)
-                );
-                return (
-                  <div
-                    key={clip.id}
-                    style={{
-                      left: `${clip.timelineStart * pxPerSec}px`,
-                      width: `${Math.max(12, clipDur * pxPerSec)}px`,
-                    }}
-                    className="absolute top-1 bottom-1 rounded-[5px] bg-[#0A84FF]/10 border border-[#0A84FF]/22 px-1 flex items-end gap-[1px] overflow-hidden pointer-events-none"
-                  >
-                    {slicedPeaks.map((peak, pIdx) => (
-                      <div
-                        key={pIdx}
-                        style={{ height: `${Math.max(10, Math.round(peak * 100))}%` }}
-                        className={`flex-1 min-w-[1px] rounded-t-[1px] ${
-                          peak >= 0.72 ? 'bg-[#5AC8FA]/80' : 'bg-[#0A84FF]/45'
-                        }`}
-                      />
-                    ))}
-                  </div>
-                );
-              })}
+              <LyEdBgmWaveformCanvas
+                bgmClips={bgmClips}
+                bgmSourceDuration={config.bgm.duration || bgmTotalDuration}
+                waveformPeaks={waveformPeaks}
+                pxPerSec={pxPerSec}
+                trackPixelWidth={trackPixelWidth}
+              />
 
-              {/* Playhead indicator continues across waveform strip */}
+              {/* Direct-DOM GPU Playhead Line continues across BGM waveform strip */}
               <div
-                style={{ left: `${playheadLeft}px` }}
-                className="absolute top-0 bottom-0 w-[1.5px] -ml-[0.75px] bg-white/85 pointer-events-none z-10"
+                ref={waveformPlayheadRef}
+                style={{ left: 0, transform: initialPlayheadTransform }}
+                className="absolute top-0 bottom-0 w-[1.5px] -ml-[0.75px] bg-white/85 pointer-events-none z-10 will-change-transform"
               />
             </div>
           </div>
         </div>
       </div>
 
-      {/* Docked macOS Slim Horizontal Scrollbar */}
+      {/* Docked macOS Slim Horizontal Scrollbar (Pointer-Captured) */}
       <div
         id="lyed-timeline-hscrollbar"
         ref={hScrollbarBarRef}
@@ -1585,6 +2120,9 @@ export default function LyEdTimeline({
             aria-valuemin={0}
             aria-valuemax={Math.round(scrollMetrics.maxScroll)}
             onPointerDown={handleHTrackDown}
+            onPointerMove={handleHScrollMove}
+            onPointerUp={handleHScrollEnd}
+            onPointerCancel={handleHScrollEnd}
             className={`relative w-full rounded-full bg-white/[0.05] border border-white/[0.06] transition-[height,background-color] duration-150 touch-none ${
               isDraggingHScroll
                 ? 'h-2.5 bg-white/[0.09]'
@@ -1594,17 +2132,21 @@ export default function LyEdTimeline({
             }`}
           >
             <div
-              style={{ left: `${playheadRailPct.toFixed(2)}%` }}
+              ref={scrollbarPlayheadRef}
+              style={{ left: `${initialRailPct.toFixed(2)}%` }}
               className="absolute top-0 bottom-0 w-[1.5px] -ml-[0.75px] bg-white/45 rounded-full pointer-events-none z-10"
             />
             <div
               onPointerDown={handleHThumbDown}
+              onPointerMove={handleHScrollMove}
+              onPointerUp={handleHScrollEnd}
+              onPointerCancel={handleHScrollEnd}
               style={{
                 width:
                   hRailWidth > 0 ? `${hThumbWidthPx}px` : `${(hVisibleRatio * 100).toFixed(2)}%`,
                 left: hRailWidth > 0 ? `${hThumbLeftPx}px` : '0%',
               }}
-              className={`absolute top-[1px] bottom-[1px] rounded-full flex items-center justify-center z-20 transition-colors ${
+              className={`absolute top-[1px] bottom-[1px] rounded-full flex items-center justify-center z-20 transition-colors touch-none ${
                 !canHScroll
                   ? 'bg-white/[0.16]'
                   : isDraggingHScroll
@@ -1620,3 +2162,5 @@ export default function LyEdTimeline({
     </section>
   );
 }
+
+export default React.memo(LyEdTimeline);
