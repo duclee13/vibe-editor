@@ -92,11 +92,7 @@ export default function VideoPolishControls({
 
             <div className="flex items-center gap-2 shrink-0">
               <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.48)]">
-                {config.header.enabled
-                  ? isThreeLineHeader
-                    ? '3 dòng · 『remix』'
-                    : '2 dòng'
-                  : 'Tắt'}
+                {config.header.enabled ? (isThreeLineHeader ? '3 dòng' : '2 dòng') : 'Tắt'}
               </span>
               <AppleSwitch
                 checked={config.header.enabled}

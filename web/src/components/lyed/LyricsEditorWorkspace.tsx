@@ -11,6 +11,7 @@ import { sanitizeAllLyricLaneCollisions } from '../../../../shared/timeline-util
 import { PreviewMediaSources } from '@/lib/canvas-preview';
 import { LyEdPlaybackSpeed } from '@/lib/studio-types';
 import SegmentedControl from '../ui/SegmentedControl';
+import PanelSplitter from '../ui/PanelSplitter';
 import LyEdInspector from './LyEdInspector';
 import LyEdLyricsTapPanel from './LyEdLyricsTapPanel';
 import LyEdPreviewStage from './LyEdPreviewStage';
@@ -39,6 +40,10 @@ interface LyricsEditorWorkspaceProps {
   onSolidBgColorChange: (hex: string) => void;
   pxPerSec: number;
   onPxPerSecChange: (px: number) => void;
+  leftPanelWidth?: number;
+  onLeftPanelWidthChange?: (w: number) => void;
+  rightPanelWidth?: number;
+  onRightPanelWidthChange?: (w: number) => void;
   timelineHeight: number;
   onTimelineHeightChange: (h: number) => void;
   waveformPeaks: number[];
@@ -94,6 +99,10 @@ function LyricsEditorWorkspace({
   onSolidBgColorChange,
   pxPerSec,
   onPxPerSecChange,
+  leftPanelWidth = 290,
+  onLeftPanelWidthChange,
+  rightPanelWidth = 310,
+  onRightPanelWidthChange,
   timelineHeight,
   onTimelineHeightChange,
   waveformPeaks,
@@ -478,7 +487,29 @@ function LyricsEditorWorkspace({
     <div id="lyed-workspace" className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#070709]">
       {/* Upper Split: Left Tap-Sync | Center 145:108 Preview | Right Two-Level Inspector */}
       <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-        {!isMobileViewport && <div className="hidden xl:flex h-full shrink-0">{leftPanel}</div>}
+        {!isMobileViewport && (
+          <div
+            style={{ width: `${leftPanelWidth}px` }}
+            className="hidden xl:flex h-full shrink-0 overflow-hidden"
+          >
+            {leftPanel}
+          </div>
+        )}
+
+        {!isMobileViewport && onLeftPanelWidthChange && (
+          <PanelSplitter
+            id="lyed-left-splitter"
+            orientation="vertical"
+            direction={1}
+            value={leftPanelWidth}
+            min={250}
+            max={420}
+            defaultValue={290}
+            ariaLabel="Đổi chiều rộng bảng lời nhạc"
+            onChange={onLeftPanelWidthChange}
+            className="hidden xl:flex"
+          />
+        )}
 
         <LyEdPreviewStage
           config={config}
@@ -506,7 +537,29 @@ function LyricsEditorWorkspace({
           onUpdateConfig={onUpdateConfig}
         />
 
-        {!isMobileViewport && <div className="hidden lg:flex h-full shrink-0">{inspectorPanel}</div>}
+        {!isMobileViewport && onRightPanelWidthChange && (
+          <PanelSplitter
+            id="lyed-right-splitter"
+            orientation="vertical"
+            direction={-1}
+            value={rightPanelWidth}
+            min={270}
+            max={420}
+            defaultValue={310}
+            ariaLabel="Đổi chiều rộng bảng thuộc tính Text"
+            onChange={onRightPanelWidthChange}
+            className="hidden lg:flex"
+          />
+        )}
+
+        {!isMobileViewport && (
+          <div
+            style={{ width: `${rightPanelWidth}px` }}
+            className="hidden lg:flex h-full shrink-0 overflow-hidden"
+          >
+            {inspectorPanel}
+          </div>
+        )}
       </div>
 
       {/* Desktop/Tablet Bottom Dedicated LyEd Timeline (mounted ONLY when !isMobileViewport -> zero duplicate DOM IDs) */}

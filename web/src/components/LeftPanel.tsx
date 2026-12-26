@@ -252,7 +252,7 @@ export default function LeftPanel({
   return (
     <aside
       id="studio-left-panel"
-      className="w-full xl:w-[288px] 2xl:w-[308px] shrink-0 bg-[#16161A] border-r border-white/[0.08] flex flex-col min-h-0 h-full select-none"
+      className="w-full shrink-0 bg-[#16161A] flex flex-col min-h-0 h-full select-none"
     >
       <input
         ref={bgmInputRef}
@@ -299,7 +299,7 @@ export default function LeftPanel({
         }}
       />
 
-      {/* Sliding Glass Apple Segmented Header */}
+      {/* Sticky Compact Sliding Glass Apple Segmented Header */}
       <div className="px-3 py-2 border-b border-white/[0.08] bg-[#16161A] shrink-0">
         <SegmentedControl<LeftPanelTab>
           ariaLabel="Danh mục nguồn & giao diện"
@@ -330,8 +330,8 @@ export default function LeftPanel({
         />
       </div>
 
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+      {/* Scrollable Body (8pt grid + 6px macOS translucent scrollbar) */}
+      <div className="flex-1 min-h-0 overflow-y-auto apple-scroll p-3 space-y-3">
         {/* ================= TAB 1: MEDIA ================= */}
         {activeTab === 'media' && (
           <>
@@ -340,13 +340,13 @@ export default function LeftPanel({
               onClick={() => onSelectItem({ kind: 'bgm' })}
               className={`rounded-[12px] border p-3 shadow-apple-card transition-[background-color,border-color,box-shadow] duration-150 cursor-pointer ${
                 selectedItem.kind === 'bgm'
-                  ? 'bg-[#232329] border-[#0A84FF]/80 ring-1 ring-[#0A84FF]/25'
+                  ? 'bg-[#202634] border-[#0A84FF]/70 border-l-[3px] border-l-[#0A84FF] ring-1 ring-[#0A84FF]/20'
                   : 'bg-[#1F1F24] border-white/[0.08] hover:bg-[#24242B] hover:border-white/[0.16]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-[9px] bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-[8px] bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
                     <FileAudio className="w-4 h-4" strokeWidth={1.75} />
                   </div>
                   <div className="min-w-0">
@@ -358,7 +358,7 @@ export default function LeftPanel({
                     </div>
                   </div>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-white/[0.07] text-[10.5px] font-mono tabular-nums text-white/85 shrink-0">
+                <span className="px-2 py-0.5 rounded-[6px] bg-white/[0.07] text-[10.5px] font-mono tabular-nums text-white/85 shrink-0">
                   {getEffectiveBgmDuration(config.bgm).toFixed(1)}s
                 </span>
               </div>
@@ -385,50 +385,53 @@ export default function LeftPanel({
                   : 'Chọn BGM (.mp3 / .wav / .mp4)'}
               </button>
 
-              {/* Inline Speed (atempo) */}
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="mt-3 pt-2.5 border-t border-white/[0.07] space-y-2"
-              >
-                <AppleSlider
-                  label="Tốc độ nhạc (atempo)"
-                  min={0.5}
-                  max={2}
-                  step={0.05}
-                  defaultValue={1}
-                  value={config.bgm.speed}
-                  formatValue={(v) => `${v.toFixed(2)}×`}
-                  onChange={(spd) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      bgm: { ...prev.bgm, speed: spd },
-                    }))
-                  }
-                />
-                <div className="grid grid-cols-5 gap-1">
-                  {BGM_SPEED_PRESETS.map((spd) => {
-                    const active = Math.abs(config.bgm.speed - spd) < 0.01;
-                    return (
-                      <button
-                        key={spd}
-                        type="button"
-                        onClick={() =>
-                          onUpdateConfig((prev) => ({
-                            ...prev,
-                            bgm: { ...prev.bgm, speed: spd },
-                          }))
-                        }
-                        className={`h-6 rounded-[6px] text-[10.5px] font-mono tabular-nums active:scale-[0.96] transition-[transform,background-color,color] duration-150 ${
-                          active
-                            ? 'bg-[#0A84FF] text-white font-semibold shadow-apple-sm'
-                            : 'bg-white/[0.05] hover:bg-white/[0.10] text-[rgba(235,235,245,0.62)] hover:text-white'
-                        }`}
-                      >
-                        {spd}×
-                      </button>
-                    );
-                  })}
-                </div>
+              {/* Collapsible Secondary Control: BGM Speed (atempo) */}
+              <div onClick={(e) => e.stopPropagation()} className="mt-2.5">
+                <DisclosureSection
+                  title="Tốc độ nhạc (atempo)"
+                  badge={`${config.bgm.speed.toFixed(2)}×`}
+                  defaultOpen={Math.abs(config.bgm.speed - 1) > 0.01}
+                >
+                  <AppleSlider
+                    label="Hệ số tốc độ"
+                    min={0.5}
+                    max={2}
+                    step={0.05}
+                    defaultValue={1}
+                    value={config.bgm.speed}
+                    formatValue={(v) => `${v.toFixed(2)}×`}
+                    onChange={(spd) =>
+                      onUpdateConfig((prev) => ({
+                        ...prev,
+                        bgm: { ...prev.bgm, speed: spd },
+                      }))
+                    }
+                  />
+                  <div className="grid grid-cols-5 gap-1">
+                    {BGM_SPEED_PRESETS.map((spd) => {
+                      const active = Math.abs(config.bgm.speed - spd) < 0.01;
+                      return (
+                        <button
+                          key={spd}
+                          type="button"
+                          onClick={() =>
+                            onUpdateConfig((prev) => ({
+                              ...prev,
+                              bgm: { ...prev.bgm, speed: spd },
+                            }))
+                          }
+                          className={`h-6 rounded-[6px] text-[10.5px] font-mono tabular-nums active:scale-[0.96] transition-[transform,background-color,color] duration-150 ${
+                            active
+                              ? 'bg-[#0A84FF] text-white font-semibold shadow-apple-sm'
+                              : 'bg-white/[0.05] hover:bg-white/[0.10] text-[rgba(235,235,245,0.62)] hover:text-white'
+                          }`}
+                        >
+                          {spd}×
+                        </button>
+                      );
+                    })}
+                  </div>
+                </DisclosureSection>
               </div>
             </div>
 
@@ -437,13 +440,13 @@ export default function LeftPanel({
               onClick={() => onSelectItem({ kind: 'video01' })}
               className={`rounded-[12px] border p-3 shadow-apple-card transition-[background-color,border-color,box-shadow] duration-150 cursor-pointer ${
                 selectedItem.kind === 'video01'
-                  ? 'bg-[#232329] border-[#0A84FF]/80 ring-1 ring-[#0A84FF]/25'
+                  ? 'bg-[#202634] border-[#0A84FF]/70 border-l-[3px] border-l-[#0A84FF] ring-1 ring-[#0A84FF]/20'
                   : 'bg-[#1F1F24] border-white/[0.08] hover:bg-[#24242B] hover:border-white/[0.16]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-[9px] bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-[8px] bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
                     <Video className="w-4 h-4" strokeWidth={1.75} />
                   </div>
                   <div className="min-w-0">
@@ -457,7 +460,7 @@ export default function LeftPanel({
                     </div>
                   </div>
                 </div>
-                <span className="px-2 py-0.5 rounded-full bg-white/[0.07] text-[10.5px] font-mono tabular-nums text-white/85 shrink-0">
+                <span className="px-2 py-0.5 rounded-[6px] bg-white/[0.07] text-[10.5px] font-mono tabular-nums text-white/85 shrink-0">
                   {config.video01.duration.toFixed(1)}s
                 </span>
               </div>
@@ -494,13 +497,13 @@ export default function LeftPanel({
               onClick={() => onSelectItem({ kind: 'video02' })}
               className={`rounded-[12px] border p-3 shadow-apple-card transition-[background-color,border-color,box-shadow] duration-150 cursor-pointer ${
                 selectedItem.kind === 'video02'
-                  ? 'bg-[#232329] border-[#0A84FF]/80 ring-1 ring-[#0A84FF]/25'
+                  ? 'bg-[#202634] border-[#0A84FF]/70 border-l-[3px] border-l-[#0A84FF] ring-1 ring-[#0A84FF]/20'
                   : 'bg-[#1F1F24] border-white/[0.08] hover:bg-[#24242B] hover:border-white/[0.16]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-[9px] bg-[#30D158]/15 text-[#30D158] flex items-center justify-center shrink-0">
+                  <div className="w-8 h-8 rounded-[8px] bg-[#30D158]/15 text-[#30D158] flex items-center justify-center shrink-0">
                     <Video className="w-4 h-4" strokeWidth={1.75} />
                   </div>
                   <div className="min-w-0">

@@ -218,21 +218,21 @@ function LyEdLyricsTapPanel({
   return (
     <aside
       id="lyed-left-panel"
-      className="w-full xl:w-[320px] 2xl:w-[344px] shrink-0 bg-[#16161A] border-r border-white/[0.08] flex flex-col min-h-0 h-full select-none"
+      className="w-full shrink-0 bg-[#16161A] flex flex-col min-h-0 h-full select-none"
     >
       {/* Top Tap-Sync Mode Controller */}
       <div className="p-3 border-b border-white/[0.08] bg-[#16161A] space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
             <Mic2
-              className={`w-3.5 h-3.5 ${isTapSyncActive ? 'text-[#FF453A]' : 'text-[#0A84FF]'}`}
+              className={`w-3.5 h-3.5 shrink-0 ${isTapSyncActive ? 'text-[#FF453A]' : 'text-[#0A84FF]'}`}
               strokeWidth={1.85}
             />
-            <span className="text-[12px] font-semibold tracking-[-0.015em] text-white">
+            <span className="text-[12px] font-semibold tracking-[-0.015em] text-white truncate">
               Tap-Sync lời nhạc
             </span>
           </div>
-          <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.55)]">
+          <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.55)] shrink-0">
             {tapUnits.filter((u) => u.startTime !== null).length}/{tapUnits.length} nhịp
           </span>
         </div>
@@ -251,13 +251,13 @@ function LyEdLyricsTapPanel({
           ]}
         />
 
-        {/* Explicit Tap-Sync Mode Toggle Button */}
+        {/* Explicit Tap-Sync Mode Toggle Button (36px Primary CTA) */}
         <button
           id="lyed-toggle-tapsync-btn"
           type="button"
           onClick={onToggleTapSync}
           disabled={tapUnits.length === 0}
-          className={`w-full h-9 rounded-[10px] font-semibold text-[12px] tracking-[-0.01em] flex items-center justify-center gap-2 active:scale-[0.98] disabled:opacity-40 transition-all duration-150 ${
+          className={`w-full h-9 rounded-[8px] font-semibold text-[12px] tracking-[-0.01em] flex items-center justify-center gap-2 active:scale-[0.98] disabled:opacity-40 transition-all duration-150 ${
             isTapSyncActive
               ? 'bg-[#FF453A] hover:bg-[#FF5A52] text-white shadow-[0_4px_14px_rgba(255,69,58,0.34),inset_0_1px_0_rgba(255,255,255,0.22)]'
               : 'bg-[#0A84FF] hover:bg-[#2094FF] text-white shadow-[0_3px_12px_rgba(10,132,255,0.30),inset_0_1px_0_rgba(255,255,255,0.20)]'
@@ -278,7 +278,7 @@ function LyEdLyricsTapPanel({
 
         {/* Active Tap-Sync Live Guide Card */}
         {isTapSyncActive && (
-          <div className="rounded-[10px] bg-[#1F1F24] border border-[#FF453A]/40 p-2.5 space-y-2 shadow-apple-card animate-apple-pop">
+          <div className="rounded-[12px] bg-[#1F1F24] border border-[#FF453A]/40 p-2.5 space-y-2 shadow-apple-card animate-apple-pop">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] uppercase tracking-[0.04em] font-semibold text-[#FF6961]">
                 Nhịp tiếp theo [Space]
@@ -336,7 +336,7 @@ function LyEdLyricsTapPanel({
 
       {/* Mode Switcher: Line Cards vs Batch Line-First Input */}
       <div className="px-3 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex-1">
+        <div className="flex-1 min-w-0">
           <SegmentedControl<LeftSubTab>
             ariaLabel="Chế độ nhập lời"
             fullWidth
@@ -363,7 +363,7 @@ function LyEdLyricsTapPanel({
             type="button"
             onClick={handleAddSentence}
             title="Thêm câu lời mới"
-            className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.96] border border-white/[0.08] text-[11px] font-medium text-white flex items-center gap-1 shrink-0 transition-all"
+            className="h-[30px] px-2.5 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.96] border border-white/[0.08] text-[11px] font-medium text-white flex items-center gap-1 shrink-0 transition-all"
           >
             <Plus className="w-3 h-3 text-[#0A84FF]" strokeWidth={2} />
             <span>Câu</span>
@@ -372,7 +372,7 @@ function LyEdLyricsTapPanel({
       </div>
 
       {/* Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+      <div className="flex-1 min-h-0 overflow-y-auto apple-scroll p-3 space-y-2.5">
         {subTab === 'batch' ? (
           <div className="flex flex-col h-full gap-2.5">
             <div className="text-[11px] text-[rgba(235,235,245,0.62)] leading-relaxed">
@@ -393,14 +393,14 @@ function LyEdLyricsTapPanel({
               onChange={(e) => setBatchDraft(e.target.value)}
               rows={13}
               placeholder={`Mùa thu mang giấc mơ quay về\n[Lá bay] theo gió xôn xao\nĐiều anh luôn giữ kín trong tim`}
-              className="flex-1 min-h-[220px] w-full p-2.5 text-[12.5px] leading-relaxed apple-input resize-none"
+              className="flex-1 min-h-[180px] w-full p-2.5 text-[12.5px] leading-relaxed apple-input resize-none"
             />
 
             <button
               id="lyed-apply-batch-btn"
               type="button"
               onClick={handleApplyBatchLyrics}
-              className="w-full h-9 rounded-[9px] bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.98] text-white font-semibold text-[12px] flex items-center justify-center gap-1.5 shadow-[0_3px_12px_rgba(10,132,255,0.28)] transition-all"
+              className="w-full h-9 rounded-[8px] bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.98] text-white font-semibold text-[12px] flex items-center justify-center gap-1.5 shadow-[0_3px_12px_rgba(10,132,255,0.28)] transition-all shrink-0"
             >
               <Check className="w-3.5 h-3.5" strokeWidth={2} />
               <span>
@@ -453,10 +453,12 @@ function LyEdLyricsTapPanel({
                         onSeek(seg.startTime + 0.05);
                       }
                     }}
-                    className={`rounded-[12px] border p-2.5 space-y-2 cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
+                    className={`rounded-[12px] border p-3 space-y-2 cursor-pointer transition-[background-color,border-color,box-shadow] duration-150 ${
                       isSelected
-                        ? 'bg-[#222530] border-[#0A84FF]/85 ring-1 ring-[#0A84FF]/30 shadow-apple-card'
-                        : 'bg-[#1F1F24] border-white/[0.08] hover:bg-[#25252C] hover:border-white/[0.15]'
+                        ? 'bg-[#202634] border-[#0A84FF]/75 border-l-[3px] border-l-[#0A84FF] ring-1 ring-[#0A84FF]/22 shadow-apple-card'
+                        : isPlayingNow
+                          ? 'bg-[#1D2520] border-[#30D158]/40 border-l-[3px] border-l-[#30D158]'
+                          : 'bg-[#1F1F24] border-white/[0.08] hover:bg-[#25252C] hover:border-white/[0.15]'
                     }`}
                   >
                     {/* Card Header */}

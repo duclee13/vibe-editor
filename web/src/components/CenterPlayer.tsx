@@ -278,6 +278,53 @@ export default function CenterPlayer({
     ? { width: fullscreenDimensions.pxW, height: fullscreenDimensions.pxH }
     : normalPreviewSize;
 
+  const [fittedNormalSize, setFittedNormalSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+
+  // Dynamically fit 145:108 preview canvas strictly inside stageContainerRef (responds live to panel/timeline splitters!)
+  useEffect(() => {
+    if (isFullscreen) return;
+    const stage = stageContainerRef.current;
+    if (!stage) return;
+    const aspect = renderSize.width / Math.max(1, renderSize.height);
+
+    const recomputeFit = () => {
+      const style = window.getComputedStyle(stage);
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+      const isCompactMobile = window.innerWidth < 768;
+      const availW = Math.max(120, stage.clientWidth - padX);
+      const availH = isCompactMobile
+        ? Math.max(110, Math.min(stage.clientHeight - padY || 240, window.innerHeight * 0.28))
+        : Math.max(100, stage.clientHeight - padY);
+
+      let w = availW;
+      let h = w / aspect;
+      if (h > availH) {
+        h = availH;
+        w = h * aspect;
+      }
+      const nextW = Math.max(1, Math.floor(w));
+      const nextH = Math.max(1, Math.floor(h));
+      setFittedNormalSize((prev) =>
+        Math.abs(prev.width - nextW) < 1 && Math.abs(prev.height - nextH) < 1
+          ? prev
+          : { width: nextW, height: nextH }
+      );
+    };
+
+    recomputeFit();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', recomputeFit);
+      return () => window.removeEventListener('resize', recomputeFit);
+    }
+    const ro = new ResizeObserver(recomputeFit);
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [isFullscreen, renderSize.height, renderSize.width]);
+
   // Measure mainCanvasRef CSS box so on-canvas selection gizmo aligns 1:1 at every viewport size
   useEffect(() => {
     const canvas = mainCanvasRef.current;
@@ -300,7 +347,7 @@ export default function CenterPlayer({
     const obs = new ResizeObserver(updateRect);
     obs.observe(canvas);
     return () => obs.disconnect();
-  }, [isFullscreen, renderSize.height, renderSize.width]);
+  }, [fittedNormalSize.height, fittedNormalSize.width, isFullscreen, renderSize.height, renderSize.width]);
 
   const getMeasureContext = useCallback((): OverlayCanvasContext | null => {
     if (typeof document === 'undefined') return null;
@@ -966,9 +1013,52 @@ export default function CenterPlayer({
   return (
     <section
       id="studio-center-player"
-      className="flex-1 min-w-0 bg-[#070709] flex flex-col justify-between overflow-hidden"
+      className="flex-1 min-w-0 min-h-0 h-full bg-[#070709] flex flex-col overflow-hidden"
     >
-      {/* Final Cut Pro #070709 Cinema Preview Stage */}
+      {/* Band 1: Compact 36px Single-Row Top Utility Bar (NEVER wraps) */}
+      {!isFullscreen && (
+        <div className="h-9 w-full px-3 border-b border-white/[0.07] bg-[#111114]/88 backdrop-blur-xl flex items-center justify-between gap-2 whitespace-nowrap overflow-x-auto no-scrollbar shrink-0 z-20">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5 h-6 px-2 rounded-full bg-white/[0.05] border border-white/[0.08] text-[10.5px] font-mono tabular-nums text-white/80">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isPlaying ? 'bg-[#30D158] animate-pulse' : 'bg-[#0A84FF]'
+                }`}
+              />
+              <span>{ratioBadgeLabel}</span>
+            </span>
+
+            <button
+              id="open-crop-viewport-btn"
+              type="button"
+              onClick={() => onOpenCropWorkspace('video01')}
+              title="Căn khung cắt 145:108 & Dải nhạc Hàng 2/5"
+              className="inline-flex h-6 px-2.5 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.09] shadow-apple-sm text-[11px] font-medium text-white/85 hover:text-white items-center gap-1.5 transition-[transform,background-color,border-color,color] duration-150 shrink-0"
+            >
+              <Crop className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
+              <span>Căn khung</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="inline-flex items-center h-6 px-2 rounded-full bg-white/[0.05] border border-white/[0.08] text-[10px] font-mono tabular-nums text-[rgba(235,235,245,0.62)]">
+              {config.render.resolution.toUpperCase()} · {config.render.fps}fps
+            </span>
+            <button
+              id="transport-fullscreen-btn"
+              type="button"
+              onClick={toggleFullscreen}
+              title="Xem toàn màn hình (F)"
+              className="h-6 px-2 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.96] border border-white/[0.08] text-[10.5px] text-white/80 hover:text-white inline-flex items-center gap-1 transition-[transform,background-color,color] duration-150 shrink-0"
+            >
+              <Maximize2 className="w-3 h-3" strokeWidth={1.75} />
+              <span className="hidden xl:inline font-mono text-[10px] text-white/55">F</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Band 2: Flexible Matte #070709 Preview Stage (12-16px breathing margin, ResizeObserver exact fit) */}
       <div
         ref={stageContainerRef}
         id={isFullscreen ? 'studio-fullscreen-stage' : 'studio-preview-stage'}
@@ -983,14 +1073,22 @@ export default function CenterPlayer({
             ? `fixed inset-0 z-[100] bg-black flex items-center justify-center overflow-hidden select-none ${
                 isPlaying && !hudVisible ? 'cursor-none' : 'cursor-default'
               }`
-            : 'flex-1 min-h-0 flex flex-col items-center justify-center p-2.5 sm:p-4 overflow-hidden relative select-none'
+            : 'flex-1 min-h-0 w-full flex items-center justify-center p-3 sm:p-4 overflow-hidden relative select-none'
         }
       >
         <div
+          style={
+            !isFullscreen && fittedNormalSize.width > 0
+              ? {
+                  width: `${fittedNormalSize.width}px`,
+                  height: `${fittedNormalSize.height}px`,
+                }
+              : undefined
+          }
           className={
             isFullscreen
               ? 'relative flex items-center justify-center w-full h-full'
-              : 'relative inline-flex items-center justify-center max-w-full max-h-full min-h-0'
+              : 'relative flex items-center justify-center shrink-0'
           }
         >
           <canvas
@@ -1002,7 +1100,14 @@ export default function CenterPlayer({
                     width: `${fullscreenDimensions.cssW}px`,
                     height: `${fullscreenDimensions.cssH}px`,
                   }
-                : undefined
+                : fittedNormalSize.width > 0
+                  ? {
+                      width: `${fittedNormalSize.width}px`,
+                      height: `${fittedNormalSize.height}px`,
+                    }
+                  : {
+                      aspectRatio: `${renderSize.width} / ${renderSize.height}`,
+                    }
             }
             onPointerDown={handleCanvasPointerDown}
             onClick={() => {
@@ -1014,7 +1119,7 @@ export default function CenterPlayer({
             className={
               isFullscreen
                 ? 'bg-black block shrink-0'
-                : 'max-w-full max-h-[28vh] md:max-h-[calc(100vh-366px)] rounded-[12px] border border-white/[0.08] shadow-apple-stage bg-black object-contain'
+                : 'rounded-[10px] border border-white/[0.10] shadow-apple-stage bg-black block object-contain'
             }
           />
 
@@ -1347,38 +1452,15 @@ export default function CenterPlayer({
         )}
       </div>
 
-      {/* Cohesive Docked Final Cut Pro Transport Bar with Frosted Apple Pill */}
-      <div className="h-11 px-3 sm:px-4 bg-[#111114] border-t border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] flex items-center justify-between gap-2 select-none shrink-0">
-        {/* Left: Tabular Timecode Capsule + Tactile Ratio/Crop Pill */}
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <div className="h-7 px-2.5 rounded-full bg-[#16161A] border border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] font-mono tabular-nums text-[11.5px] text-white/95 flex items-center gap-1 whitespace-nowrap">
-            <span className="font-semibold text-white">{formatTimecode(currentTime)}</span>
-            <span className="text-white/25 hidden sm:inline">/</span>
-            <span className="text-[rgba(235,235,245,0.52)] hidden sm:inline">
-              {formatTimecode(programDuration)}
-            </span>
-          </div>
-
-          <button
-            id="open-crop-viewport-btn"
-            type="button"
-            onClick={() => onOpenCropWorkspace('video01')}
-            title="Căn khung cắt 145:108 & Dải nhạc Hàng 2/5"
-            className="hidden sm:inline-flex h-7 px-2.5 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11px] font-mono tabular-nums text-white/80 hover:text-white items-center gap-1.5 transition-[transform,background-color,border-color,color] duration-150 shrink-0"
-          >
-            <Crop className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
-            <span>{ratioBadgeLabel}</span>
-          </button>
-        </div>
-
-        {/* Center: Frosted Apple Transport Pill (Play / Pause & Frame Step) */}
-        <div className="h-8 px-1.5 rounded-full apple-glass shadow-apple-pill flex items-center gap-0.5 shrink-0">
+      {/* Band 3: Compact 42px Centered Frosted Transport Bar (Single Clean Pill Row) */}
+      <div className="h-[42px] px-3 bg-[#111114]/92 border-t border-white/[0.07] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] flex items-center justify-center select-none shrink-0 overflow-x-auto no-scrollbar">
+        <div className="h-8 px-2 rounded-full apple-glass shadow-apple-pill flex items-center flex-nowrap gap-1.5 whitespace-nowrap">
           <button
             id="transport-jump-start"
             type="button"
             onClick={() => onSeek(0)}
             title="Về đầu video"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150"
+            className="w-6 h-6 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150 shrink-0"
           >
             <SkipBack className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
@@ -1388,7 +1470,7 @@ export default function CenterPlayer({
             type="button"
             onClick={() => onStepFrame(-1)}
             title="Lùi 1 frame (←)"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150"
+            className="w-6 h-6 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150 shrink-0"
           >
             <StepBack className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
@@ -1398,7 +1480,7 @@ export default function CenterPlayer({
             type="button"
             onClick={onTogglePlay}
             title="Phát / Tạm dừng (Space)"
-            className={`w-7 h-7 rounded-full active:scale-[0.94] flex items-center justify-center shadow-apple-sm transition-[transform,background-color,color] duration-150 mx-0.5 ${
+            className={`w-7 h-7 rounded-full active:scale-[0.94] flex items-center justify-center shadow-apple-sm transition-[transform,background-color,color] duration-150 shrink-0 ${
               isPlaying
                 ? 'bg-[#0A84FF] hover:bg-[#2094FF] text-white'
                 : 'bg-white hover:bg-white/92 text-black'
@@ -1416,21 +1498,28 @@ export default function CenterPlayer({
             type="button"
             onClick={() => onStepFrame(1)}
             title="Tiến 1 frame (→)"
-            className="w-7 h-7 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150"
+            className="w-6 h-6 rounded-full hover:bg-white/[0.09] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150 shrink-0"
           >
             <StepForward className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
-        </div>
 
-        {/* Right: GainNode Volume Slider (0–200%) + Fullscreen Pill */}
-        <div className="flex items-center justify-end gap-2 min-w-0 flex-1">
-          <div className="hidden sm:flex items-center gap-1.5">
+          <div className="w-px h-3.5 bg-white/[0.12] shrink-0" />
+
+          <div className="px-1 font-mono tabular-nums text-[11px] text-white/95 flex items-center gap-1 shrink-0">
+            <span className="font-semibold text-white">{formatTimecode(currentTime)}</span>
+            <span className="text-white/30">/</span>
+            <span className="text-[rgba(235,235,245,0.55)]">{formatTimecode(programDuration)}</span>
+          </div>
+
+          <div className="hidden sm:block w-px h-3.5 bg-white/[0.12] shrink-0" />
+
+          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
             <button
               id="transport-mute-btn"
               type="button"
               onClick={onToggleMute}
-              title={isMuted ? 'Bật âm thanh' : 'Tắt tiếng'}
-              className="w-7 h-7 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150 shrink-0"
+              title={isMuted ? 'Bật âm thanh (M)' : 'Tắt tiếng (M)'}
+              className="w-6 h-6 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/75 hover:text-white transition-[transform,background-color,color] duration-150 shrink-0"
             >
               {isMuted || config.bgm.volume <= 0.01 ? (
                 <VolumeX className="w-3.5 h-3.5 text-[#FF453A]" strokeWidth={1.75} />
@@ -1441,7 +1530,7 @@ export default function CenterPlayer({
               )}
             </button>
 
-            <div className="w-20">
+            <div className="w-16 md:w-20">
               <AppleSlider
                 ariaLabel="Âm lượng BGM (0%–200%)"
                 min={0}
@@ -1459,21 +1548,10 @@ export default function CenterPlayer({
               />
             </div>
 
-            <span className="text-[11px] font-mono tabular-nums text-[rgba(235,235,245,0.56)] w-9 text-right">
+            <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.56)] w-8 text-right">
               {isMuted ? '0%' : `${Math.round(config.bgm.volume * 100)}%`}
             </span>
           </div>
-
-          <button
-            id="transport-fullscreen-btn"
-            type="button"
-            onClick={toggleFullscreen}
-            title="Xem toàn màn hình (F)"
-            className="h-7 px-2.5 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.97] border border-white/[0.08] shadow-apple-sm text-[11px] text-white/85 hover:text-white flex items-center gap-1.5 transition-[transform,background-color,border-color,color] duration-150 shrink-0"
-          >
-            <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
-            <span className="hidden xl:inline font-mono text-[10.5px] text-white/55">F</span>
-          </button>
         </div>
       </div>
     </section>

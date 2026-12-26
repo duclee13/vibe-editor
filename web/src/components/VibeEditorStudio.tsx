@@ -119,9 +119,21 @@ import BackgroundExportWidget from './BackgroundExportWidget';
 import StartupMediaPicker, { StartupMediaSelection } from './StartupMediaPicker';
 import SegmentedControl from './ui/SegmentedControl';
 import LyricsEditorWorkspace from './lyed/LyricsEditorWorkspace';
+import PanelSplitter from './ui/PanelSplitter';
 
 const UNDO_COALESCE_WINDOW_MS = 450;
 const MAX_UNDO_HISTORY = 60;
+
+const PANEL_LAYOUT_STORAGE_KEY = 'vibe-studio-panel-layout-v1';
+const DEFAULT_LEFT_PANEL_WIDTH = 290;
+const MIN_LEFT_PANEL_WIDTH = 250;
+const MAX_LEFT_PANEL_WIDTH = 420;
+const DEFAULT_RIGHT_PANEL_WIDTH = 310;
+const MIN_RIGHT_PANEL_WIDTH = 270;
+const MAX_RIGHT_PANEL_WIDTH = 420;
+const DEFAULT_TIMELINE_HEIGHT = 275;
+const MIN_TIMELINE_HEIGHT = 200;
+const MAX_TIMELINE_VIEWPORT_RATIO = 0.52;
 
 type TimelineClipboardPayload =
   | { kind: 'lyrics'; segments: LyricSegment[] }
@@ -283,7 +295,64 @@ export default function VibeEditorStudio() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [mediaFrameTick, setMediaFrameTick] = useState<number>(0);
   const [pxPerSec, setPxPerSec] = useState<number>(48);
-  const [timelineHeight, setTimelineHeight] = useState<number>(236);
+  const [leftPanelWidth, setLeftPanelWidth] = useState<number>(DEFAULT_LEFT_PANEL_WIDTH);
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(DEFAULT_RIGHT_PANEL_WIDTH);
+  const [timelineHeight, setTimelineHeight] = useState<number>(DEFAULT_TIMELINE_HEIGHT);
+  const panelLayoutHydratedRef = useRef<boolean>(false);
+
+  // Hydrate persisted splitter dimensions from localStorage & clamp timeline height to viewport on resize
+  useEffect(() => {
+    const maxTimelineH = () =>
+      Math.max(MIN_TIMELINE_HEIGHT, Math.round(window.innerHeight * MAX_TIMELINE_VIEWPORT_RATIO));
+
+    try {
+      const raw = window.localStorage.getItem(PANEL_LAYOUT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          leftPanelWidth: number;
+          rightPanelWidth: number;
+          timelineHeight: number;
+        }>;
+        if (typeof parsed.leftPanelWidth === 'number' && Number.isFinite(parsed.leftPanelWidth)) {
+          setLeftPanelWidth(
+            Math.round(clamp(parsed.leftPanelWidth, MIN_LEFT_PANEL_WIDTH, MAX_LEFT_PANEL_WIDTH))
+          );
+        }
+        if (typeof parsed.rightPanelWidth === 'number' && Number.isFinite(parsed.rightPanelWidth)) {
+          setRightPanelWidth(
+            Math.round(clamp(parsed.rightPanelWidth, MIN_RIGHT_PANEL_WIDTH, MAX_RIGHT_PANEL_WIDTH))
+          );
+        }
+        if (typeof parsed.timelineHeight === 'number' && Number.isFinite(parsed.timelineHeight)) {
+          setTimelineHeight(
+            Math.round(clamp(parsed.timelineHeight, MIN_TIMELINE_HEIGHT, maxTimelineH()))
+          );
+        }
+      }
+    } catch {
+      // ignore corrupted localStorage
+    }
+    panelLayoutHydratedRef.current = true;
+
+    const handleResize = () => {
+      const cap = maxTimelineH();
+      setTimelineHeight((prev) => (prev > cap ? cap : prev));
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  useEffect(() => {
+    if (!panelLayoutHydratedRef.current) return;
+    try {
+      window.localStorage.setItem(
+        PANEL_LAYOUT_STORAGE_KEY,
+        JSON.stringify({ leftPanelWidth, rightPanelWidth, timelineHeight })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [leftPanelWidth, rightPanelWidth, timelineHeight]);
   const [trackVisibility, setTrackVisibility] = useState<TrackVisibilityState>({
     header: true,
     video02: true,
@@ -3819,6 +3888,7 @@ export default function VibeEditorStudio() {
       mediaStatus={mediaStatus}
       selectedItem={selectedItem}
       selectedSegmentIds={selectedSegmentIds}
+      selectedClipCount={selectedClipKeys.length}
       currentTime={currentTime}
       programDuration={programDuration}
       timelineLimit={timelineLimit}
@@ -3984,6 +4054,10 @@ export default function VibeEditorStudio() {
           onSolidBgColorChange={setLyEdSolidBgColor}
           pxPerSec={pxPerSec}
           onPxPerSecChange={setPxPerSec}
+          leftPanelWidth={leftPanelWidth}
+          onLeftPanelWidthChange={setLeftPanelWidth}
+          rightPanelWidth={rightPanelWidth}
+          onRightPanelWidthChange={setRightPanelWidth}
           timelineHeight={timelineHeight}
           onTimelineHeightChange={setTimelineHeight}
           waveformPeaks={waveformPeaks}
@@ -4024,9 +4098,31 @@ export default function VibeEditorStudio() {
         />
       ) : (
         <>
-          {/* Main Workspace: Desktop 3-Pane | Tablet Slide-Over Drawers | Mobile Sticky Canvas + Tabs */}
+          {/* Main Workspace: Desktop Resizable 3-Pane | Tablet Slide-Over Drawers | Mobile Sticky Canvas + Tabs */}
           <main className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden relative">
-            {!isMobileViewport && <div className="hidden xl:flex h-full shrink-0">{leftPanelEl}</div>}
+            {!isMobileViewport && (
+              <div
+                style={{ width: `${leftPanelWidth}px` }}
+                className="hidden xl:flex h-full shrink-0 overflow-hidden"
+              >
+                {leftPanelEl}
+              </div>
+            )}
+
+            {!isMobileViewport && (
+              <PanelSplitter
+                id="studio-left-splitter"
+                orientation="vertical"
+                direction={1}
+                value={leftPanelWidth}
+                min={MIN_LEFT_PANEL_WIDTH}
+                max={MAX_LEFT_PANEL_WIDTH}
+                defaultValue={DEFAULT_LEFT_PANEL_WIDTH}
+                ariaLabel="Đổi chiều rộng bảng trái"
+                onChange={setLeftPanelWidth}
+                className="hidden xl:flex"
+              />
+            )}
 
             {tabletLeftOpen && (
               <div
@@ -4068,7 +4164,29 @@ export default function VibeEditorStudio() {
               />
             </div>
 
-            {!isMobileViewport && <div className="hidden lg:flex h-full shrink-0">{rightInspectorEl}</div>}
+            {!isMobileViewport && (
+              <PanelSplitter
+                id="studio-right-splitter"
+                orientation="vertical"
+                direction={-1}
+                value={rightPanelWidth}
+                min={MIN_RIGHT_PANEL_WIDTH}
+                max={MAX_RIGHT_PANEL_WIDTH}
+                defaultValue={DEFAULT_RIGHT_PANEL_WIDTH}
+                ariaLabel="Đổi chiều rộng bảng thuộc tính"
+                onChange={setRightPanelWidth}
+                className="hidden lg:flex"
+              />
+            )}
+
+            {!isMobileViewport && (
+              <div
+                style={{ width: `${rightPanelWidth}px` }}
+                className="hidden lg:flex h-full shrink-0 overflow-hidden"
+              >
+                {rightInspectorEl}
+              </div>
+            )}
 
             {tabletRightOpen && (
               <div

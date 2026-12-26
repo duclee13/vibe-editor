@@ -120,6 +120,7 @@ interface RightInspectorProps {
   mediaStatus: LoadedMediaStatus;
   selectedItem: SelectedTimelineItem;
   selectedSegmentIds: string[];
+  selectedClipCount?: number;
   currentTime: number;
   programDuration: number;
   timelineLimit?: number;
@@ -291,6 +292,7 @@ export default function RightInspector({
   mediaStatus,
   selectedItem,
   selectedSegmentIds,
+  selectedClipCount = 0,
   currentTime,
   programDuration,
   timelineLimit,
@@ -988,7 +990,7 @@ export default function RightInspector({
   return (
     <aside
       id="studio-right-inspector"
-      className="w-full lg:w-[332px] 2xl:w-[344px] shrink-0 bg-[#16161A] border-l border-white/[0.08] flex flex-col min-h-0 h-full select-none"
+      className="w-full shrink-0 bg-[#16161A] flex flex-col min-h-0 h-full select-none"
     >
       {/* Hidden Uploaders */}
       <input
@@ -1032,7 +1034,7 @@ export default function RightInspector({
         className="hidden"
       />
 
-      {/* Clean Context Header */}
+      {/* Sticky Context Header */}
       <div className="h-10 px-3 border-b border-white/[0.08] bg-[#16161A] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           {(inspectKind === 'lyric' || inspectKind === 'lyric-bundle') && (
@@ -1051,22 +1053,27 @@ export default function RightInspector({
             <Star className="w-3.5 h-3.5 text-[#FF9F0A] shrink-0" strokeWidth={1.75} />
           )}
           <span className="text-[12.5px] font-semibold text-white truncate tracking-[-0.015em] tabular-nums">
-            {inspectKind === 'lyric-bundle' && 'Text (Lyrics Editor)'}
-            {inspectKind === 'lyric' &&
-              (selectedSegmentIds.length > 1
-                ? `Văn bản (${selectedSegmentIds.length} đoạn)`
-                : 'Chỉnh sửa Văn bản')}
-            {inspectKind === 'video01' && 'Video 01 (Nền 145:108)'}
-            {inspectKind === 'video02' && 'Video 02 (Hàng 2/5)'}
-            {inspectKind === 'bgm' && 'Nhạc nền (BGM)'}
-            {(inspectKind === 'none' || inspectKind === 'header') &&
-              'Tiêu đề & Mốc Lên Nhạc'}
+            {selectedClipCount > 1 && inspectKind !== 'lyric-bundle'
+              ? `Đang chọn ${selectedClipCount} object`
+              : inspectKind === 'lyric-bundle'
+                ? 'Text (Lyrics Editor)'
+                : inspectKind === 'lyric'
+                  ? selectedSegmentIds.length > 1
+                    ? `Đang chọn ${selectedSegmentIds.length} object`
+                    : 'Thuộc tính Text'
+                  : inspectKind === 'video01'
+                    ? 'Video 01 (Nền 145:108)'
+                    : inspectKind === 'video02'
+                      ? 'Video 02 (Hàng 2/5)'
+                      : inspectKind === 'bgm'
+                        ? 'Nhạc nền (BGM)'
+                        : 'Tiêu đề & Mốc Lên Nhạc'}
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {inspectKind === 'none' && (
-            <span className="px-2 py-0.5 rounded-full bg-[#1F1F24] border border-white/[0.07] text-[10px] font-mono tabular-nums text-[rgba(235,235,245,0.62)]">
+            <span className="px-2 py-0.5 rounded-[6px] bg-[#1F1F24] border border-white/[0.07] text-[10px] font-mono tabular-nums text-[rgba(235,235,245,0.62)]">
               {outputDims.width}×{outputDims.height}
             </span>
           )}
@@ -1076,7 +1083,7 @@ export default function RightInspector({
               type="button"
               onClick={onDeleteSelected}
               title="Xóa đối tượng đang chọn (Delete)"
-              className="w-6 h-6 rounded-[7px] hover:bg-[#FF453A]/15 active:scale-[0.94] text-white/45 hover:text-[#FF453A] flex items-center justify-center transition-[transform,background-color,color] duration-150"
+              className="w-7 h-7 rounded-[7px] hover:bg-[#FF453A]/15 active:scale-[0.94] text-white/45 hover:text-[#FF453A] flex items-center justify-center transition-[transform,background-color,color] duration-150"
             >
               <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
@@ -1087,7 +1094,7 @@ export default function RightInspector({
               type="button"
               onClick={() => onSelectItem({ kind: 'none' })}
               title="Về bảng Tiêu đề & Mốc Lên Nhạc (Esc)"
-              className="text-[11px] font-medium text-[#0A84FF] hover:text-[#2094FF] transition-colors"
+              className="text-[11px] font-medium text-[#0A84FF] hover:text-[#2094FF] transition-colors whitespace-nowrap"
             >
               ← Bảng chính
             </button>
@@ -1097,7 +1104,7 @@ export default function RightInspector({
 
       {/* Fixed Top 3-Tab Sliding Glass Segmented Control when inspecting Text/Lyrics */}
       {inspectKind === 'lyric' && activeSegment && (
-        <div className="px-3 pt-2.5 pb-2 border-b border-white/[0.08] bg-[#16161A] shrink-0">
+        <div className="px-3 py-2 border-b border-white/[0.08] bg-[#16161A] shrink-0">
           <SegmentedControl<LyricInspectorTab>
             ariaLabel="Chế độ chỉnh văn bản"
             fullWidth
@@ -1108,7 +1115,7 @@ export default function RightInspector({
               {
                 value: 'text',
                 id: 'inspector-tab-text',
-                label: 'Chữ',
+                label: 'Nội dung',
                 icon: <Type className="w-3 h-3" strokeWidth={1.75} />,
               },
               {
@@ -1129,7 +1136,7 @@ export default function RightInspector({
       )}
 
       {/* Inspector Body */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+      <div className="flex-1 min-h-0 overflow-y-auto apple-scroll p-3 space-y-3">
         {/* ================= LYRIC BUNDLE SUMMARY CARD (MAIN WORKSPACE "Text" BAR) ================= */}
         {inspectKind === 'lyric-bundle' && (
           <div className="space-y-2.5">
@@ -3259,7 +3266,7 @@ export default function RightInspector({
                 {/* 2. FOUR COMPACT 1-LINE COLLAPSIBLE TOGGLE ROWS */}
                 {/* Row 1: Phát sáng (Glow — Auto ON, strictly 30 / 80 defaults) */}
                 <CompactToggleRow
-                  title="Phát sáng (Glow)"
+                  title="Phát sáng"
                   icon={<Sun className="w-3.5 h-3.5" />}
                   enabled={activeStyle.glowEnabled !== false}
                   expanded={openEffectRow === 'glow'}

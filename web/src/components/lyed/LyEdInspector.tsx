@@ -9,6 +9,7 @@ import {
   Check,
   CopyCheck,
   Eraser,
+  FileText,
   Group,
   Italic,
   Plus,
@@ -40,6 +41,7 @@ import RichTextEditor, { ActiveTextSelection } from '../RichTextEditor';
 import AnimationDurationBar from '../ui/AnimationDurationBar';
 import AppleSlider from '../ui/AppleSlider';
 import AppleSwitch from '../ui/AppleSwitch';
+import DisclosureSection from '../ui/DisclosureSection';
 import SegmentedControl from '../ui/SegmentedControl';
 import {
   LYED_COLOR_PRESETS,
@@ -62,7 +64,7 @@ interface LyEdInspectorProps {
   onUpdateConfig: (updater: (prev: ProjectConfig) => ProjectConfig) => void;
 }
 
-type InspectorTab = 'style' | 'motion';
+type InspectorTab = 'content' | 'style' | 'effects';
 
 const SPAN_SWATCHES = ['#FFFFFF', '#D93838', '#FF453A', '#FFD60A', '#0A84FF', '#30D158'];
 
@@ -328,20 +330,22 @@ function LyEdInspector({
     return (
       <aside
         id="lyed-right-inspector"
-        className="w-full lg:w-[310px] xl:w-[328px] shrink-0 bg-[#16161A] border-l border-white/[0.08] flex flex-col items-center justify-center p-6 text-center select-none"
+        className="w-full shrink-0 bg-[#16161A] flex flex-col items-center justify-center p-6 text-center h-full min-h-0 select-none"
       >
-        <div className="w-11 h-11 rounded-[14px] bg-[#0A84FF]/14 border border-[#0A84FF]/30 flex items-center justify-center text-[#0A84FF] mb-3">
+        <div className="w-11 h-11 rounded-[12px] bg-[#0A84FF]/14 border border-[#0A84FF]/30 flex items-center justify-center text-[#0A84FF] mb-3">
           <Type className="w-5 h-5" strokeWidth={1.75} />
         </div>
-        <div className="text-[13px] font-semibold text-white">Chọn 1 câu Text</div>
-        <div className="text-[11.5px] text-[rgba(235,235,245,0.55)] mt-1 leading-relaxed">
-          Nhấn vào bất kỳ câu nào trên Timeline hoặc danh sách bên trái để chỉnh kiểu chữ, màu sắc,
-          glow, rich-text từng từ và chuyển động.
+        <div className="text-[13px] font-semibold text-white tracking-[-0.015em]">
+          Chọn 1 câu Text
+        </div>
+        <div className="text-[11.5px] text-[rgba(235,235,245,0.55)] mt-1 leading-relaxed max-w-[230px]">
+          Nhấn vào bất kỳ câu nào trên Timeline hoặc danh sách bên trái để chỉnh nội dung, kiểu chữ
+          và hiệu ứng.
         </div>
         <button
           type="button"
           onClick={onAddSentence}
-          className="mt-4 h-8 px-3.5 rounded-full bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.97] text-white text-[12px] font-medium flex items-center gap-1.5 transition-all"
+          className="mt-4 h-9 px-4 rounded-[8px] bg-[#0A84FF] hover:bg-[#2094FF] active:scale-[0.97] text-white text-[12px] font-semibold flex items-center gap-1.5 shadow-[0_3px_12px_rgba(10,132,255,0.3)] transition-all"
         >
           <Plus className="w-3.5 h-3.5" strokeWidth={2} />
           <span>Thêm câu đầu tiên</span>
@@ -357,11 +361,77 @@ function LyEdInspector({
   const entryDir: EntryDirection =
     activeSegment.animation?.direction ?? activeStyle.animIn.direction ?? 'left';
   const clipDuration = Math.max(0.25, activeSegment.endTime - activeSegment.startTime);
+  const scalePct = Math.round((activeStyle.fontSize / 38) * 100);
+
+  const headerTitle =
+    selectedSegmentIds.length > 1
+      ? groupTone
+        ? `Nhóm (${selectedSegmentIds.length})`
+        : `Đang chọn ${selectedSegmentIds.length} object`
+      : 'Thuộc tính Text';
+
+  const handleNumericNudge = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    curr: number,
+    step: number,
+    min: number,
+    max: number,
+    commit: (val: number) => void
+  ) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const mult = e.shiftKey ? 5 : 1;
+      const dir = e.key === 'ArrowUp' ? 1 : -1;
+      commit(clamp(Number((curr + dir * step * mult).toFixed(2)), min, max));
+    }
+  };
+
+  const wordPillStrip = wordRanges.length > 0 && (
+    <div className="flex flex-wrap gap-1">
+      <button
+        type="button"
+        onClick={() => setActiveSelection(null)}
+        className={`h-6 px-2 rounded-[6px] text-[10px] font-medium border transition-colors ${
+          !hasRange
+            ? 'bg-[#0A84FF] border-[#0A84FF] text-white'
+            : 'bg-[#16161A] border-white/[0.08] text-white/65 hover:text-white'
+        }`}
+      >
+        Toàn bộ
+      </button>
+      {wordRanges.map((wr, idx) => {
+        const active =
+          hasRange &&
+          activeSelection?.start === wr.start &&
+          activeSelection?.end === wr.end;
+        return (
+          <button
+            key={`${wr.start}-${idx}`}
+            type="button"
+            onClick={() =>
+              setActiveSelection({
+                segmentId: activeSegment.id,
+                start: wr.start,
+                end: wr.end,
+              })
+            }
+            className={`h-6 px-1.5 rounded-[6px] text-[10px] border transition-colors ${
+              active
+                ? 'bg-[#0A84FF]/24 border-[#0A84FF] text-[#64D2FF] font-semibold'
+                : 'bg-white/[0.04] border-white/[0.08] text-white/75 hover:bg-white/[0.10] hover:text-white'
+            }`}
+          >
+            {wr.word}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <aside
       id="lyed-right-inspector"
-      className="w-full lg:w-[310px] xl:w-[328px] shrink-0 bg-[#16161A] border-l border-white/[0.08] flex flex-col min-h-0 h-full select-none"
+      className="w-full shrink-0 bg-[#16161A] flex flex-col min-h-0 h-full select-none"
     >
       <input
         ref={fontInputRef}
@@ -371,14 +441,12 @@ function LyEdInspector({
         className="hidden"
       />
 
-      {/* Context Header */}
-      <div className="h-10 px-3 border-b border-white/[0.08] flex items-center justify-between gap-2 shrink-0">
+      {/* Sticky Context Header */}
+      <div className="h-10 px-3 border-b border-white/[0.08] bg-[#16161A] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Type className="w-3.5 h-3.5 text-[#0A84FF] shrink-0" strokeWidth={1.75} />
-          <span className="text-[12.5px] font-semibold text-white truncate tracking-[-0.015em]">
-            {selectedSegmentIds.length > 1
-              ? `Đang chọn ${selectedSegmentIds.length} câu`
-              : 'Thuộc tính Text'}
+          <span className="text-[12.5px] font-semibold text-white truncate tracking-[-0.015em] tabular-nums">
+            {headerTitle}
           </span>
           {groupTone && (
             <span
@@ -387,7 +455,7 @@ function LyEdInspector({
                 borderColor: groupTone.border,
                 color: groupTone.text,
               }}
-              className="px-1.5 py-[0.5px] rounded-full border text-[9.5px] font-mono font-semibold shrink-0"
+              className="px-1.5 py-[0.5px] rounded-[6px] border text-[9.5px] font-mono font-semibold shrink-0"
             >
               {groupTone.shortLabel}
             </span>
@@ -398,7 +466,7 @@ function LyEdInspector({
           type="button"
           onClick={onDeleteSelected}
           title="Xóa câu đang chọn (Delete)"
-          className="w-6 h-6 rounded-[7px] hover:bg-[#FF453A]/15 text-white/45 hover:text-[#FF453A] flex items-center justify-center transition-colors"
+          className="w-7 h-7 rounded-[7px] hover:bg-[#FF453A]/15 text-white/45 hover:text-[#FF453A] flex items-center justify-center transition-colors shrink-0"
         >
           <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
@@ -414,6 +482,7 @@ function LyEdInspector({
             <button
               type="button"
               onClick={onGroupSelected}
+              title="Nhóm các object cùng loại (Ctrl+G)"
               className="h-6 px-2 rounded-[6px] bg-[#BF5AF2]/20 hover:bg-[#BF5AF2]/32 border border-[#BF5AF2]/45 text-[10.5px] text-[#E5B3FE] font-medium flex items-center gap-1"
             >
               <Group className="w-3 h-3" strokeWidth={1.75} />
@@ -423,6 +492,7 @@ function LyEdInspector({
               <button
                 type="button"
                 onClick={onUngroupSelected}
+                title="Rã nhóm đang chọn (Ctrl+Shift+G)"
                 className="h-6 px-2 rounded-[6px] bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.10] text-[10.5px] text-white/85 flex items-center gap-1"
               >
                 <Ungroup className="w-3 h-3" strokeWidth={1.75} />
@@ -433,96 +503,8 @@ function LyEdInspector({
         </div>
       )}
 
-      {/* Rich-Text Editor + Word Quick-Select Span Pills */}
-      <div className="p-3 border-b border-white/[0.08] space-y-2 shrink-0">
-        <div className="flex items-center justify-between gap-2">
-          <span
-            className={`text-[10.5px] font-semibold tracking-[-0.01em] px-2 py-0.5 rounded-full border ${
-              hasRange
-                ? 'bg-[#0A84FF]/18 border-[#0A84FF]/60 text-[#64D2FF]'
-                : 'bg-white/[0.06] border-white/[0.08] text-[rgba(235,235,245,0.68)]'
-            }`}
-          >
-            {hasRange && activeSelection
-              ? `Vùng chọn: ${activeSelection.end - activeSelection.start} ký tự (styleSpans)`
-              : 'Toàn bộ Object'}
-          </span>
-
-          {hasRange && (
-            <button
-              type="button"
-              onClick={clearRangeOverrides}
-              title="Xóa toàn bộ styleSpans riêng của vùng chọn để kế thừa style gốc"
-              className="text-[10.5px] text-[#FF9F0A] hover:underline flex items-center gap-1"
-            >
-              <Eraser className="w-3 h-3" strokeWidth={1.75} />
-              <span>Xóa riêng</span>
-            </button>
-          )}
-        </div>
-
-        <RichTextEditor
-          segmentId={activeSegment.id}
-          spans={unifiedSpans}
-          baseStyle={activeStyle}
-          defaultColorHex={
-            currentPreset === 'all-red'
-              ? activeSegment.accentColor || '#D93838'
-              : activeStyle.color || '#FFFFFF'
-          }
-          activeSelection={activeSelection}
-          onSelectionChange={setActiveSelection}
-          onChangeSpans={(nextSpans) =>
-            updateActiveSeg((seg) => updateSegmentWithUnifiedSpans(seg, nextSpans))
-          }
-        />
-
-        {/* Quick 1-click Word Selection Pills for instant per-word styleSpans override */}
-        {wordRanges.length > 0 && (
-          <div className="flex flex-wrap gap-1 pt-0.5">
-            <button
-              type="button"
-              onClick={() => setActiveSelection(null)}
-              className={`h-5 px-2 rounded-full text-[10px] font-medium border transition-colors ${
-                !hasRange
-                  ? 'bg-[#0A84FF] border-[#0A84FF] text-white'
-                  : 'bg-[#1F1F24] border-white/[0.08] text-white/65 hover:text-white'
-              }`}
-            >
-              Toàn bộ
-            </button>
-            {wordRanges.map((wr, idx) => {
-              const active =
-                hasRange &&
-                activeSelection?.start === wr.start &&
-                activeSelection?.end === wr.end;
-              return (
-                <button
-                  key={`${wr.start}-${idx}`}
-                  type="button"
-                  onClick={() =>
-                    setActiveSelection({
-                      segmentId: activeSegment.id,
-                      start: wr.start,
-                      end: wr.end,
-                    })
-                  }
-                  className={`h-5 px-1.5 rounded-full text-[10px] border transition-colors ${
-                    active
-                      ? 'bg-[#0A84FF]/24 border-[#0A84FF] text-[#64D2FF] font-semibold'
-                      : 'bg-white/[0.04] border-white/[0.08] text-white/75 hover:bg-white/[0.10] hover:text-white'
-                  }`}
-                >
-                  {wr.word}
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      {/* 2-Tab Segmented Control */}
-      <div className="px-3 py-2 border-b border-white/[0.08] shrink-0">
+      {/* Sliding-Pill 3-Tab Segmented Control: Nội dung | Kiểu chữ | Hiệu ứng */}
+      <div className="px-3 py-2 border-b border-white/[0.08] bg-[#16161A] shrink-0">
         <SegmentedControl<InspectorTab>
           ariaLabel="Tab thuộc tính LyEd"
           fullWidth
@@ -531,23 +513,303 @@ function LyEdInspector({
           onChange={setTab}
           options={[
             {
+              value: 'content',
+              id: 'lyed-inspector-tab-content',
+              label: 'Nội dung',
+              icon: <FileText className="w-3 h-3" strokeWidth={1.75} />,
+            },
+            {
               value: 'style',
-              label: 'Kiểu chữ & Màu',
+              id: 'lyed-inspector-tab-style',
+              label: 'Kiểu chữ',
               icon: <Type className="w-3 h-3" strokeWidth={1.75} />,
             },
             {
-              value: 'motion',
-              label: 'Chuyển động',
+              value: 'effects',
+              id: 'lyed-inspector-tab-effects',
+              label: 'Hiệu ứng',
               icon: <Sparkles className="w-3 h-3" strokeWidth={1.75} />,
             },
           ]}
         />
       </div>
 
-      {/* Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
-        {tab === 'style' ? (
+      {/* Scrollable Inspector Body (8pt grid, 14px section spacing, 12px card padding, 6px macOS scrollbar) */}
+      <div className="flex-1 min-h-0 overflow-y-auto apple-scroll p-3 space-y-3.5">
+        {/* ================= TAB 1: NỘI DUNG (Rich Text + Word Scope + Position & Timing 2-Col Grids) ================= */}
+        {tab === 'content' && (
           <>
+            <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2.5 shadow-apple-card">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`text-[10.5px] font-semibold tracking-[-0.01em] px-2 py-0.5 rounded-[6px] border ${
+                    hasRange
+                      ? 'bg-[#0A84FF]/18 border-[#0A84FF]/60 text-[#64D2FF]'
+                      : 'bg-white/[0.06] border-white/[0.08] text-[rgba(235,235,245,0.68)]'
+                  }`}
+                >
+                  {hasRange && activeSelection
+                    ? `Vùng chọn: ${activeSelection.end - activeSelection.start} ký tự`
+                    : 'Toàn bộ Object'}
+                </span>
+
+                {hasRange && (
+                  <button
+                    type="button"
+                    onClick={clearRangeOverrides}
+                    title="Xóa toàn bộ styleSpans riêng của vùng chọn để kế thừa style gốc"
+                    className="text-[10.5px] text-[#FF9F0A] hover:underline flex items-center gap-1"
+                  >
+                    <Eraser className="w-3 h-3" strokeWidth={1.75} />
+                    <span>Xóa riêng</span>
+                  </button>
+                )}
+              </div>
+
+              <RichTextEditor
+                segmentId={activeSegment.id}
+                spans={unifiedSpans}
+                baseStyle={activeStyle}
+                defaultColorHex={
+                  currentPreset === 'all-red'
+                    ? activeSegment.accentColor || '#D93838'
+                    : activeStyle.color || '#FFFFFF'
+                }
+                activeSelection={activeSelection}
+                onSelectionChange={setActiveSelection}
+                onChangeSpans={(nextSpans) =>
+                  updateActiveSeg((seg) => updateSegmentWithUnifiedSpans(seg, nextSpans))
+                }
+              />
+
+              {wordPillStrip}
+            </div>
+
+            {/* Position 2-Column Numeric Grid (Pos X / Pos Y) */}
+            <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2.5 shadow-apple-card">
+              <div className="flex items-center justify-between">
+                <span className="apple-section-label">Vị trí khung hình</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateBaseStyle((st) => ({ ...st, xNormalized: 0.5, yNormalized: 0.74 }))
+                  }
+                  className="text-[10.5px] text-[#0A84FF] hover:underline flex items-center gap-1"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" strokeWidth={2} />
+                  <span>Căn giữa</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[rgba(235,235,245,0.60)]">
+                    Vị trí X (%)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={4}
+                      max={96}
+                      step={0.5}
+                      value={Number((activeStyle.xNormalized * 100).toFixed(1))}
+                      onChange={(e) => {
+                        const pct = clamp(Number(e.target.value) || 50, 4, 96);
+                        updateBaseStyle((st) => ({
+                          ...st,
+                          xNormalized: Number((pct / 100).toFixed(4)),
+                        }));
+                      }}
+                      onKeyDown={(e) =>
+                        handleNumericNudge(
+                          e,
+                          Number((activeStyle.xNormalized * 100).toFixed(1)),
+                          0.5,
+                          4,
+                          96,
+                          (pct) =>
+                            updateBaseStyle((st) => ({
+                              ...st,
+                              xNormalized: Number((pct / 100).toFixed(4)),
+                            }))
+                        )
+                      }
+                      className="w-full h-8 pl-2.5 pr-6 text-[12px] font-mono tabular-nums apple-input"
+                    />
+                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono text-white/40">
+                      %
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[rgba(235,235,245,0.60)]">
+                    Vị trí Y (%)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={6}
+                      max={92}
+                      step={0.5}
+                      value={Number((activeStyle.yNormalized * 100).toFixed(1))}
+                      onChange={(e) => {
+                        const pct = clamp(Number(e.target.value) || 74, 6, 92);
+                        updateBaseStyle((st) => ({
+                          ...st,
+                          yNormalized: Number((pct / 100).toFixed(4)),
+                        }));
+                      }}
+                      onKeyDown={(e) =>
+                        handleNumericNudge(
+                          e,
+                          Number((activeStyle.yNormalized * 100).toFixed(1)),
+                          0.5,
+                          6,
+                          92,
+                          (pct) =>
+                            updateBaseStyle((st) => ({
+                              ...st,
+                              yNormalized: Number((pct / 100).toFixed(4)),
+                            }))
+                        )
+                      }
+                      className="w-full h-8 pl-2.5 pr-6 text-[12px] font-mono tabular-nums apple-input"
+                    />
+                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono text-white/40">
+                      %
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-0.5">
+                <AppleSlider
+                  label="Pos X"
+                  min={4}
+                  max={96}
+                  step={0.5}
+                  defaultValue={50}
+                  value={Number((activeStyle.xNormalized * 100).toFixed(1))}
+                  formatValue={(v) => `${v.toFixed(1)}%`}
+                  onChange={(pct) =>
+                    updateBaseStyle((st) => ({
+                      ...st,
+                      xNormalized: Number((pct / 100).toFixed(4)),
+                    }))
+                  }
+                />
+                <AppleSlider
+                  label="Pos Y"
+                  min={6}
+                  max={92}
+                  step={0.5}
+                  defaultValue={74}
+                  value={Number((activeStyle.yNormalized * 100).toFixed(1))}
+                  formatValue={(v) => `${v.toFixed(1)}%`}
+                  onChange={(pct) =>
+                    updateBaseStyle((st) => ({
+                      ...st,
+                      yNormalized: Number((pct / 100).toFixed(4)),
+                    }))
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Timing 2-Column Numeric Grid (Start / End) */}
+            <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2 shadow-apple-card">
+              <div className="flex items-center justify-between">
+                <span className="apple-section-label">Thời gian hiển thị</span>
+                <span className="text-[10.5px] font-mono tabular-nums text-[rgba(235,235,245,0.52)]">
+                  {clipDuration.toFixed(2)}s
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[rgba(235,235,245,0.60)]">
+                    Bắt đầu (s)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={Math.max(0, Number((activeSegment.endTime - 0.25).toFixed(2)))}
+                    step={0.05}
+                    value={Number(activeSegment.startTime.toFixed(2))}
+                    onChange={(e) => {
+                      const nextStart = clamp(
+                        Number(e.target.value) || 0,
+                        0,
+                        Math.max(0, activeSegment.endTime - 0.25)
+                      );
+                      updateActiveSeg((seg) => ({
+                        ...seg,
+                        startTime: Number(nextStart.toFixed(3)),
+                      }));
+                    }}
+                    className="w-full h-8 px-2.5 text-[12px] font-mono tabular-nums apple-input"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[rgba(235,235,245,0.60)]">
+                    Kết thúc (s)
+                  </label>
+                  <input
+                    type="number"
+                    min={Number((activeSegment.startTime + 0.25).toFixed(2))}
+                    step={0.05}
+                    value={Number(activeSegment.endTime.toFixed(2))}
+                    onChange={(e) => {
+                      const nextEnd = Math.max(
+                        activeSegment.startTime + 0.25,
+                        Number(e.target.value) || activeSegment.startTime + 0.25
+                      );
+                      updateActiveSeg((seg) => ({
+                        ...seg,
+                        endTime: Number(nextEnd.toFixed(3)),
+                        lineEndTime: Number(nextEnd.toFixed(3)),
+                      }));
+                    }}
+                    className="w-full h-8 px-2.5 text-[12px] font-mono tabular-nums apple-input"
+                  />
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ================= TAB 2: KIỂU CHỮ (Scope Pills + Color Presets + Typography 2-Col Grids) ================= */}
+        {tab === 'style' && (
+          <>
+            {/* Compact Scope Strip: 1-click Word Selection for per-word styleSpans right inside Kiểu chữ */}
+            <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2 shadow-apple-card">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`text-[10.5px] font-semibold tracking-[-0.01em] px-2 py-0.5 rounded-[6px] border ${
+                    hasRange
+                      ? 'bg-[#0A84FF]/18 border-[#0A84FF]/60 text-[#64D2FF]'
+                      : 'bg-white/[0.06] border-white/[0.08] text-[rgba(235,235,245,0.68)]'
+                  }`}
+                >
+                  {hasRange && activeSelection
+                    ? `Vùng chọn: ${activeSelection.end - activeSelection.start} ký tự (styleSpans)`
+                    : 'Đang chỉnh: Toàn bộ Object'}
+                </span>
+                {hasRange && (
+                  <button
+                    type="button"
+                    onClick={clearRangeOverrides}
+                    title="Xóa styleSpans riêng của vùng chọn"
+                    className="text-[10.5px] text-[#FF9F0A] hover:underline flex items-center gap-1"
+                  >
+                    <Eraser className="w-3 h-3" strokeWidth={1.75} />
+                    <span>Xóa riêng</span>
+                  </button>
+                )}
+              </div>
+              {wordPillStrip}
+            </div>
+
             {/* Color System Card */}
             <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2.5 shadow-apple-card">
               <div className="apple-section-label">
@@ -572,22 +834,22 @@ function LyEdInspector({
                               )
                             )
                           }
-                          className={`p-2 rounded-[9px] border text-left transition-all active:scale-[0.975] ${
+                          className={`px-2 py-1.5 rounded-[8px] border text-left transition-all active:scale-[0.975] ${
                             active
                               ? 'bg-[#0A84FF]/16 border-[#0A84FF] shadow-apple-sm'
                               : 'bg-[#16161A] border-white/[0.08] hover:border-white/[0.18]'
                           }`}
                         >
-                          <div className="flex items-center gap-1.5 mb-1">
+                          <div className="flex items-center gap-1 mb-0.5 min-w-0">
                             <span
-                              className="w-3 h-3 rounded-full border border-white/25"
+                              className="w-2.5 h-2.5 rounded-full border border-white/25 shrink-0"
                               style={{ backgroundColor: preset.swatchA }}
                             />
                             <span
-                              className="w-3 h-3 rounded-full border border-white/25 -ml-2"
+                              className="w-2.5 h-2.5 rounded-full border border-white/25 -ml-1.5 shrink-0"
                               style={{ backgroundColor: preset.swatchB }}
                             />
-                            <span className="text-[11px] font-medium text-white truncate">
+                            <span className="text-[10.5px] font-medium tracking-[-0.015em] text-white truncate">
                               {preset.label}
                             </span>
                           </div>
@@ -618,7 +880,7 @@ function LyEdInspector({
                               )
                             )
                           }
-                          className="w-4.5 h-4.5 w-[18px] h-[18px] rounded-full border border-white/25 hover:scale-110 transition-transform"
+                          className="w-[18px] h-[18px] rounded-full border border-white/25 hover:scale-110 transition-transform"
                           style={{ backgroundColor: hex }}
                           title={hex}
                         />
@@ -674,7 +936,7 @@ function LyEdInspector({
               )}
             </div>
 
-            {/* Typography Card */}
+            {/* Typography Card with Tight 2-Column Numeric Grids */}
             <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2.5 shadow-apple-card">
               <div className="flex items-center justify-between">
                 <span className="apple-section-label">
@@ -717,11 +979,12 @@ function LyEdInspector({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
+                    title="In đậm"
                     onClick={() => {
                       if (hasRange) applySpanPatch({ bold: !inspected.bold });
                       else updateBaseStyle((st) => ({ ...st, bold: !st.bold }));
                     }}
-                    className={`w-7 h-7 rounded-[7px] border flex items-center justify-center transition-colors ${
+                    className={`w-[30px] h-[30px] rounded-[8px] border flex items-center justify-center transition-colors ${
                       inspected.bold
                         ? 'bg-[#0A84FF] border-[#0A84FF] text-white'
                         : 'bg-[#16161A] border-white/[0.08] text-white/70 hover:text-white'
@@ -731,11 +994,12 @@ function LyEdInspector({
                   </button>
                   <button
                     type="button"
+                    title="In nghiêng"
                     onClick={() => {
                       if (hasRange) applySpanPatch({ italic: !inspected.italic });
                       else updateBaseStyle((st) => ({ ...st, italic: !st.italic }));
                     }}
-                    className={`w-7 h-7 rounded-[7px] border flex items-center justify-center transition-colors ${
+                    className={`w-[30px] h-[30px] rounded-[8px] border flex items-center justify-center transition-colors ${
                       inspected.italic
                         ? 'bg-[#0A84FF] border-[#0A84FF] text-white'
                         : 'bg-[#16161A] border-white/[0.08] text-white/70 hover:text-white'
@@ -745,11 +1009,12 @@ function LyEdInspector({
                   </button>
                   <button
                     type="button"
+                    title="Gạch chân"
                     onClick={() => {
                       if (hasRange) applySpanPatch({ underline: !inspected.underline });
                       else updateBaseStyle((st) => ({ ...st, underline: !st.underline }));
                     }}
-                    className={`w-7 h-7 rounded-[7px] border flex items-center justify-center transition-colors ${
+                    className={`w-[30px] h-[30px] rounded-[8px] border flex items-center justify-center transition-colors ${
                       inspected.underline
                         ? 'bg-[#0A84FF] border-[#0A84FF] text-white'
                         : 'bg-[#16161A] border-white/[0.08] text-white/70 hover:text-white'
@@ -762,14 +1027,15 @@ function LyEdInspector({
                 <div className="flex items-center gap-0.5 rounded-[8px] bg-[#16161A] border border-white/[0.08] p-0.5">
                   {(
                     [
-                      ['left', AlignLeft],
-                      ['center', AlignCenter],
-                      ['right', AlignRight],
-                    ] as Array<[TextAlignMode, React.ComponentType<{ className?: string }>]>
-                  ).map(([alignVal, Icon]) => (
+                      ['left', AlignLeft, 'Căn trái'],
+                      ['center', AlignCenter, 'Căn giữa'],
+                      ['right', AlignRight, 'Căn phải'],
+                    ] as Array<[TextAlignMode, React.ComponentType<{ className?: string }>, string]>
+                  ).map(([alignVal, Icon, lbl]) => (
                     <button
                       key={alignVal}
                       type="button"
+                      title={lbl}
                       onClick={() => updateBaseStyle((st) => ({ ...st, align: alignVal }))}
                       className={`w-6 h-6 rounded-[6px] flex items-center justify-center transition-colors ${
                         activeStyle.align === alignVal
@@ -783,8 +1049,68 @@ function LyEdInspector({
                 </div>
               </div>
 
+              {/* Paired 2-Column Grid: Cỡ chữ (px) / Tỉ lệ (%) */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[rgba(235,235,245,0.60)]">
+                    {hasRange ? 'Cỡ chọn (px)' : 'Cỡ chữ (px)'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={12}
+                      max={140}
+                      step={1}
+                      value={Math.round(inspected.fontSize)}
+                      onChange={(e) => {
+                        const sz = clamp(Math.round(Number(e.target.value) || 38), 12, 140);
+                        if (hasRange) applySpanPatch({ fontSize: sz });
+                        else updateBaseStyle((st) => ({ ...st, fontSize: sz }));
+                      }}
+                      onKeyDown={(e) =>
+                        handleNumericNudge(e, Math.round(inspected.fontSize), 1, 12, 140, (sz) => {
+                          if (hasRange) applySpanPatch({ fontSize: Math.round(sz) });
+                          else updateBaseStyle((st) => ({ ...st, fontSize: Math.round(sz) }));
+                        })
+                      }
+                      className="w-full h-8 pl-2.5 pr-7 text-[12px] font-mono tabular-nums apple-input"
+                    />
+                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono text-white/40">
+                      px
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[rgba(235,235,245,0.60)]">
+                    Tỉ lệ (%)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={50}
+                      max={250}
+                      step={5}
+                      disabled={hasRange}
+                      value={scalePct}
+                      onChange={(e) => {
+                        const pct = clamp(Number(e.target.value) || 100, 50, 250);
+                        updateBaseStyle((st) => ({
+                          ...st,
+                          fontSize: Math.round(clamp((pct / 100) * 38, 12, 140)),
+                        }));
+                      }}
+                      className="w-full h-8 pl-2.5 pr-6 text-[12px] font-mono tabular-nums apple-input disabled:opacity-40"
+                    />
+                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-mono text-white/40">
+                      %
+                    </span>
+                  </div>
+                </div>
+              </div>
+
               <AppleSlider
-                label={hasRange ? 'Size (vùng chọn)' : 'Size'}
+                label={hasRange ? 'Size (vùng chọn)' : 'Cỡ chữ nhanh'}
                 min={12}
                 max={140}
                 step={1}
@@ -797,128 +1123,84 @@ function LyEdInspector({
                 }}
               />
 
-              {!hasRange && (
-                <AppleSlider
-                  label="Scale"
-                  min={50}
-                  max={250}
-                  step={5}
-                  defaultValue={100}
-                  value={Math.round((activeStyle.fontSize / 38) * 100)}
-                  formatValue={(v) => `${Math.round(v)}%`}
-                  onChange={(pct) =>
-                    updateBaseStyle((st) => ({
-                      ...st,
-                      fontSize: Math.round(clamp((pct / 100) * 38, 12, 140)),
-                    }))
-                  }
-                />
-              )}
-
-              <AppleSlider
-                label={hasRange ? 'Alpha (vùng chọn)' : 'Alpha'}
-                min={0}
-                max={100}
-                step={1}
-                defaultValue={100}
-                value={inspected.alphaPct}
-                formatValue={(v) => `${Math.round(v)}%`}
-                onChange={(v) => {
-                  if (hasRange) applySpanPatch({ alpha: Number((v / 100).toFixed(2)) });
-                  else updateBaseStyle((st) => ({ ...st, opacity: Math.round(v) }));
-                }}
-              />
-
-              <AppleSlider
-                label={hasRange ? 'Letter-spacing (vùng chọn)' : 'Letter-spacing'}
-                min={-2}
-                max={24}
-                step={0.5}
-                defaultValue={0}
-                value={inspected.letterSpacing}
-                formatValue={(v) => `${v.toFixed(1)}px`}
-                onChange={(v) => {
-                  if (hasRange) applySpanPatch({ letterSpacing: Number(v.toFixed(1)) });
-                  else updateBaseStyle((st) => ({ ...st, letterSpacing: Number(v.toFixed(1)) }));
-                }}
-              />
-
-              {!hasRange && (
-                <AppleSlider
-                  label="Line-height"
-                  min={0.9}
-                  max={2.4}
-                  step={0.05}
-                  defaultValue={1.44}
-                  value={activeStyle.lineHeight}
-                  formatValue={(v) => `${v.toFixed(2)}×`}
-                  onChange={(v) =>
-                    updateBaseStyle((st) => ({ ...st, lineHeight: Number(v.toFixed(2)) }))
-                  }
-                />
-              )}
-
-              <AppleSlider
-                label={hasRange ? 'Baseline Shift (vùng chọn)' : 'Baseline Shift'}
-                min={-28}
-                max={28}
-                step={1}
-                defaultValue={0}
-                value={inspected.baselineShift}
-                formatValue={(v) => `${v > 0 ? '+' : ''}${Math.round(v)}px`}
-                onChange={(v) => applySpanPatch({ baselineShift: Math.round(v) }, !hasRange)}
-              />
-            </div>
-
-            {/* Position (Object-Level) */}
-            {!hasRange && (
-              <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2.5 shadow-apple-card">
-                <div className="flex items-center justify-between">
-                  <span className="apple-section-label">Vị trí (Pos X / Y)</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateBaseStyle((st) => ({ ...st, xNormalized: 0.5, yNormalized: 0.74 }))
-                    }
-                    className="text-[10.5px] text-[#0A84FF] hover:underline flex items-center gap-1"
-                  >
-                    <RotateCcw className="w-2.5 h-2.5" strokeWidth={2} />
-                    <span>Căn giữa</span>
-                  </button>
+              {/* Paired 2-Column Grid: Giãn chữ (px) / Giãn dòng (×) */}
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[rgba(235,235,245,0.60)]">
+                    Giãn chữ (px)
+                  </label>
+                  <input
+                    type="number"
+                    min={-2}
+                    max={24}
+                    step={0.5}
+                    value={Number(inspected.letterSpacing.toFixed(1))}
+                    onChange={(e) => {
+                      const val = clamp(Number(e.target.value) || 0, -2, 24);
+                      if (hasRange) applySpanPatch({ letterSpacing: Number(val.toFixed(1)) });
+                      else updateBaseStyle((st) => ({ ...st, letterSpacing: Number(val.toFixed(1)) }));
+                    }}
+                    className="w-full h-8 px-2.5 text-[12px] font-mono tabular-nums apple-input"
+                  />
                 </div>
-                <AppleSlider
-                  label="Pos X"
-                  min={4}
-                  max={96}
-                  step={0.5}
-                  defaultValue={50}
-                  value={Number((activeStyle.xNormalized * 100).toFixed(1))}
-                  formatValue={(v) => `${v.toFixed(1)}%`}
-                  onChange={(pct) =>
-                    updateBaseStyle((st) => ({
-                      ...st,
-                      xNormalized: Number((pct / 100).toFixed(4)),
-                    }))
-                  }
-                />
-                <AppleSlider
-                  label="Pos Y"
-                  min={6}
-                  max={92}
-                  step={0.5}
-                  defaultValue={74}
-                  value={Number((activeStyle.yNormalized * 100).toFixed(1))}
-                  formatValue={(v) => `${v.toFixed(1)}%`}
-                  onChange={(pct) =>
-                    updateBaseStyle((st) => ({
-                      ...st,
-                      yNormalized: Number((pct / 100).toFixed(4)),
-                    }))
-                  }
-                />
-              </div>
-            )}
 
+                <div className="space-y-1">
+                  <label className="block text-[10.5px] text-[rgba(235,235,245,0.60)]">
+                    Giãn dòng (×)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.9}
+                    max={2.4}
+                    step={0.05}
+                    disabled={hasRange}
+                    value={Number(activeStyle.lineHeight.toFixed(2))}
+                    onChange={(e) => {
+                      const val = clamp(Number(e.target.value) || 1.44, 0.9, 2.4);
+                      updateBaseStyle((st) => ({ ...st, lineHeight: Number(val.toFixed(2)) }));
+                    }}
+                    className="w-full h-8 px-2.5 text-[12px] font-mono tabular-nums apple-input disabled:opacity-40"
+                  />
+                </div>
+              </div>
+
+              {/* Collapsible Secondary Typography (Alpha & Baseline Shift) */}
+              <DisclosureSection
+                title="Độ mờ & Đường cơ sở"
+                badge={`${inspected.alphaPct}%`}
+                defaultOpen={inspected.alphaPct < 100 || inspected.baselineShift !== 0}
+              >
+                <AppleSlider
+                  label={hasRange ? 'Alpha (vùng chọn)' : 'Alpha'}
+                  min={0}
+                  max={100}
+                  step={1}
+                  defaultValue={100}
+                  value={inspected.alphaPct}
+                  formatValue={(v) => `${Math.round(v)}%`}
+                  onChange={(v) => {
+                    if (hasRange) applySpanPatch({ alpha: Number((v / 100).toFixed(2)) });
+                    else updateBaseStyle((st) => ({ ...st, opacity: Math.round(v) }));
+                  }}
+                />
+                <AppleSlider
+                  label={hasRange ? 'Baseline Shift (vùng chọn)' : 'Baseline Shift'}
+                  min={-28}
+                  max={28}
+                  step={1}
+                  defaultValue={0}
+                  value={inspected.baselineShift}
+                  formatValue={(v) => `${v > 0 ? '+' : ''}${Math.round(v)}px`}
+                  onChange={(v) => applySpanPatch({ baselineShift: Math.round(v) }, !hasRange)}
+                />
+              </DisclosureSection>
+            </div>
+          </>
+        )}
+
+        {/* ================= TAB 3: HIỆU ỨNG (Glow + Reveal Mode + Direction + CapCut In/Out Bar) ================= */}
+        {tab === 'effects' && (
+          <>
             {/* Glow Card */}
             <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2.5 shadow-apple-card">
               <div className="flex items-center justify-between">
@@ -947,7 +1229,7 @@ function LyEdInspector({
                           onClick={() =>
                             updateBaseStyle((st) => ({ ...st, autoGlow: !st.autoGlow }))
                           }
-                          className={`h-6 px-2 rounded-full border text-[10px] font-medium transition-colors ${
+                          className={`h-6 px-2 rounded-[6px] border text-[10px] font-medium transition-colors ${
                             inspected.glowAuto
                               ? 'bg-[#0A84FF]/18 border-[#0A84FF] text-[#64D2FF]'
                               : 'bg-[#16161A] border-white/[0.10] text-white/65'
@@ -1008,10 +1290,8 @@ function LyEdInspector({
                 </>
               )}
             </div>
-          </>
-        ) : (
-          /* ================= TAB 2: MOTION & ANIMATION ================= */
-          <>
+
+            {/* Reveal Mode & Entry Direction Card */}
             <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2.5 shadow-apple-card">
               <span className="apple-section-label block">Chế độ xuất hiện</span>
               <SegmentedControl<RevealMode>
@@ -1033,17 +1313,15 @@ function LyEdInspector({
                   }))
                 }
                 options={[
-                  { value: 'word-by-word', label: 'Từng từ (Word-by-Word)' },
-                  { value: 'line-by-line', label: 'Từng câu (Line-by-Line)' },
+                  { value: 'word-by-word', label: 'Từng từ' },
+                  { value: 'line-by-line', label: 'Từng câu' },
                 ]}
               />
-            </div>
 
-            <div className="rounded-[12px] bg-[#1F1F24]/90 border border-white/[0.08] p-3 space-y-2.5 shadow-apple-card">
-              <div className="flex items-center justify-between">
-                <span className="apple-section-label">Hướng trượt vào</span>
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] text-[rgba(235,235,245,0.68)]">Hướng trượt vào</span>
                 <span className="text-[10px] font-mono text-[rgba(235,235,245,0.45)]">
-                  cubic-bezier(0.16, 1, 0.3, 1)
+                  ease-out
                 </span>
               </div>
               <div className="grid grid-cols-5 gap-1.5">
@@ -1098,6 +1376,7 @@ function LyEdInspector({
               </div>
             </div>
 
+            {/* CapCut-Style Full-Width Dual-Thumb In/Out Animation Duration Bar */}
             <AnimationDurationBar
               label="Thời lượng Vào / Ra"
               badge="ease-out"
@@ -1148,7 +1427,7 @@ function LyEdInspector({
               type="button"
               disabled={config.lyrics.length <= 1}
               onClick={handleApplyStyleToAll}
-              className="w-full h-9 rounded-[10px] bg-[#1F1F24] hover:bg-[#28282F] disabled:opacity-35 border border-white/[0.10] text-[12px] font-medium text-white flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
+              className="w-full h-9 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] disabled:opacity-35 border border-white/[0.10] text-[12px] font-medium text-white flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
             >
               {appliedAllFlash ? (
                 <>

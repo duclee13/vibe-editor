@@ -851,9 +851,9 @@ export default function CropViewportModal({
   return (
     <div
       id="crop-viewport-workspace"
-      className="fixed inset-0 z-50 bg-[#070709]/90 backdrop-blur-2xl animate-apple-backdrop flex items-center justify-center p-2.5 sm:p-5"
+      className="fixed inset-0 z-50 bg-[#070709]/90 backdrop-blur-2xl animate-apple-backdrop flex items-center justify-center p-2.5 sm:p-4 overflow-hidden"
     >
-      <div className="w-full max-w-[1160px] h-[92vh] bg-[#111114] border border-white/[0.09] rounded-[22px] shadow-apple-sheet animate-apple-sheet flex flex-col overflow-hidden">
+      <div className="w-full max-w-[1160px] h-[min(92vh,calc(100vh-24px))] bg-[#111114] border border-white/[0.09] rounded-[20px] shadow-apple-sheet animate-apple-sheet flex flex-col overflow-hidden">
         {/* Top Bar */}
         <div className="h-12 px-4 sm:px-5 border-b border-white/[0.08] bg-[#16161A] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -997,7 +997,7 @@ export default function CropViewportModal({
           </div>
 
           {/* Right Inspector: Pan & Zoom + X/Y/W/H (±1px + W/H Red Safety Lock) + Aspect Ratio */}
-          <div className="w-full lg:w-[348px] border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#16161A] p-4 flex flex-col gap-3.5 overflow-y-auto shrink-0">
+          <div className="w-full lg:w-[340px] min-h-0 border-t lg:border-t-0 lg:border-l border-white/[0.08] bg-[#16161A] p-3.5 flex flex-col gap-3.5 overflow-y-auto apple-scroll shrink-0">
             {/* Pan, Zoom & Editable X/Y/W/H Card */}
             <div className="rounded-[12px] bg-[#1F1F24] border border-white/[0.08] shadow-apple-card p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">

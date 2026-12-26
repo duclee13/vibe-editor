@@ -12,9 +12,8 @@ import {
   Eye,
   EyeOff,
   Files,
-  GripHorizontal,
   GripVertical,
-  Layers,
+  Group,
   Maximize2,
   Music,
   Plus,
@@ -23,6 +22,7 @@ import {
   Star,
   Trash2,
   Type,
+  Ungroup,
   Video,
   ZoomIn,
   ZoomOut,
@@ -69,6 +69,7 @@ import {
 } from '@/lib/studio-types';
 import { formatTimecode } from '@/lib/audio-utils';
 import AppleSlider from './ui/AppleSlider';
+import PanelSplitter from './ui/PanelSplitter';
 import { computeLyricsBundleSpan, getGroupBadgeTone } from './lyed/lyed-helpers';
 
 const HOLD_ARM_MS = 200; // 0.2s press-and-hold protection for object move & layer reorder
@@ -246,7 +247,6 @@ export default function TimelinePanel({
   const [holdingClipKeys, setHoldingClipKeys] = useState<Set<string>>(new Set());
   const [holdingLayerIndex, setHoldingLayerIndex] = useState<number | null>(null);
   const [snapGuideTime, setSnapGuideTime] = useState<number | null>(null);
-  const [isResizingHeight, setIsResizingHeight] = useState(false);
   const [isDraggingHScroll, setIsDraggingHScroll] = useState(false);
   const [scrollMetrics, setScrollMetrics] = useState<{
     scrollLeft: number;
@@ -1570,24 +1570,6 @@ export default function TimelinePanel({
     };
   }, [laneCount, layerDrag, onReorderLayer]);
 
-  // Desktop Timeline Height Splitter Drag
-  useEffect(() => {
-    if (!isResizingHeight) return;
-    const onMove = (e: PointerEvent) => {
-      const nextH = clamp(window.innerHeight - e.clientY, 175, 470);
-      onTimelineHeightChange(Math.round(nextH));
-    };
-    const onUp = () => setIsResizingHeight(false);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-  }, [isResizingHeight, onTimelineHeightChange]);
-
   const rulerTicks = useMemo(() => {
     const step =
       pxPerSec >= 110 ? 0.5 : pxPerSec >= 48 ? 1 : pxPerSec >= 24 ? 2 : pxPerSec >= 14 ? 5 : 10;
@@ -1695,6 +1677,21 @@ export default function TimelinePanel({
       : selectedItem.kind !== 'none'
         ? 1
         : 0;
+  const canGroupSelected = selectedClipKeys.length >= 2;
+  const canUngroupSelected = useMemo(() => {
+    if (selectedClipKeys.length === 0) return false;
+    for (const key of selectedClipKeys) {
+      const parsed = parseSelectionKey(key);
+      if (!parsed) continue;
+      if (parsed.kind === 'lyric') {
+        if (config.lyrics.some((s) => s.id === parsed.id && Boolean(s.groupId))) return true;
+      } else {
+        const list = getResolvedTrackClips(config, parsed.kind);
+        if (list.some((c) => c.id === parsed.id && Boolean(c.groupId))) return true;
+      }
+    }
+    return false;
+  }, [config, selectedClipKeys]);
 
   const playheadLeft = currentTime * pxPerSec;
   const t0Left = config.activeBar.activateAt * pxPerSec;
@@ -1872,41 +1869,59 @@ export default function TimelinePanel({
       id="studio-timeline-panel"
       style={{ height: `${timelineHeight}px` }}
       onContextMenu={(e) => e.preventDefault()}
-      className="shrink-0 bg-[#111114] border-t border-white/[0.08] flex flex-col select-none relative"
+      className="shrink-0 bg-[#111114] flex flex-col select-none relative"
     >
-      {/* Resizable Top Splitter Handle */}
-      <div
-        onPointerDown={() => setIsResizingHeight(true)}
-        title="Kéo để thay đổi chiều cao Timeline"
-        className="hidden md:flex h-1.5 w-full bg-[#0D0D10] hover:bg-[#0A84FF]/30 cursor-row-resize items-center justify-center transition-colors duration-150 shrink-0"
-      >
-        <GripHorizontal className="w-3.5 h-2.5 text-white/25" strokeWidth={1.75} />
-      </div>
+      {/* Sleek Apple Vertical Splitter (min 200px, default 275px, max 52% vh, double-click resets) */}
+      <PanelSplitter
+        id="studio-timeline-splitter"
+        orientation="horizontal"
+        direction={-1}
+        value={timelineHeight}
+        min={200}
+        max={() => Math.round(window.innerHeight * 0.52)}
+        defaultValue={275}
+        ariaLabel="Đổi chiều cao Timeline"
+        onChange={onTimelineHeightChange}
+        className="hidden md:flex"
+      />
 
-      {/* Final Cut Pro Timeline Control Strip */}
-      <div className="h-9 px-2.5 sm:px-3.5 border-b border-white/[0.08] bg-[#16161A] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] flex items-center justify-between gap-2 text-xs overflow-x-auto shrink-0">
-        {/* Left Editing Actions (Universal across BGM, Video 01, Video 02, Header & Lyrics) */}
+      {/* Grouped 38px 3-Zone Control Strip: Left (Creation & Trim) | Center (Selection & Group) | Right (View) */}
+      <div className="h-[38px] px-2.5 sm:px-3 border-b border-white/[0.08] bg-[#16161A] shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] flex items-center justify-between gap-2 text-xs overflow-x-auto no-scrollbar shrink-0">
+        {/* Zone 1 (Left): Creation & Trim */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             id="timeline-lock-t0-btn"
             type="button"
             onClick={handleLockT0AtPlayhead}
-            title="Đặt mốc lên nhạc T0 (Tiêu đề + Video 02 + Mờ nền) ngay tại vị trí Playhead hiện tại"
-            className="h-7 px-2.5 rounded-[7px] bg-[#FF9F0A]/14 hover:bg-[#FF9F0A]/22 active:scale-[0.975] border border-[#FF9F0A]/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] text-[11.5px] font-medium text-[#FF9F0A] flex items-center gap-1.5 transition-[transform,background-color,border-color] duration-150"
+            title="Đặt mốc lên nhạc T0 (Tiêu đề + Video 02 + Mờ nền) ngay tại Playhead"
+            className="h-[30px] px-2.5 rounded-[8px] bg-[#FF9F0A]/14 hover:bg-[#FF9F0A]/22 active:scale-[0.975] border border-[#FF9F0A]/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] text-[11.5px] font-medium text-[#FF9F0A] flex items-center gap-1 transition-[transform,background-color,border-color] duration-150 whitespace-nowrap"
           >
             <Sparkles className="w-3 h-3 shrink-0" strokeWidth={1.75} />
-            <span>Đặt T0</span>
+            <span>T0</span>
             <span className="font-mono tabular-nums text-[10.5px] text-white/80">
-              ({config.activeBar.activateAt.toFixed(2)}s)
+              {config.activeBar.activateAt.toFixed(2)}s
             </span>
           </button>
+
+          {(onOpenLyEd || onAddFirstLyric) && (
+            <button
+              id="timeline-add-lyrics-btn"
+              type="button"
+              onClick={() => (onOpenLyEd ? onOpenLyEd() : onAddFirstLyric?.())}
+              title="Mở Lyrics Editor (LyEd) để thêm & đồng bộ lời bài hát"
+              className="h-[30px] px-2.5 rounded-[8px] bg-[#0A84FF]/15 hover:bg-[#0A84FF]/24 active:scale-[0.975] border border-[#0A84FF]/38 shadow-apple-sm text-[11.5px] font-medium text-[#64D2FF] hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150 whitespace-nowrap"
+            >
+              <Type className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.85} />
+              <span>LyEd</span>
+            </button>
+          )}
 
           <button
             id="timeline-split-btn"
             type="button"
             onClick={onSplitAtPlayhead}
-            title="Tách đối tượng đang chọn tại Playhead (Ctrl+B — hỗ trợ BGM, Video 01, Video 02, Tiêu đề & Lyrics)"
-            className="h-7 px-2.5 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] font-medium text-white/90 hover:text-white flex items-center gap-1.5 transition-[transform,background-color,border-color,color] duration-150"
+            title="Tách đối tượng đang chọn tại Playhead (Ctrl+B)"
+            className="h-[30px] px-2 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] font-medium text-white/90 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150 whitespace-nowrap"
           >
             <Scissors className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
             <span className="hidden sm:inline">Tách</span>
@@ -1915,129 +1930,122 @@ export default function TimelinePanel({
           <button
             id="timeline-trim-left-btn"
             type="button"
+            disabled={!hasDeletableSelection}
             onClick={onTrimLeftAtPlayhead}
             title="Cắt đầu clip đang chọn tới Playhead (Q)"
-            className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
+            className="h-[30px] px-2 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] disabled:opacity-35 disabled:pointer-events-none border border-white/[0.08] shadow-apple-sm text-[11.5px] font-mono text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150 whitespace-nowrap"
           >
             <ArrowLeftToLine className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
-            <span className="hidden md:inline">Cắt đầu (Q)</span>
+            <span>Q</span>
           </button>
 
           <button
             id="timeline-trim-right-btn"
             type="button"
+            disabled={!hasDeletableSelection}
             onClick={onTrimRightAtPlayhead}
             title="Cắt cuối clip đang chọn tới Playhead (W)"
-            className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
+            className="h-[30px] px-2 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] disabled:opacity-35 disabled:pointer-events-none border border-white/[0.08] shadow-apple-sm text-[11.5px] font-mono text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150 whitespace-nowrap"
           >
             <ArrowRightToLine className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
-            <span className="hidden md:inline">Cắt cuối (W)</span>
+            <span>W</span>
           </button>
+        </div>
 
-          <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
+        <div className="w-px h-4 bg-white/[0.10] shrink-0" />
+
+        {/* Zone 2 (Center): Selection & Group (Fixed slots -> ZERO layout shift!) */}
+        <div className="flex items-center gap-1 shrink-0">
+          {onGroupSelected && (
+            <button
+              id="timeline-group-selected-btn"
+              type="button"
+              disabled={!canGroupSelected}
+              onClick={onGroupSelected}
+              title="Nhóm các object cùng loại (Ctrl+G)"
+              className="h-[30px] px-2 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] disabled:opacity-35 disabled:pointer-events-none border border-white/[0.08] shadow-apple-sm text-[11.5px] font-medium text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,color] duration-150 whitespace-nowrap"
+            >
+              <Group className="w-3 h-3 text-[#BF5AF2]" strokeWidth={1.75} />
+              <span className="hidden 2xl:inline">Nhóm</span>
+            </button>
+          )}
+
+          {onUngroupSelected && (
+            <button
+              id="timeline-ungroup-selected-btn"
+              type="button"
+              disabled={!canUngroupSelected}
+              onClick={onUngroupSelected}
+              title="Bỏ nhóm đang chọn (Ctrl+Shift+G)"
+              className="h-[30px] px-2 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] disabled:opacity-35 disabled:pointer-events-none border border-white/[0.08] shadow-apple-sm text-[11.5px] font-medium text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,color] duration-150 whitespace-nowrap"
+            >
+              <Ungroup className="w-3 h-3 text-[#BF5AF2]" strokeWidth={1.75} />
+              <span className="hidden 2xl:inline">Bỏ nhóm</span>
+            </button>
+          )}
+
+          <div className="w-px h-3.5 bg-white/[0.08] mx-0.5 shrink-0" />
 
           <button
             id="timeline-copy-btn"
             type="button"
+            disabled={!hasDeletableSelection}
             onClick={onCopySelected}
             title="Sao chép đối tượng đang chọn (Ctrl+C)"
-            className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
+            className="h-[30px] px-2 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] disabled:opacity-35 disabled:pointer-events-none border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
           >
             <Copy className="w-3 h-3" strokeWidth={1.75} />
-            <span className="hidden lg:inline">Chép</span>
           </button>
+
           <button
             id="timeline-paste-btn"
             type="button"
             onClick={onPasteAtPlayhead}
             title="Dán tại Playhead (Ctrl+V)"
-            className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
+            className="h-[30px] px-2 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/80 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
           >
             <ClipboardPaste className="w-3 h-3" strokeWidth={1.75} />
-            <span className="hidden lg:inline">Dán</span>
           </button>
+
           <button
             id="timeline-duplicate-btn"
             type="button"
+            disabled={!hasDeletableSelection}
             onClick={onDuplicateSelected}
             title="Nhân bản đối tượng đang chọn (Ctrl+D)"
-            className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
+            className="h-[30px] px-2 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] disabled:opacity-35 disabled:pointer-events-none border border-white/[0.08] shadow-apple-sm text-[11.5px] text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150 whitespace-nowrap"
           >
             <Files className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
-            <span className="hidden lg:inline">Nhân bản</span>
+            <span className="hidden 2xl:inline">Nhân bản</span>
           </button>
 
-          {hasDeletableSelection && (
-            <button
-              id="timeline-delete-selected-btn"
-              type="button"
-              onClick={onDeleteSelected}
-              title="Xóa đối tượng đang chọn (Delete / Backspace)"
-              className="h-7 px-2.5 rounded-[7px] bg-[#FF453A]/15 hover:bg-[#FF453A]/25 active:scale-[0.975] border border-[#FF453A]/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] text-[11.5px] text-[#FF453A] font-medium flex items-center gap-1 transition-[transform,background-color,border-color] duration-150"
-            >
-              <Trash2 className="w-3 h-3" strokeWidth={1.75} />
-              <span className="tabular-nums">
-                Xóa{deletableSelectionCount > 1 ? ` (${deletableSelectionCount})` : ''}
-              </span>
-            </button>
-          )}
-
-          {(onGroupSelected || onUngroupSelected) && selectedClipKeys.length > 0 && (
-            <>
-              <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
-              {onGroupSelected && selectedClipKeys.length >= 2 && (
-                <button
-                  id="timeline-group-selected-btn"
-                  type="button"
-                  onClick={onGroupSelected}
-                  title="Nhóm các object cùng loại (Ctrl/Cmd+G)"
-                  className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11px] font-medium text-white/80 hover:text-white flex items-center gap-1 transition-[transform,background-color,color] duration-150"
-                >
-                  <Layers className="w-3 h-3 text-[#BF5AF2]" strokeWidth={1.75} />
-                  <span className="hidden xl:inline">Nhóm</span>
-                </button>
-              )}
-              {onUngroupSelected && (
-                <button
-                  id="timeline-ungroup-selected-btn"
-                  type="button"
-                  onClick={onUngroupSelected}
-                  title="Rã nhóm đang chọn (Ctrl/Cmd+Shift+G)"
-                  className="h-7 px-2 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11px] font-medium text-white/70 hover:text-white flex items-center gap-1 transition-[transform,background-color,color] duration-150"
-                >
-                  <span className="text-[10px] font-mono">⌘⇧G</span>
-                </button>
-              )}
-            </>
-          )}
-
-          {!hasLyricsWorkspace && (onOpenLyEd || onAddFirstLyric) && (
-            <>
-              <div className="w-px h-4 bg-white/[0.08] mx-0.5" />
-              <button
-                id="timeline-add-lyrics-btn"
-                type="button"
-                onClick={() => (onOpenLyEd ? onOpenLyEd() : onAddFirstLyric?.())}
-                title="Mở Lyrics Editor (LyEd) để thêm & đồng bộ lời bài hát"
-                className="h-7 px-2.5 rounded-[7px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-[#0A84FF]/35 shadow-apple-sm text-[11.5px] font-medium text-[#64D2FF] hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
-              >
-                <Type className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.85} />
-                <span>Mở LyEd →</span>
-              </button>
-            </>
-          )}
+          <button
+            id="timeline-delete-selected-btn"
+            type="button"
+            disabled={!hasDeletableSelection}
+            onClick={onDeleteSelected}
+            title="Xóa đối tượng đang chọn (Del)"
+            className="h-[30px] px-2.5 rounded-[8px] bg-[#FF453A]/15 hover:bg-[#FF453A]/25 disabled:bg-[#1F1F24] disabled:border-white/[0.08] disabled:text-white/50 disabled:opacity-35 disabled:pointer-events-none active:scale-[0.975] border border-[#FF453A]/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] text-[11.5px] text-[#FF453A] font-medium flex items-center gap-1 transition-[transform,background-color,border-color] duration-150 whitespace-nowrap"
+          >
+            <Trash2 className="w-3 h-3" strokeWidth={1.75} />
+            <span className="tabular-nums">
+              Xóa{deletableSelectionCount > 1 ? ` (${deletableSelectionCount})` : ''}
+            </span>
+          </button>
         </div>
 
-        {/* Right: Apple Pill Track Filters + Tactile Zoom */}
+        <div className="w-px h-4 bg-white/[0.10] shrink-0" />
+
+        {/* Zone 3 (Right): View (Track Filters + Zoom Slider + Vừa khung) */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="flex items-center rounded-full bg-[#111114] border border-white/[0.08] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] p-[2px] gap-[2px]">
+          <div className="flex items-center rounded-[8px] bg-[#111114] border border-white/[0.08] shadow-[inset_0_1px_2px_rgba(0,0,0,0.45)] p-[2px] gap-[2px]">
             {hasLyricsWorkspace && (
               <button
                 id="toggle-lyrics-only-btn"
                 type="button"
                 onClick={toggleLyricsOnly}
                 title="Ẩn các rãnh Video & BGM để tập trung dựng Lyrics"
-                className={`h-6 px-2.5 rounded-full text-[11px] font-medium flex items-center gap-1 active:scale-[0.975] transition-[transform,background-color,color] duration-150 ${
+                className={`h-6 px-2 rounded-[6px] text-[10.5px] font-medium flex items-center gap-1 active:scale-[0.975] transition-[transform,background-color,color] duration-150 whitespace-nowrap ${
                   isLyricsOnly
                     ? 'bg-[#0A84FF] hover:bg-[#2094FF] text-white shadow-apple-sm'
                     : 'text-white/65 hover:text-white'
@@ -2048,7 +2056,7 @@ export default function TimelinePanel({
                 ) : (
                   <EyeOff className="w-3 h-3" strokeWidth={1.75} />
                 )}
-                <span>Chỉ hiện Lyrics</span>
+                <span className="hidden xl:inline">Lyrics</span>
               </button>
             )}
 
@@ -2062,7 +2070,7 @@ export default function TimelinePanel({
                 })
               }
               title="Bật / tắt hiển thị rãnh Tiêu đề & Ngôi sao"
-              className={`hidden sm:inline-flex h-6 px-2 rounded-full text-[10.5px] font-mono items-center active:scale-[0.975] transition-[transform,background-color,color] duration-150 ${
+              className={`hidden sm:inline-flex h-6 px-1.5 rounded-[6px] text-[10.5px] font-mono items-center active:scale-[0.975] transition-[transform,background-color,color] duration-150 whitespace-nowrap ${
                 headerTrackVisible
                   ? 'bg-[#28282F] text-white font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                   : 'text-white/35 hover:text-white/70'
@@ -2089,7 +2097,7 @@ export default function TimelinePanel({
                   })
                 }
                 title={`Bật / tắt hiển thị rãnh ${shortLbl}`}
-                className={`hidden sm:inline-flex h-6 px-2 rounded-full text-[10.5px] font-mono items-center active:scale-[0.975] transition-[transform,background-color,color] duration-150 ${
+                className={`hidden sm:inline-flex h-6 px-1.5 rounded-[6px] text-[10.5px] font-mono items-center active:scale-[0.975] transition-[transform,background-color,color] duration-150 whitespace-nowrap ${
                   trackVisibility[key]
                     ? 'bg-[#28282F] text-white font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
                     : 'text-white/35 hover:text-white/70'
@@ -2100,18 +2108,16 @@ export default function TimelinePanel({
             ))}
           </div>
 
-          <div className="w-px h-4 bg-white/[0.08] hidden sm:block" />
-
           <button
             type="button"
             onClick={() => onPxPerSecChange(clamp(Math.round(pxPerSec * 0.8), 14, 240))}
-            title="Thu nhỏ Timeline"
+            title="Thu nhỏ Timeline (-)"
             className="w-6 h-6 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/65 hover:text-white transition-[transform,background-color,color] duration-150"
           >
             <ZoomOut className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
 
-          <div className="w-20 hidden sm:block">
+          <div className="w-16 xl:w-20 hidden sm:block">
             <AppleSlider
               ariaLabel="Phóng đại Timeline"
               min={14}
@@ -2126,7 +2132,7 @@ export default function TimelinePanel({
           <button
             type="button"
             onClick={() => onPxPerSecChange(clamp(Math.round(pxPerSec * 1.25), 14, 240))}
-            title="Phóng to Timeline"
+            title="Phóng to Timeline (+)"
             className="w-6 h-6 rounded-full hover:bg-white/[0.08] active:scale-[0.94] flex items-center justify-center text-white/65 hover:text-white transition-[transform,background-color,color] duration-150"
           >
             <ZoomIn className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -2137,10 +2143,10 @@ export default function TimelinePanel({
             type="button"
             onClick={fitTimelineToViewport}
             title="Thu vừa toàn bộ nội dung (Shift+Z)"
-            className="h-6 px-2.5 rounded-full bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11px] text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150"
+            className="h-7 px-2.5 rounded-[8px] bg-[#1F1F24] hover:bg-[#28282F] active:bg-[#2F2F38] active:scale-[0.975] border border-white/[0.08] shadow-apple-sm text-[11px] font-medium text-white/85 hover:text-white flex items-center gap-1 transition-[transform,background-color,border-color,color] duration-150 whitespace-nowrap"
           >
             <Maximize2 className="w-3 h-3 text-[#0A84FF]" strokeWidth={1.75} />
-            <span className="hidden md:inline">Vừa khung</span>
+            <span className="hidden lg:inline">Vừa khung</span>
           </button>
         </div>
       </div>
