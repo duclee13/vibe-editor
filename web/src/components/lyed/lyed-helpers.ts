@@ -13,6 +13,7 @@ import {
   TextSpan,
   createDefaultLyricStyle,
   createLyEdTextObject,
+  getProgramDuration,
   joinLinesToUnifiedSpans,
   parsePhraseBracketLine,
   resolveLyricColorPreset,
@@ -615,7 +616,8 @@ export function computeLyricsBundleSpan(
   const list = config.lyrics || [];
   if (list.length === 0) {
     const t0 = Math.max(0, config.activeBar.activateAt || 0);
-    return { start: t0, end: t0 + 4, count: 0, totalWords: 0 };
+    const progDur = Math.max(t0 + 4, getProgramDuration(config));
+    return { start: t0, end: progDur, count: 0, totalWords: 0 };
   }
   let minStart = Number.POSITIVE_INFINITY;
   let maxEnd = 0;

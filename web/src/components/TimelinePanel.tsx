@@ -333,6 +333,7 @@ export default function TimelinePanel({
 
   const bundleSpan = useMemo(() => computeLyricsBundleSpan(config), [config]);
   const hasLyricsWorkspace = config.lyrics.length > 0;
+  const showTextBundleRow = Boolean(onOpenLyEd) || hasLyricsWorkspace;
 
   const laneCount = useMemo(() => {
     if (!hasLyricsWorkspace) return 0;
@@ -815,7 +816,12 @@ export default function TimelinePanel({
   const handleTextBundlePointerDown = useCallback(
     (e: React.PointerEvent) => {
       e.stopPropagation();
-      if (config.lyrics.length === 0) return;
+      if (config.lyrics.length === 0) {
+        if (e.button === 0) {
+          onSelectTextBundle?.(false);
+        }
+        return;
+      }
       clearPendingHold();
       clearOccupiedHover();
 
@@ -1692,7 +1698,7 @@ export default function TimelinePanel({
 
   const playheadLeft = currentTime * pxPerSec;
   const t0Left = config.activeBar.activateAt * pxPerSec;
-  const lyricsSectionHeight = hasLyricsWorkspace ? LANE_ROW_HEIGHT : 0;
+  const lyricsSectionHeight = showTextBundleRow ? LANE_ROW_HEIGHT : 0;
 
   const allLyricKeys = useMemo(
     () => config.lyrics.map((s) => toSelectionKey('lyric', s.id)),
@@ -2280,7 +2286,7 @@ export default function TimelinePanel({
           {/* Sticky Left Track / Layer Headers */}
           <div className="w-36 sm:w-44 shrink-0 sticky left-0 z-20 bg-[#16161A] border-r border-white/[0.08] flex flex-col text-[11.5px]">
             {/* Single "Text" Bridge Row (All LyEd lyrics condensed into 1 clean bar on Main Timeline) */}
-            {hasLyricsWorkspace && (
+            {showTextBundleRow && (
               <div
                 style={{ height: `${LANE_ROW_HEIGHT}px` }}
                 onClick={(e) => onSelectTextBundle?.(e.ctrlKey || e.metaKey)}
@@ -2394,7 +2400,7 @@ export default function TimelinePanel({
                 }
                 title="Nhấn để chọn rãnh BGM · Ctrl/Cmd+Click để chọn kết hợp nhiều rãnh"
                 className={`${
-                  hasLyricsWorkspace ? 'h-12' : 'h-14'
+                  showTextBundleRow ? 'h-12' : 'h-14'
                 } px-2.5 flex items-center gap-2 text-[rgba(235,235,245,0.82)] cursor-pointer hover:bg-white/[0.04] hover:text-white shrink-0 transition-colors duration-150 ${
                   isTrackAnySelected('bgm', bgmClips)
                     ? 'bg-[#0A84FF]/14 border-l-2 border-l-[#0A84FF] text-white'
@@ -2416,7 +2422,7 @@ export default function TimelinePanel({
             className="relative flex flex-col shrink-0"
           >
             {/* Single Spanning "Text" Bar (Opens dedicated Lyrics Editor LyEd on double-click or button) */}
-            {hasLyricsWorkspace && (
+            {showTextBundleRow && (
               <div
                 ref={lyricsLanesRef}
                 style={{ height: `${lyricsSectionHeight}px` }}
@@ -2431,11 +2437,15 @@ export default function TimelinePanel({
                 <div
                   id="timeline-text-bundle-bar"
                   data-selected={isTextBundleSelected ? 'true' : 'false'}
-                  title="Nhấn để chọn toàn bộ Text · Ctrl/Cmd+Click chọn nhiều rãnh · Nhấp đúp để mở Lyrics Editor (LyEd) · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm"
+                  title={
+                    hasLyricsWorkspace
+                      ? 'Nhấn để chọn toàn bộ Text · Ctrl/Cmd+Click chọn nhiều rãnh · Nhấp đúp để mở Lyrics Editor (LyEd) · Giữ 0.2s hoặc Chuột phải kéo để di chuyển nhóm'
+                      : 'Nhấp đúp vào thanh Text hoặc bấm "Mở LyEd →" để thêm & đồng bộ lời bài hát'
+                  }
                   style={{
                     left: `${bundleEffStart * pxPerSec}px`,
                     top: '3px',
-                    width: `${Math.max(140, (bundleEffEnd - bundleEffStart) * pxPerSec)}px`,
+                    width: `${Math.max(180, (bundleEffEnd - bundleEffStart) * pxPerSec)}px`,
                     height: `${LANE_ROW_HEIGHT - 6}px`,
                     opacity: lyricDragActive ? 0.65 : 1,
                     transition: lyricDragActive ? 'none' : EASED_TRANSITION,
@@ -2453,7 +2463,9 @@ export default function TimelinePanel({
                         ? 'cursor-grab bg-[#1E3656]/95 border-white/90 ring-2 ring-[#0A84FF]/90 shadow-lg'
                         : isTextBundleSelected
                           ? 'cursor-pointer bg-[#1C3250]/95 border-white/90 ring-2 ring-[#0A84FF] shadow-[0_4px_14px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.14)]'
-                          : 'cursor-pointer bg-[#16273D]/92 border-[#0A84FF]/42 hover:bg-[#1C314D]/95 hover:border-[#0A84FF]/70'
+                          : hasLyricsWorkspace
+                            ? 'cursor-pointer bg-[#16273D]/92 border-[#0A84FF]/42 hover:bg-[#1C314D]/95 hover:border-[#0A84FF]/70'
+                            : 'cursor-pointer border-dashed bg-[#122033]/78 border-[#0A84FF]/45 hover:bg-[#182B44]/92 hover:border-[#0A84FF]/75'
                   }`}
                 >
                   <div className="flex items-center gap-1.5 min-w-0 pointer-events-none">
@@ -2461,12 +2473,20 @@ export default function TimelinePanel({
                     <span className="text-[11px] font-semibold text-white shrink-0 tracking-[-0.01em]">
                       Text
                     </span>
-                    <span className="px-1.5 py-[0.5px] rounded-full bg-[#0A84FF]/22 text-[#64D2FF] text-[9.5px] font-mono tabular-nums shrink-0">
-                      {bundleSpan.count} câu · {bundleSpan.totalWords} từ
-                    </span>
-                    {config.lyrics[0] && (
-                      <span className="text-[10.5px] text-white/60 truncate hidden sm:inline">
-                        {config.lyrics[0].lines.map((l) => l.text).join(' / ')}
+                    {hasLyricsWorkspace ? (
+                      <>
+                        <span className="px-1.5 py-[0.5px] rounded-full bg-[#0A84FF]/22 text-[#64D2FF] text-[9.5px] font-mono tabular-nums shrink-0">
+                          {bundleSpan.count} câu · {bundleSpan.totalWords} từ
+                        </span>
+                        {config.lyrics[0] && (
+                          <span className="text-[10.5px] text-white/60 truncate hidden sm:inline">
+                            {config.lyrics[0].lines.map((l) => l.text).join(' / ')}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-[10.5px] text-[#64D2FF]/80 truncate">
+                        0 câu · Nhấp đúp để mở LyEd
                       </span>
                     )}
                   </div>
@@ -2913,7 +2933,7 @@ export default function TimelinePanel({
                     onSeek(clientXToRawTime(e.clientX));
                   }
                 }}
-                className={`${hasLyricsWorkspace ? 'h-12' : 'h-14'} relative shrink-0`}
+                className={`${showTextBundleRow ? 'h-12' : 'h-14'} relative shrink-0`}
               >
                 {bgmClips.map((clip, idx) => {
                   const { isDragging, isHolding, effStart, effEnd } = getMediaClipDisplayState(
@@ -3016,7 +3036,7 @@ export default function TimelinePanel({
 
                       <div
                         className={`${
-                          hasLyricsWorkspace ? 'h-5' : 'h-7'
+                          showTextBundleRow ? 'h-5' : 'h-7'
                         } w-full flex items-end gap-[1px] pb-0.5 pointer-events-none`}
                       >
                         {slicedPeaks.map((peak, pIdx) => {

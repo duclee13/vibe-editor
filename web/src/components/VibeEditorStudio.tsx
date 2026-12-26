@@ -3975,6 +3975,7 @@ export default function VibeEditorStudio() {
           timelineLimit={timelineLimit}
           isPlaying={isPlaying}
           isMuted={isPreviewMuted}
+          isMobileViewport={isMobileViewport}
           playbackSpeed={lyedPlaybackSpeed}
           onPlaybackSpeedChange={setLyEdPlaybackSpeed}
           hideVideoBackground={lyedHideVideoBg}
@@ -4025,7 +4026,7 @@ export default function VibeEditorStudio() {
         <>
           {/* Main Workspace: Desktop 3-Pane | Tablet Slide-Over Drawers | Mobile Sticky Canvas + Tabs */}
           <main className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden relative">
-            <div className="hidden xl:flex h-full shrink-0">{leftPanelEl}</div>
+            {!isMobileViewport && <div className="hidden xl:flex h-full shrink-0">{leftPanelEl}</div>}
 
             {tabletLeftOpen && (
               <div
@@ -4059,7 +4060,7 @@ export default function VibeEditorStudio() {
                 }}
                 onSelectItem={handleSelectItem}
                 onTogglePlay={togglePlay}
-                onToggleMute={() => setIsPreviewMuted((v) => !v)}
+                onToggleMute={handleToggleMute}
                 onSeek={seekTo}
                 onStepFrame={stepFrame}
                 onOpenCropWorkspace={(target) => openCropSettings(target)}
@@ -4067,7 +4068,7 @@ export default function VibeEditorStudio() {
               />
             </div>
 
-            <div className="hidden lg:flex h-full shrink-0">{rightInspectorEl}</div>
+            {!isMobileViewport && <div className="hidden lg:flex h-full shrink-0">{rightInspectorEl}</div>}
 
             {tabletRightOpen && (
               <div
@@ -4084,48 +4085,50 @@ export default function VibeEditorStudio() {
             )}
 
             {/* Mobile (< 768px) Touch-Friendly Sliding Glass Tabbed Bottom Control Drawer */}
-            <div className="flex md:hidden flex-1 min-h-0 flex-col overflow-hidden border-t border-white/[0.08] bg-[#16161A]">
-              <div className="px-2 py-1.5 bg-[#16161A] border-b border-white/[0.08] shrink-0">
-                <SegmentedControl<MobileActivePane>
-                  ariaLabel="Bảng điều khiển di động"
-                  fullWidth
-                  size="sm"
-                  value={mobilePane}
-                  onChange={setMobilePane}
-                  options={[
-                    {
-                      value: 'timeline',
-                      label: 'Timeline',
-                      icon: <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />,
-                    },
-                    {
-                      value: 'left',
-                      label: 'Media',
-                      icon: <FolderOpen className="w-3.5 h-3.5" strokeWidth={1.75} />,
-                    },
-                    {
-                      value: 'inspector',
-                      label: 'Thuộc tính',
-                      icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} />,
-                    },
-                  ]}
-                />
-              </div>
+            {isMobileViewport && (
+              <div className="flex md:hidden flex-1 min-h-0 flex-col overflow-hidden border-t border-white/[0.08] bg-[#16161A]">
+                <div className="px-2 py-1.5 bg-[#16161A] border-b border-white/[0.08] shrink-0">
+                  <SegmentedControl<MobileActivePane>
+                    ariaLabel="Bảng điều khiển di động"
+                    fullWidth
+                    size="sm"
+                    value={mobilePane}
+                    onChange={setMobilePane}
+                    options={[
+                      {
+                        value: 'timeline',
+                        label: 'Timeline',
+                        icon: <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                      },
+                      {
+                        value: 'left',
+                        label: 'Media',
+                        icon: <FolderOpen className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                      },
+                      {
+                        value: 'inspector',
+                        label: 'Thuộc tính',
+                        icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                      },
+                    ]}
+                  />
+                </div>
 
-              <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-                {isMobileViewport && mobilePane === 'timeline' && (
-                  <div className="flex-1 min-h-0 flex flex-col [&>#studio-timeline-panel]:!h-full">
-                    {timelineEl}
-                  </div>
-                )}
-                {mobilePane === 'left' && (
-                  <div className="flex-1 min-h-0 overflow-hidden">{leftPanelEl}</div>
-                )}
-                {mobilePane === 'inspector' && (
-                  <div className="flex-1 min-h-0 overflow-hidden">{rightInspectorEl}</div>
-                )}
+                <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+                  {mobilePane === 'timeline' && (
+                    <div className="flex-1 min-h-0 flex flex-col [&>#studio-timeline-panel]:!h-full">
+                      {timelineEl}
+                    </div>
+                  )}
+                  {mobilePane === 'left' && (
+                    <div className="flex-1 min-h-0 overflow-hidden">{leftPanelEl}</div>
+                  )}
+                  {mobilePane === 'inspector' && (
+                    <div className="flex-1 min-h-0 overflow-hidden">{rightInspectorEl}</div>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
           </main>
 
           {/* 3. Tablet & Desktop Resizable Bottom Multi-Track Timeline */}

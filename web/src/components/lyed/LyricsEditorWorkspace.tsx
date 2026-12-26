@@ -30,6 +30,7 @@ interface LyricsEditorWorkspaceProps {
   timelineLimit: number;
   isPlaying: boolean;
   isMuted: boolean;
+  isMobileViewport?: boolean;
   playbackSpeed: LyEdPlaybackSpeed;
   onPlaybackSpeedChange: (speed: LyEdPlaybackSpeed) => void;
   hideVideoBackground: boolean;
@@ -84,6 +85,7 @@ function LyricsEditorWorkspace({
   timelineLimit,
   isPlaying,
   isMuted,
+  isMobileViewport = false,
   playbackSpeed,
   onPlaybackSpeedChange,
   hideVideoBackground,
@@ -476,7 +478,7 @@ function LyricsEditorWorkspace({
     <div id="lyed-workspace" className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#070709]">
       {/* Upper Split: Left Tap-Sync | Center 145:108 Preview | Right Two-Level Inspector */}
       <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-        <div className="hidden xl:flex h-full shrink-0">{leftPanel}</div>
+        {!isMobileViewport && <div className="hidden xl:flex h-full shrink-0">{leftPanel}</div>}
 
         <LyEdPreviewStage
           config={config}
@@ -504,48 +506,50 @@ function LyricsEditorWorkspace({
           onUpdateConfig={onUpdateConfig}
         />
 
-        <div className="hidden lg:flex h-full shrink-0">{inspectorPanel}</div>
+        {!isMobileViewport && <div className="hidden lg:flex h-full shrink-0">{inspectorPanel}</div>}
       </div>
 
-      {/* Desktop/Tablet Bottom Dedicated LyEd Timeline */}
-      <div className="hidden md:block shrink-0">{timelinePanel}</div>
+      {/* Desktop/Tablet Bottom Dedicated LyEd Timeline (mounted ONLY when !isMobileViewport -> zero duplicate DOM IDs) */}
+      {!isMobileViewport && <div className="hidden md:block shrink-0">{timelinePanel}</div>}
 
-      {/* Mobile Tabbed Drawer */}
-      <div className="flex md:hidden h-[46vh] min-h-[260px] flex-col border-t border-white/[0.08] bg-[#16161A] shrink-0">
-        <div className="px-2 py-1.5 border-b border-white/[0.08] shrink-0">
-          <SegmentedControl<MobileLyEdPane>
-            ariaLabel="Bảng LyEd di động"
-            fullWidth
-            size="sm"
-            value={mobilePane}
-            onChange={setMobilePane}
-            options={[
-              {
-                value: 'tap',
-                label: 'Lời & Tap',
-                icon: <Mic2 className="w-3.5 h-3.5" strokeWidth={1.75} />,
-              },
-              {
-                value: 'timeline',
-                label: 'Timeline',
-                icon: <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />,
-              },
-              {
-                value: 'inspector',
-                label: 'Kiểu chữ',
-                icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} />,
-              },
-            ]}
-          />
+      {/* Mobile Tabbed Drawer (mounted ONLY when isMobileViewport) */}
+      {isMobileViewport && (
+        <div className="flex md:hidden h-[46vh] min-h-[260px] flex-col border-t border-white/[0.08] bg-[#16161A] shrink-0">
+          <div className="px-2 py-1.5 border-b border-white/[0.08] shrink-0">
+            <SegmentedControl<MobileLyEdPane>
+              ariaLabel="Bảng LyEd di động"
+              fullWidth
+              size="sm"
+              value={mobilePane}
+              onChange={setMobilePane}
+              options={[
+                {
+                  value: 'tap',
+                  label: 'Lời & Tap',
+                  icon: <Mic2 className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                },
+                {
+                  value: 'timeline',
+                  label: 'Timeline',
+                  icon: <Layers className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                },
+                {
+                  value: 'inspector',
+                  label: 'Kiểu chữ',
+                  icon: <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} />,
+                },
+              ]}
+            />
+          </div>
+          <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
+            {mobilePane === 'tap' && leftPanel}
+            {mobilePane === 'timeline' && (
+              <div className="flex-1 min-h-0 [&>#lyed-timeline-panel]:!h-full">{timelinePanel}</div>
+            )}
+            {mobilePane === 'inspector' && inspectorPanel}
+          </div>
         </div>
-        <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
-          {mobilePane === 'tap' && leftPanel}
-          {mobilePane === 'timeline' && (
-            <div className="flex-1 min-h-0 [&>#lyed-timeline-panel]:!h-full">{timelinePanel}</div>
-          )}
-          {mobilePane === 'inspector' && inspectorPanel}
-        </div>
-      </div>
+      )}
     </div>
   );
 }
